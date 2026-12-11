@@ -16,8 +16,13 @@ public sealed class TemplateCatalog : ITemplateCatalog
     public const string FirstPartyCatalogId = "wincontainer.first-party";
 
     private readonly TemplateCatalogOptions _options;
-    private TemplateCatalogSnapshot? _snapshot;
-    private IReadOnlyDictionary<string, TemplateMetadataEntry>? _metadata;
+
+    // Swapped from fire-and-forget background refreshes while readers keep resolving
+    // entries, so the swap has to be published: volatile gives the release/acquire pair
+    // that makes the fully-built snapshot and metadata visible once the reference is.
+    private volatile TemplateCatalogSnapshot? _snapshot;
+
+    private volatile IReadOnlyDictionary<string, TemplateMetadataEntry>? _metadata;
 
     public TemplateCatalog(TemplateCatalogOptions? options = null)
     {
