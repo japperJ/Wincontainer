@@ -7,6 +7,7 @@ using ModelContextProtocol.Extensions.Skills;
 using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
+using WinContainers.Service.Templates;
 
 namespace WinContainers.Service.Host;
 
@@ -56,6 +57,7 @@ public static class ServiceHost
         builder.Services.AddSingleton<IWslcDriver>(_ => driverOverride ?? new WslcDriver());
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
+        builder.Services.AddWincontainerTemplateCatalog();
 
         builder.Services.Configure<FormOptions>(o =>
         {
