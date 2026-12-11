@@ -64,6 +64,11 @@ public static class ServiceHost
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ITemplateInstallPreviewStore, TemplateInstallPreviewStore>();
         builder.Services.AddSingleton<ITemplateInstallConflictProbe, TemplateInstallConflictProbe>();
+        builder.Services.AddSingleton<ITemplateReadinessProbe>(provider => new TemplateReadinessProbe(
+            provider.GetRequiredService<IWslcDriver>(),
+            new LoopbackReadinessTransport(),
+            new TaskDelayReadinessScheduler(provider.GetRequiredService<TimeProvider>()),
+            provider.GetRequiredService<TimeProvider>()));
         builder.Services.AddSingleton(containerConfigStore ?? new ContainerConfigFileStore(
             ContainerConfigStore.StorageDir,
             new DpapiContainerConfigProtector()));

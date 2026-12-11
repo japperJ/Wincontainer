@@ -811,7 +811,28 @@ public class UnitTest1
             installed.GetProperty("image").GetString().Should().Be(pinnedImage);
             installed.GetProperty("imageDigest").GetString().Should().Be(ExpectedPostgresDigest);
             installed.GetProperty("provenanceRecorded").GetBoolean().Should().BeTrue();
-            installed.GetProperty("readiness").GetProperty("executed").GetBoolean().Should().BeFalse();
+
+            // The Readiness Check really ran against the mapped host port. Nothing is listening on
+            // 127.0.0.1:5544 in this test, so the honest answer is a non-passing outcome with a
+            // reason: the point under test is that a check was executed and reported truthfully.
+            var readiness = installed.GetProperty("readiness");
+            readiness.GetProperty("executed").GetBoolean().Should().BeTrue();
+            readiness.GetProperty("kind").GetString().Should().Be("tcp");
+            readiness.GetProperty("port").GetInt32().Should().Be(5432);
+            readiness.GetProperty("hostPort").GetInt32().Should().Be(5544);
+            var readinessOutcome = readiness.GetProperty("outcome").GetString();
+            readinessOutcome.Should().BeOneOf("passed", "failed", "unavailable");
+            readiness.GetProperty("ready").GetBoolean().Should().Be(readinessOutcome == "passed");
+            readiness.GetProperty("detail").GetString().Should().NotBeNullOrWhiteSpace();
+            if (readinessOutcome != "passed")
+            {
+                readiness.GetProperty("reason").GetString().Should().NotBeNullOrWhiteSpace();
+            }
+
+            installed.GetProperty("lastCompletedStep").GetString().Should().Be("readiness_checked");
+            installed.GetProperty("provenance").GetProperty("readinessKind").GetString().Should().Be("tcp");
+            installed.GetProperty("provenance").GetProperty("readinessOutcome").GetString()
+                .Should().Be(readinessOutcome);
             installed.GetProperty("provenance").GetProperty("secretNames").EnumerateArray()
                 .Select(name => name.GetString()).Should().Equal("POSTGRES_PASSWORD");
             installed.GetProperty("provenance").GetProperty("previewId").GetString().Should().Be(previewId);

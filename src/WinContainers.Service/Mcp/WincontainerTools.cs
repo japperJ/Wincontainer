@@ -919,7 +919,7 @@ public class WincontainerTools
         return Wrap("preview_template_install", true, JsonSerializer.Serialize(preview, JsonOptions));
     }
 
-    [McpServerTool, Description("Install an Installable Template from a valid, unconsumed Install Preview. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation, and any required secret must be supplied by the human in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration through protected local storage, and records non-secret Template Provenance. Every refusal (denied, cancelled, unsupported, missing secret, expired or drifted preview, runtime conflict) leaves nothing installed and consumes the preview so it cannot be replayed. Readiness is reported, not probed.")]
+    [McpServerTool, Description("Install an Installable Template from a valid, unconsumed Install Preview. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation, and any required secret must be supplied by the human in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration through protected local storage, and records non-secret Template Provenance. Every refusal (denied, cancelled, unsupported, missing secret, expired or drifted preview, runtime conflict) leaves nothing installed and consumes the preview so it cannot be replayed. After the container starts, the declared Readiness Check (stable-running, tcp or http) is probed within a bounded timeout and reported as passed, failed or unavailable with a reason; a failed or unavailable check keeps the installed container and returns its inspect state and recent logs, both secret-redacted, plus the last completed step.")]
     public static async Task<string> InstallTemplate(
         TemplateInstallationService installService,
         McpServer server,
@@ -950,6 +950,7 @@ public class WincontainerTools
                     conflicts = failure.Conflicts,
                     missingSecrets = failure.MissingSecrets,
                     parameterFailures = failure.ParameterFailures,
+                    lastCompletedStep = outcome.LastCompletedStep,
                 });
         }
 
@@ -966,12 +967,18 @@ public class WincontainerTools
                 {
                     kind = readiness.Kind,
                     port = readiness.Port,
+                    hostPort = readiness.HostPort,
                     path = readiness.Path,
                     expectedStatus = readiness.ExpectedStatus,
-                    executed = false,
-                    note = "Readiness is reported from the Install Preview only; installation does not probe it.",
+                    observedStatus = readiness.ObservedStatus,
+                    outcome = readiness.Outcome,
+                    ready = readiness.Ready,
+                    reason = readiness.Reason,
+                    detail = readiness.Detail,
+                    executed = true,
                 }
                 : null,
+            lastCompletedStep = outcome.LastCompletedStep,
             provenance = outcome.Provenance,
             provenanceRecorded = outcome.ProvenanceRecorded,
             warnings = outcome.Warnings,
@@ -981,9 +988,28 @@ public class WincontainerTools
             "install_template",
             true,
             JsonSerializer.Serialize(payload, JsonOptions),
-            guidance: outcome.ProvenanceRecorded
-                ? null
-                : "The container is installed, but Template Provenance could not be recorded. Use get_template_provenance to confirm.");
+            guidance: InstallReadinessGuidance(outcome));
+    }
+
+    private static string? InstallReadinessGuidance(TemplateInstallResult outcome)
+    {
+        var readiness = outcome.Readiness?.Outcome switch
+        {
+            TemplateReadinessOutcomes.Failed =>
+                "The container is installed but its Readiness Check failed. Inspect the returned container state and recent logs, fix the cause, then retry or remove the container; a started container is never rolled back.",
+            TemplateReadinessOutcomes.Unavailable =>
+                "The container is installed but its Readiness Check could not obtain evidence, so it is not known to be ready. Confirm the declared port mapping and that the runtime is reachable, then run the check again.",
+            _ => null,
+        };
+
+        if (readiness is not null)
+        {
+            return readiness;
+        }
+
+        return outcome.ProvenanceRecorded
+            ? null
+            : "The container is installed, but Template Provenance could not be recorded. Use get_template_provenance to confirm.";
     }
 
     [McpServerTool, Description("Read Template Provenance: which template, catalog revision, schema version, image digest and Install Preview produced a container, and whether that installation succeeded. Read-only and non-secret: it never returns secret values. Omit containerName to list every recorded installation.")]
@@ -1187,7 +1213,7 @@ public class WincontainerTools
             $"Ports: {ports}\n" +
             $"Volumes: {volumes}\n" +
             $"Parameters: {parameters}\n" +
-            $"Readiness (reported, not probed): {request.Readiness.Kind}" +
+            $"Readiness Check after start: {request.Readiness.Kind}" +
             (request.Readiness.Port is { } readinessPort ? $":{readinessPort}" : string.Empty) + "\n" +
             $"Warnings: {warnings}\n" +
             $"Secrets required (never echoed): {secrets}\n\n" +

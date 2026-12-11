@@ -390,6 +390,96 @@ public sealed class TemplateInstallationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task InstallAsync_WithAReachableDeclaredPort_ReportsPassedReadinessAndRecordsItInProvenance()
+    {
+        var harness = new Harness(_directory);
+
+        var result = await harness.Install(harness.Preview());
+
+        result.Success.Should().BeTrue(result.Failure?.Message);
+        result.Readiness.Should().NotBeNull();
+        result.Readiness!.Kind.Should().Be("tcp");
+        result.Readiness.Outcome.Should().Be(TemplateReadinessOutcomes.Passed);
+        result.Readiness.Ready.Should().BeTrue();
+        result.Readiness.Reason.Should().BeNull();
+        result.Readiness.HostPort.Should().Be(5432);
+        result.LastCompletedStep.Should().Be(TemplateInstallationService.StepReadinessChecked);
+        harness.ReadinessTransport.Connects.Should().Equal(("127.0.0.1", 5432));
+
+        var provenance = harness.ProvenanceStore.Find("postgres");
+        provenance.Should().NotBeNull();
+        provenance!.Outcome.Should().Be(TemplateInstallationService.OutcomeInstalled);
+        provenance.ReadinessKind.Should().Be("tcp");
+        provenance.ReadinessOutcome.Should().Be(TemplateReadinessOutcomes.Passed);
+        provenance.ReadinessReason.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task InstallAsync_WhenTheDeclaredPortRefusesConnections_ReportsTheFailureWithRedactedDiagnostics()
+    {
+        var harness = new Harness(_directory);
+        harness.ReadinessTransport.ConnectResult = TemplateReadinessTransportResult.Refused("connection refused");
+        harness.Driver.Inspect =
+            """{"Id":"postgres","Config":{"Env":["POSTGRES_PASSWORD=unit-install-secret-do-not-leak","PUID=1000"]}}""";
+        harness.Driver.Logs = "starting with POSTGRES_PASSWORD=unit-install-secret-do-not-leak\r\nready to accept connections";
+
+        var result = await harness.Install(harness.Preview());
+
+        // The container is installed; only readiness failed, and a failure never rolls it back.
+        result.Success.Should().BeTrue(result.Failure?.Message);
+        result.Readiness!.Outcome.Should().Be(TemplateReadinessOutcomes.Failed);
+        result.Readiness.Ready.Should().BeFalse();
+        result.Readiness.Reason.Should().Be(TemplateReadinessReasons.ConnectionRefused);
+        result.Readiness.Detail.Should().NotBeNullOrWhiteSpace();
+        result.LastCompletedStep.Should().Be(TemplateInstallationService.StepReadinessChecked);
+        harness.Driver.RemoveContainerCalls.Should().BeEmpty();
+        harness.ConfigStore.Load("postgres").Should().NotBeNull();
+        harness.ProvenanceStore.Find("postgres")!.ReadinessOutcome.Should().Be(TemplateReadinessOutcomes.Failed);
+        harness.ProvenanceStore.Find("postgres")!.ReadinessReason.Should().Be(TemplateReadinessReasons.ConnectionRefused);
+
+        // Diagnostics carry the inspect state and recent logs, minus the secret value. The whole
+        // environment is redacted (not only known secret names), because an inspect dump is not a
+        // safe place to reason about which variable is sensitive.
+        result.ContainerState.Should().Contain("postgres");
+        result.ContainerState.Should().Contain("PUID=");
+        result.ContainerState.Should().NotContain("1000");
+        result.ContainerState.Should().NotContain(SecretValue);
+        result.Logs.Should().Contain("ready to accept connections");
+        result.Logs.Should().NotContain(SecretValue);
+
+        var provenanceText = File.ReadAllText(harness.ProvenanceStore.GetFilePath("postgres"));
+        provenanceText.Should().NotContain(SecretValue);
+    }
+
+    [Fact]
+    public async Task InstallAsync_WhenTheReadinessEndpointCannotBeReached_ReportsUnavailableAndNeverReady()
+    {
+        var harness = new Harness(_directory);
+        harness.ReadinessTransport.ConnectResult = TemplateReadinessTransportResult.Unreachable("no route to host");
+
+        var result = await harness.Install(harness.Preview());
+
+        result.Success.Should().BeTrue(result.Failure?.Message);
+        result.Readiness!.Outcome.Should().Be(TemplateReadinessOutcomes.Unavailable);
+        result.Readiness.Ready.Should().BeFalse();
+        result.Readiness.Reason.Should().Be(TemplateReadinessReasons.Unreachable);
+        harness.ProvenanceStore.Find("postgres")!.ReadinessOutcome.Should().Be(TemplateReadinessOutcomes.Unavailable);
+    }
+
+    [Fact]
+    public async Task InstallAsync_WhenTheNextStepHasNotBeenReached_ReportsTheLastCompletedStepOnRefusal()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.RunFailure = "wslc error (exit 1): no such image";
+
+        var result = await harness.Install(harness.Preview());
+
+        result.Success.Should().BeFalse();
+        result.LastCompletedStep.Should().Be(TemplateInstallationService.StepVolumeCreated);
+        result.Readiness.Should().BeNull();
+    }
+
+    [Fact]
     public void ProvenanceStore_ShouldFailClosedOnUnreadableOrUnknownDocuments()
     {
         var store = new TemplateInstallProvenanceStore(Path.Combine(_directory, "provenance"));
@@ -464,6 +554,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
             Driver = new RecordingWslcDriver();
             ConfigStore = new ContainerConfigFileStore(storageDirectory, new DpapiContainerConfigProtector());
             ProvenanceStore = new TemplateInstallProvenanceStore(storageDirectory);
+            ReadinessTransport = new FakeReadinessTransport();
             Service = new TemplateInstallationService(
                 Catalog,
                 Store,
@@ -471,7 +562,18 @@ public sealed class TemplateInstallationServiceTests : IDisposable
                 Driver,
                 ConfigStore,
                 ProvenanceStore,
-                Clock);
+                Clock,
+                new TemplateReadinessProbe(
+                    Driver,
+                    ReadinessTransport,
+                    new ImmediateReadinessScheduler(Clock.Advance),
+                    Clock,
+                    new TemplateReadinessOptions
+                    {
+                        Timeout = TimeSpan.FromSeconds(5),
+                        StableRunningObservation = TimeSpan.FromSeconds(2),
+                        PollInterval = TimeSpan.FromMilliseconds(250),
+                    }));
         }
 
         public MutableTemplateCatalog Catalog { get; }
@@ -481,6 +583,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         public TemplateInstallPreviewStore Store { get; }
 
         public RecordingWslcDriver Driver { get; }
+
+        public FakeReadinessTransport ReadinessTransport { get; }
 
         public ContainerConfigFileStore ConfigStore { get; }
 
@@ -646,6 +750,10 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
         public string Volumes { get; set; } = "[]";
 
+        public string Inspect { get; set; } = """{"Id":"postgres"}""";
+
+        public string Logs { get; set; } = string.Empty;
+
         public string? ContainersFailure { get; set; }
 
         public string? VolumesFailure { get; set; }
@@ -740,10 +848,10 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         }
 
         public Task<string> InspectContainerAsync(string id, CancellationToken ct)
-            => Task.FromResult("""{"Id":"postgres"}""");
+            => Task.FromResult(Inspect);
 
         public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct)
-            => Task.FromResult(string.Empty);
+            => Task.FromResult(Logs);
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => throw new NotSupportedException();
 

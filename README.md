@@ -286,7 +286,7 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `search_templates` | Search the first-party Template Catalog. Optional inputs: `query` (free text matched case-insensitively against name, description and category) and `category` (case-insensitive category filter). Read-only; never calls the container runtime. |
 | `get_template` | Get one normalized Template Catalog entry by stable ID. Required input: `templateId` (the `id` returned by `search_templates`, for example `home-assistant`). Unknown IDs return a structured `template_not_found` failure. Read-only; never calls the container runtime. |
 | `preview_template_install` | Resolve an Installable Template into an Install Preview. Required input: `templateId`; optional `parameters` map of Install Parameter names to values. Returns the preview ID, resolved parameters, the digest-pinned image, service ports and named volumes, required secret names, warnings and the reported Readiness Check. Read-only; never pulls, runs or changes anything. |
-| `install_template` | Install an Installable Template from a valid, unconsumed Install Preview — requires in-request human Allow/Deny elicitation and every required secret supplied in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration in protected local storage, and records non-secret Template Provenance. DESTRUCTIVE: a preview is single-use and is consumed even when installation fails. |
+| `install_template` | Install an Installable Template from a valid, unconsumed Install Preview — requires in-request human Allow/Deny elicitation and every required secret supplied in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration in protected local storage, records non-secret Template Provenance, and runs the declared Readiness Check (`stable-running`, `tcp` or `http`) within a bounded timeout, reporting `passed`, `failed` or `unavailable` with a reason. DESTRUCTIVE: a preview is single-use and is consumed even when installation fails. |
 | `get_template_provenance` | Read Template Provenance for an installed container. Optional input: `containerName`; omit it to list every recorded installation. Read-only and non-secret: it never returns secret values. |
 
 > Note: WSLC does not support `restart` or `rename` operations, so there is no `restart_container` or `rename_container` MCP tool. To restart, stop then start (or remove and re-run).
@@ -343,13 +343,53 @@ Template Installation runs in four steps:
 The Install Preview is single-use: it is consumed by the attempt, so a failed install
 cannot be replayed — create a new preview instead. Installation also refuses rather than
 clobbering when a container name, host port or named volume from the preview has since
-been taken. Readiness is reported from the preview, not probed.
+been taken.
+
+### Readiness Check
+
+Once the container is running, `install_template` runs the Readiness Check the template
+declared — a predefined, non-executable condition. Nothing catalog-authored is ever
+executed as a command or expression. The kind set is closed:
+
+| Kind | What is observed |
+| --- | --- |
+| `stable-running` | The container is still running after a bounded observation window. |
+| `tcp` | The declared container port, reached through its published host port, accepts a connection. |
+| `http` | A request to the declared path on the declared host port returns the declared status (2xx–3xx when none is declared). |
+
+Every check is bounded by a timeout and reports one of three outcomes:
+
+- `passed` — the evidence was obtained and the condition held.
+- `failed` — the evidence was obtained and the condition did not hold (`connection_refused`,
+  `http_status_mismatch`, `container_exited`, `container_missing`), or the check ran out of
+  time (`readiness_timeout`). A refused connection is never a pass.
+- `unavailable` — no evidence could be obtained: no published host port for the declared
+  container port (`no_port_mapping`), the endpoint could not be reached (`unreachable`), or
+  the container runtime could not be queried (`runtime_unavailable`). `unavailable` is
+  never reported as ready.
+
+An unknown `readiness.kind` never reaches installation: the catalog validator rejects it.
+
+A container that started is never rolled back because its Readiness Check said no. When
+the outcome is `failed` or `unavailable`, the response keeps the installation and returns
+what a human needs: the container `state` as reported by the runtime, recent `logs`, and
+the `lastCompletedStep` of the installation. Both `state` and `logs` are redacted — the
+container's environment is masked (`KEY=***`), so no secret value ever appears in the
+response. The same redaction applies to the success payload.
+
+Recovery: read `readiness.reason` and `readiness.detail` first. `no_port_mapping` means the
+Install Parameter that supplies the host port was not applied — create a new preview with
+a host port. `connection_refused` or `unreachable` usually means the service inside the
+container has not finished starting: check `state` and `logs`, then `start_container` or
+remove the container and install again. `container_exited` means the process failed:
+`logs` shows why.
 
 `get_template_provenance` returns the Template Provenance record written for each
 installation: template ID, catalog identity and revision, schema version, image digest,
 the Install Preview ID, service and container name, ports, volumes, resolved parameters,
-required secret *names* (never values), when it was recorded, the outcome, and the
-policy version. A failed attempt never displaces the provenance of an existing container.
+required secret *names* (never values), when it was recorded, the outcome, the Readiness
+Check kind, its outcome and the reason when it was not ready, and the policy version. A
+failed attempt never displaces the provenance of an existing container.
 
 ### Container LAN access
 

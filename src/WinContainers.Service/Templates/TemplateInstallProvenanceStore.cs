@@ -25,7 +25,10 @@ public sealed record TemplateInstallProvenance(
     DateTimeOffset RecordedAt,
     string Outcome,
     string? FailureReason,
-    string PolicyVersion);
+    string PolicyVersion,
+    string? ReadinessKind = null,
+    string? ReadinessOutcome = null,
+    string? ReadinessReason = null);
 
 public interface ITemplateInstallProvenanceStore
 {
@@ -101,6 +104,9 @@ public sealed class TemplateInstallProvenanceStore : ITemplateInstallProvenanceS
             Outcome = provenance.Outcome,
             FailureReason = provenance.FailureReason,
             PolicyVersion = provenance.PolicyVersion,
+            ReadinessKind = provenance.ReadinessKind,
+            ReadinessOutcome = provenance.ReadinessOutcome,
+            ReadinessReason = provenance.ReadinessReason,
         };
 
         var json = JsonSerializer.Serialize(document, JsonOptions);
@@ -158,7 +164,10 @@ public sealed class TemplateInstallProvenanceStore : ITemplateInstallProvenanceS
                     document.RecordedAt,
                     document.Outcome ?? string.Empty,
                     document.FailureReason,
-                    document.PolicyVersion ?? string.Empty);
+                    document.PolicyVersion ?? string.Empty,
+                    document.ReadinessKind,
+                    document.ReadinessOutcome,
+                    document.ReadinessReason);
             }
             catch
             {
@@ -255,5 +264,11 @@ public sealed class TemplateInstallProvenanceStore : ITemplateInstallProvenanceS
         public string? FailureReason { get; set; }
 
         public string? PolicyVersion { get; set; }
+
+        public string? ReadinessKind { get; set; }
+
+        public string? ReadinessOutcome { get; set; }
+
+        public string? ReadinessReason { get; set; }
     }
 }
