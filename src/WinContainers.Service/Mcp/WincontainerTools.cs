@@ -1081,7 +1081,7 @@ public class WincontainerTools
         "image_pull_failed" =>
             "Confirm the digest-pinned image is reachable from the runtime, then create a new Install Preview. Nothing was installed.",
         "catalog_unavailable" =>
-            "The Template Catalog could not be read, so the preview cannot be resolved. Confirm the catalog is reachable with list_templates, then create a new Install Preview. Nothing was installed.",
+            "The Template Catalog could not be read, so the preview cannot be resolved. Confirm the catalog is reachable by calling search_templates, then create a new Install Preview. Nothing was installed.",
         "volume_create_failed" or "run_failed" or "invalid_ports" =>
             "Check the runtime errors. Anything this attempt already created is kept in place and listed in createdResources; remove it manually before retrying with a new Install Preview.",
         "config_persist_failed" =>
