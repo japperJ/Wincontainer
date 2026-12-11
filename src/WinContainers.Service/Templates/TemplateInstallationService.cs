@@ -51,9 +51,22 @@ public sealed record TemplateInstallFailure(
     IReadOnlyList<TemplateInstallParameterFailure>? ParameterFailures = null);
 
 /// <summary>
+/// A runtime resource a Template Installation actually created. Created resources are never
+/// rolled back: they stay in place so a failure can be diagnosed by hand.
+/// </summary>
+public sealed record TemplateInstallCreatedResource(string Kind, string Name)
+{
+    public const string Container = "container";
+
+    public const string Volume = "volume";
+}
+
+/// <summary>
 /// The outcome of one Template Installation. On success <see cref="ContainerState"/> and
 /// <see cref="Logs"/> describe the container that now exists, and <see cref="Readiness"/> is the
 /// Readiness Check that actually ran against it. Both are redacted: no secret value appears in them.
+/// <see cref="Success"/> is never true for a creation that did not stay up or whose Readiness Check
+/// failed; a check that could not obtain evidence (<c>unavailable</c>) is reported but not fatal.
 /// </summary>
 public sealed record TemplateInstallResult(
     string PreviewId,
@@ -67,16 +80,20 @@ public sealed record TemplateInstallResult(
     string? ContainerState,
     string? Logs,
     TemplateReadinessResult? Readiness,
+    IReadOnlyList<TemplateInstallCreatedResource> CreatedResources,
     IReadOnlyList<TemplateInstallPreviewWarning> Warnings,
     string LastCompletedStep)
 {
-    public bool Success => Failure is null;
+    public bool Success =>
+        Failure is null
+        && Readiness is { Outcome: not TemplateReadinessOutcomes.Failed, ContainerStableRunning: true };
 }
 
 /// <summary>
 /// Installs a template only from a valid, unconsumed Install Preview, and only after explicit
-/// human approval. Every refusal is fail-closed: it happens before the runtime is touched, or
-/// rolls back what it created, and the preview is always consumed so an attempt cannot be replayed.
+/// human approval. Every refusal is fail-closed and always consumes the preview so an attempt
+/// cannot be replayed; a refusal that happens before the runtime is touched creates nothing, and
+/// anything created after that is kept and reported rather than deleted.
 /// </summary>
 public sealed class TemplateInstallationService(
     ITemplateCatalog catalog,
@@ -110,6 +127,23 @@ public sealed class TemplateInstallationService(
     public const string StepProtectedConfigPersisted = "protected_config_persisted";
 
     public const string StepReadinessChecked = "readiness_checked";
+
+    /// <summary>
+    /// A creation that happened but did not become a usable installation: the container did not
+    /// stay up, or the Readiness Check that ran against it failed.
+    /// </summary>
+    public const string FailureReadinessFailed = "readiness_failed";
+
+    /// <summary>
+    /// Always attached when secrets are passed to the runtime, because they travel on the command
+    /// line (<c>--env NAME=value</c>) and are therefore visible to local process listings.
+    /// </summary>
+    public const string WarningSecretInProcessArguments = "secret_visible_in_process_arguments";
+
+    private const string SecretInProcessArguments =
+        "Secrets are passed to the container runtime as --env NAME=value command-line arguments, so "
+        + "their values are visible in local process listings while the container is created. The "
+        + "runtime offers no other mechanism.";
 
     private readonly ITemplateReadinessProbe _readinessProbe = readinessProbe
         ?? new TemplateReadinessProbe(
@@ -324,6 +358,14 @@ public sealed class TemplateInstallationService(
                 lastCompletedStep: step);
         }
 
+        // The human is told, every time, that the runtime makes secrets visible on its command line.
+        var warnings = secrets.Count == 0
+            ? preview.Warnings
+            : [.. preview.Warnings, new TemplateInstallPreviewWarning(WarningSecretInProcessArguments, SecretInProcessArguments)];
+
+        // Everything created from here on is kept and reported, never deleted.
+        var created = new List<TemplateInstallCreatedResource>();
+
         // The exact digest-pinned reference from the preview is the only image ever pulled.
         string pull;
         try
@@ -351,13 +393,12 @@ public sealed class TemplateInstallationService(
 
         step = StepImagePulled;
 
-        var createdVolumes = new List<string>();
         foreach (var volume in preview.Service.Volumes)
         {
-            string created;
+            string createdVolume;
             try
             {
-                created = await driver.CreateVolumeAsync(volume.Name, ct);
+                createdVolume = await driver.CreateVolumeAsync(volume.Name, ct);
             }
             catch (OperationCanceledException)
             {
@@ -365,22 +406,19 @@ public sealed class TemplateInstallationService(
             }
             catch (Exception exception)
             {
-                await RemoveVolumesAsync(createdVolumes, CancellationToken.None);
-                return Refuse(preview, "volume_create_failed", "A required volume could not be created. Nothing was installed.", exception.Message, lastCompletedStep: step);
+                return await FailAsync(
+                    preview, created, secrets, warnings, "volume_create_failed",
+                    "A required volume could not be created.", exception.Message, step, ct);
             }
 
-            if (IsRuntimeError(created))
+            if (IsRuntimeError(createdVolume))
             {
-                await RemoveVolumesAsync(createdVolumes, CancellationToken.None);
-                return Refuse(
-                    preview,
-                    "volume_create_failed",
-                    $"The volume '{volume.Name}' could not be created. Nothing was installed.",
-                    created,
-                    lastCompletedStep: step);
+                return await FailAsync(
+                    preview, created, secrets, warnings, "volume_create_failed",
+                    $"The volume '{volume.Name}' could not be created.", createdVolume, step, ct);
             }
 
-            createdVolumes.Add(volume.Name);
+            created.Add(new TemplateInstallCreatedResource(TemplateInstallCreatedResource.Volume, volume.Name));
         }
 
         step = StepVolumeCreated;
@@ -393,8 +431,9 @@ public sealed class TemplateInstallationService(
         var bindings = PortBindingConverter.Convert(portSpecs, allowLocalNetworkAccess: false);
         if (!bindings.Success)
         {
-            await RemoveVolumesAsync(createdVolumes, CancellationToken.None);
-            return Refuse(preview, "invalid_ports", bindings.Error ?? "The previewed ports could not be bound. Nothing was installed.", lastCompletedStep: step);
+            return await FailAsync(
+                preview, created, secrets, warnings, "invalid_ports",
+                bindings.Error ?? "The previewed ports could not be bound.", detail: null, step, ct);
         }
 
         var mounts = preview.Service.Volumes
@@ -423,20 +462,19 @@ public sealed class TemplateInstallationService(
         }
         catch (Exception exception)
         {
-            await RemoveVolumesAsync(createdVolumes, CancellationToken.None);
-            return Refuse(preview, "run_failed", "The container could not be created. Nothing was installed.", exception.Message, lastCompletedStep: step);
+            return await FailAsync(
+                preview, created, secrets, warnings, "run_failed",
+                "The container could not be created.", exception.Message, step, ct);
         }
 
         if (IsRuntimeError(run))
         {
-            await RemoveVolumesAsync(createdVolumes, CancellationToken.None);
-            return Refuse(
-                preview,
-                "run_failed",
-                $"The container could not be created from {preview.Image}. Nothing was installed.",
-                run,
-                lastCompletedStep: step);
+            return await FailAsync(
+                preview, created, secrets, warnings, "run_failed",
+                $"The container could not be created from {preview.Image}.", run, step, ct);
         }
+
+        created.Add(new TemplateInstallCreatedResource(TemplateInstallCreatedResource.Container, preview.Service.ContainerName));
 
         step = StepContainerStarted;
 
@@ -455,14 +493,10 @@ public sealed class TemplateInstallationService(
         }
         catch (Exception exception)
         {
-            await RemoveContainerAsync(preview.Service.ContainerName);
-            await RemoveVolumesAsync(createdVolumes, CancellationToken.None);
-            return Refuse(
-                preview,
-                "config_persist_failed",
-                "The protected container configuration could not be persisted, so the container was removed.",
-                exception.Message,
-                lastCompletedStep: step);
+            return await FailAsync(
+                preview, created, secrets, warnings, "config_persist_failed",
+                "The protected container configuration could not be persisted. The container was left in place.",
+                exception.Message, step, ct);
         }
 
         step = StepProtectedConfigPersisted;
@@ -474,6 +508,24 @@ public sealed class TemplateInstallationService(
 
         var state = TemplateInstallRedaction.RedactInspect(await TryInspectAsync(preview.Service.ContainerName, ct));
         var logs = TemplateInstallRedaction.RedactSecrets(await TryLogsAsync(preview.Service.ContainerName, ct), secrets.Values);
+
+        // The image pull and container creation only add up to a successful creation when the
+        // container stayed up and readiness did not fail. `unavailable` is reported, not fatal.
+        if (readiness.Outcome == TemplateReadinessOutcomes.Failed || !readiness.ContainerStableRunning)
+        {
+            return Refuse(
+                preview,
+                FailureReadinessFailed,
+                "The container did not become ready as its Installation declared, so the installation is "
+                + "not reported as successful. What was created is kept in place for diagnosis.",
+                readiness.Detail,
+                lastCompletedStep: step,
+                createdResources: created,
+                containerState: state,
+                logs: logs,
+                readiness: readiness,
+                warnings: warnings);
+        }
 
         var provenance = RecordProvenance(preview, OutcomeInstalled, failureReason: null, overwrite: true, readiness);
 
@@ -489,7 +541,8 @@ public sealed class TemplateInstallationService(
             state,
             logs,
             readiness,
-            preview.Warnings,
+            created,
+            warnings,
             step);
     }
 
@@ -519,7 +572,8 @@ public sealed class TemplateInstallationService(
                 preview.Readiness?.Path,
                 preview.Readiness?.ExpectedStatus,
                 ObservedStatus: null,
-                exception.Message);
+                exception.Message,
+                ContainerStableRunning: false);
         }
     }
 
@@ -559,6 +613,44 @@ public sealed class TemplateInstallationService(
             || response.StartsWith("Error:", StringComparison.OrdinalIgnoreCase)
             || response.StartsWith("Error response", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Reports a failure that happened after the runtime was touched. Nothing is deleted: the
+    /// created resources are listed, and the container's inspect state and recent logs are
+    /// returned (redacted) so the failure can be diagnosed without the attempt being lost.
+    /// </summary>
+    private async Task<TemplateInstallResult> FailAsync(
+        TemplateInstallPreview preview,
+        IReadOnlyList<TemplateInstallCreatedResource> createdResources,
+        IReadOnlyDictionary<string, string> secrets,
+        IReadOnlyList<TemplateInstallPreviewWarning> warnings,
+        string reason,
+        string message,
+        string? detail,
+        string step,
+        CancellationToken ct,
+        TemplateReadinessResult? readiness = null)
+    {
+        string? containerState = null;
+        string? logs = null;
+        if (createdResources.Any(resource => resource.Kind == TemplateInstallCreatedResource.Container))
+        {
+            containerState = TemplateInstallRedaction.RedactInspect(await TryInspectAsync(preview.Service.ContainerName, ct));
+            logs = TemplateInstallRedaction.RedactSecrets(await TryLogsAsync(preview.Service.ContainerName, ct), secrets.Values);
+        }
+
+        return Refuse(
+            preview,
+            reason,
+            message,
+            detail,
+            lastCompletedStep: step,
+            createdResources: createdResources,
+            containerState: containerState,
+            logs: logs,
+            readiness: readiness,
+            warnings: warnings);
+    }
+
     private TemplateInstallResult Refuse(
         TemplateInstallPreview preview,
         string reason,
@@ -567,10 +659,15 @@ public sealed class TemplateInstallationService(
         IReadOnlyList<TemplateInstallPreviewConflict>? conflicts = null,
         IReadOnlyList<string>? missingSecrets = null,
         IReadOnlyList<TemplateInstallParameterFailure>? parameterFailures = null,
-        string lastCompletedStep = StepPreviewConsumed)
+        string lastCompletedStep = StepPreviewConsumed,
+        IReadOnlyList<TemplateInstallCreatedResource>? createdResources = null,
+        string? containerState = null,
+        string? logs = null,
+        TemplateReadinessResult? readiness = null,
+        IReadOnlyList<TemplateInstallPreviewWarning>? warnings = null)
     {
         // A failure record never displaces the provenance of a container that already exists.
-        var provenance = RecordProvenance(preview, OutcomeFailed, reason, overwrite: false, readiness: null);
+        var provenance = RecordProvenance(preview, OutcomeFailed, reason, overwrite: false, readiness);
 
         return new TemplateInstallResult(
             preview.PreviewId,
@@ -581,10 +678,11 @@ public sealed class TemplateInstallationService(
             new TemplateInstallFailure(reason, message, detail, conflicts, missingSecrets, parameterFailures),
             provenance,
             provenance is not null,
-            null,
-            null,
-            null,
-            preview.Warnings,
+            containerState,
+            logs,
+            readiness,
+            createdResources ?? [],
+            warnings ?? preview.Warnings,
             lastCompletedStep);
     }
 
@@ -601,6 +699,7 @@ public sealed class TemplateInstallationService(
             null,
             null,
             null,
+            [],
             [],
             StepNone);
 
@@ -678,33 +777,6 @@ public sealed class TemplateInstallationService(
         catch
         {
             return null;
-        }
-    }
-
-    private async Task RemoveContainerAsync(string containerName)
-    {
-        try
-        {
-            await driver.RemoveContainerAsync(containerName, force: true, CancellationToken.None);
-        }
-        catch
-        {
-            // Best effort rollback; the reported failure still explains what happened.
-        }
-    }
-
-    private async Task RemoveVolumesAsync(IReadOnlyList<string> volumes, CancellationToken ct)
-    {
-        foreach (var volume in volumes)
-        {
-            try
-            {
-                await driver.RemoveVolumeAsync(volume, ct);
-            }
-            catch
-            {
-                // Best effort rollback only.
-            }
         }
     }
 }

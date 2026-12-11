@@ -183,6 +183,7 @@ public sealed class TemplateInstallDefinition : IYamlConvertible
         {
             Append(builder, service.Name);
             Append(builder, service.ContainerName);
+            Append(builder, service.Network);
             Append(builder, service.Ports.Count.ToString(CultureInfo.InvariantCulture));
             foreach (var port in service.Ports)
             {
@@ -318,6 +319,12 @@ public sealed class TemplateInstallService : IYamlConvertible
 
     public string ContainerName { get; set; } = "";
 
+    /// <summary>
+    /// The runtime network the service must join. Schema v1 does not create networks, so a
+    /// requested network has to already exist and the preview reports it as a conflict.
+    /// </summary>
+    public string Network { get; set; } = "";
+
     public List<TemplateInstallPort> Ports { get; set; } = [];
 
     public List<TemplateInstallVolume> Volumes { get; set; } = [];
@@ -334,6 +341,9 @@ public sealed class TemplateInstallService : IYamlConvertible
                     return true;
                 case "container_name":
                     ContainerName = TemplateInstallYaml.ReadText(nested);
+                    return true;
+                case "network":
+                    Network = TemplateInstallYaml.ReadText(nested);
                     return true;
                 case "ports":
                     Ports = TemplateInstallYaml.ReadList<TemplateInstallPort>(nested);
@@ -352,6 +362,7 @@ public sealed class TemplateInstallService : IYamlConvertible
             {
                 ["name"] = Name,
                 ["container_name"] = ContainerName,
+                ["network"] = Network,
                 ["ports"] = Ports,
                 ["volumes"] = Volumes,
             },

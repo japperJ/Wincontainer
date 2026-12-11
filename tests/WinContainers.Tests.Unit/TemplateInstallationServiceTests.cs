@@ -132,6 +132,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         result.Success.Should().BeFalse();
         result.Failure!.Reason.Should().Be("human_approval_denied");
         result.Failure.Message.Should().Be("No thanks.");
+        // A refusal before anything exists creates nothing, so it reports no created resources.
+        result.CreatedResources.Should().BeEmpty();
         harness.Driver.PullImageCalls.Should().BeEmpty();
         harness.Driver.CreateVolumeCalls.Should().BeEmpty();
         harness.Driver.RunContainerCalls.Should().BeEmpty();
@@ -275,6 +277,11 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         result.Image.Should().Be(PinnedPostgresImage);
         result.ImageDigest.Should().Be("sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a");
         result.ContainerState.Should().Be("""{"Id":"postgres"}""");
+        result.CreatedResources.Should().BeEquivalentTo(
+        [
+            new TemplateInstallCreatedResource("volume", "postgres-data"),
+            new TemplateInstallCreatedResource("container", "postgres"),
+        ]);
 
         harness.Driver.PullImageCalls.Should().Equal(PinnedPostgresImage);
         harness.Driver.CreateVolumeCalls.Should().Equal("postgres-data");
@@ -296,6 +303,20 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         var fileText = File.ReadAllText(harness.ConfigStore.GetFilePath("postgres"));
         fileText.Should().NotContain(SecretValue);
         fileText.Should().NotContain(SecretName);
+    }
+
+    [Fact]
+    public async Task InstallAsync_WithApprovedPreview_ShouldWarnThatSecretsAreVisibleInProcessArguments()
+    {
+        var harness = new Harness(_directory);
+
+        var result = await harness.Install(harness.Preview());
+
+        result.Success.Should().BeTrue(result.Failure?.Message);
+        result.Warnings.Should().ContainSingle(warning =>
+            warning.Code == "secret_visible_in_process_arguments"
+            && warning.Message.Contains("--env", StringComparison.Ordinal));
+        result.Warnings.Single().Message.Should().NotContain(SecretValue);
     }
 
     [Fact]
@@ -331,7 +352,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task InstallAsync_WhenTheRunFails_RollsBackTheCreatedVolume()
+    public async Task InstallAsync_WhenTheRunFails_KeepsTheCreatedVolumeAndReportsIt()
     {
         var harness = new Harness(_directory);
         harness.Driver.RunFailure = "wslc error (exit 1): no such image";
@@ -341,7 +362,10 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         result.Success.Should().BeFalse();
         result.Failure!.Reason.Should().Be("run_failed");
         harness.Driver.CreateVolumeCalls.Should().Equal("postgres-data");
-        harness.Driver.RemoveVolumeCalls.Should().Equal("postgres-data");
+        // Created resources are kept for manual diagnosis: no automatic rollback.
+        harness.Driver.RemoveVolumeCalls.Should().BeEmpty();
+        result.CreatedResources.Should().Equal(new TemplateInstallCreatedResource("volume", "postgres-data"));
+        result.LastCompletedStep.Should().Be(TemplateInstallationService.StepVolumeCreated);
         File.Exists(harness.ConfigStore.GetFilePath("postgres")).Should().BeFalse();
     }
 
@@ -361,20 +385,32 @@ public sealed class TemplateInstallationServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task InstallAsync_WhenProtectedConfigCannotBePersisted_RemovesTheContainerAndVolumes()
+    public async Task InstallAsync_WhenProtectedConfigCannotBePersisted_KeepsTheContainerAndVolumesForDiagnosis()
     {
         var blockingFile = Path.Combine(_directory, "blocked");
         Directory.CreateDirectory(_directory);
         File.WriteAllText(blockingFile, "not a directory");
 
         var harness = new Harness(blockingFile);
+        harness.Driver.Inspect = """{"Id":"postgres","State":{"Status":"running"}}""";
+        harness.Driver.Logs = "database system is ready to accept connections";
 
         var result = await harness.Install(harness.Preview());
 
         result.Success.Should().BeFalse();
         result.Failure!.Reason.Should().Be("config_persist_failed");
-        harness.Driver.RemoveContainerCalls.Should().Equal("postgres");
-        harness.Driver.RemoveVolumeCalls.Should().Equal("postgres-data");
+        // Nothing is rolled back: the container and its volume stay for manual diagnosis.
+        harness.Driver.RemoveContainerCalls.Should().BeEmpty();
+        harness.Driver.RemoveVolumeCalls.Should().BeEmpty();
+        result.CreatedResources.Should().BeEquivalentTo(
+        [
+            new TemplateInstallCreatedResource("volume", "postgres-data"),
+            new TemplateInstallCreatedResource("container", "postgres"),
+        ]);
+        // A post-creation failure still returns the spec'd diagnostics.
+        result.ContainerState.Should().NotBeNull();
+        result.Logs.Should().Contain("ready to accept connections");
+        result.LastCompletedStep.Should().Be(TemplateInstallationService.StepContainerStarted);
     }
 
     [Fact]
@@ -425,13 +461,20 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
         var result = await harness.Install(harness.Preview());
 
-        // The container is installed; only readiness failed, and a failure never rolls it back.
-        result.Success.Should().BeTrue(result.Failure?.Message);
+        // The container is created and kept, but a failed Readiness Check is never reported as a
+        // successful installation.
+        result.Success.Should().BeFalse();
+        result.Failure!.Reason.Should().Be(TemplateInstallationService.FailureReadinessFailed);
         result.Readiness!.Outcome.Should().Be(TemplateReadinessOutcomes.Failed);
         result.Readiness.Ready.Should().BeFalse();
         result.Readiness.Reason.Should().Be(TemplateReadinessReasons.ConnectionRefused);
         result.Readiness.Detail.Should().NotBeNullOrWhiteSpace();
         result.LastCompletedStep.Should().Be(TemplateInstallationService.StepReadinessChecked);
+        result.CreatedResources.Should().BeEquivalentTo(
+        [
+            new TemplateInstallCreatedResource("volume", "postgres-data"),
+            new TemplateInstallCreatedResource("container", "postgres"),
+        ]);
         harness.Driver.RemoveContainerCalls.Should().BeEmpty();
         harness.ConfigStore.Load("postgres").Should().NotBeNull();
         harness.ProvenanceStore.Find("postgres")!.ReadinessOutcome.Should().Be(TemplateReadinessOutcomes.Failed);
@@ -459,11 +502,41 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
         var result = await harness.Install(harness.Preview());
 
+        // Unavailable is absence of evidence, not evidence of failure: the creation still counts.
         result.Success.Should().BeTrue(result.Failure?.Message);
+        result.Failure.Should().BeNull();
         result.Readiness!.Outcome.Should().Be(TemplateReadinessOutcomes.Unavailable);
         result.Readiness.Ready.Should().BeFalse();
         result.Readiness.Reason.Should().Be(TemplateReadinessReasons.Unreachable);
+        result.Readiness.ContainerStableRunning.Should().BeTrue();
         harness.ProvenanceStore.Find("postgres")!.ReadinessOutcome.Should().Be(TemplateReadinessOutcomes.Unavailable);
+    }
+
+    [Fact]
+    public async Task InstallAsync_WhenTheContainerIsNotStablyRunning_IsNotReportedAsASuccess()
+    {
+        var harness = new Harness(_directory);
+        var preview = harness.Preview();
+
+        // The container is created and then exits: the runtime only reports it after the run, so
+        // the conflict probe saw nothing at preview or install time.
+        harness.Driver.CreatedContainerStatus = "Exited (1)";
+        harness.Driver.Inspect = """{"Id":"postgres","State":{"Status":"exited"}}""";
+        harness.Driver.Logs = "database system is shut down";
+
+        var result = await harness.Install(preview);
+
+        // A successful pull followed by a container that will not stay up is not a success, and it
+        // is not a rollback either.
+        result.Success.Should().BeFalse();
+        result.Failure!.Reason.Should().Be(TemplateInstallationService.FailureReadinessFailed);
+        result.Readiness!.Outcome.Should().Be(TemplateReadinessOutcomes.Failed);
+        result.Readiness.Reason.Should().Be(TemplateReadinessReasons.ContainerExited);
+        result.Readiness.ContainerStableRunning.Should().BeFalse();
+        result.Readiness.Ready.Should().BeFalse();
+        result.CreatedResources.Should().Contain(new TemplateInstallCreatedResource("container", "postgres"));
+        result.Logs.Should().Contain("shut down");
+        harness.Driver.RemoveContainerCalls.Should().BeEmpty();
     }
 
     [Fact]
@@ -754,6 +827,9 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
         public string Logs { get; set; } = string.Empty;
 
+        /// <summary>The status the runtime reports for the containers this driver created.</summary>
+        public string CreatedContainerStatus { get; set; } = "Up";
+
         public string? ContainersFailure { get; set; }
 
         public string? VolumesFailure { get; set; }
@@ -789,7 +865,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
                 ID = name,
                 Names = name,
                 Image = PinnedPostgresImage,
-                Status = "Up",
+                Status = CreatedContainerStatus,
                 Ports = "0.0.0.0:5432->5432/tcp",
             })));
         }

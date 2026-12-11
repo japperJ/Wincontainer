@@ -397,6 +397,7 @@ public class TemplateInstallPreviewToolTests
         Service: new TemplateInstallServicePlan(
             "db",
             "required",
+            null,
             [new TemplateInstallPortPlan(5432, "tcp")],
             [new TemplateInstallVolumePlan("required-data", "/var/lib/required")]),
         Parameters:
@@ -439,6 +440,7 @@ public class TemplateInstallPreviewToolTests
         Service: new TemplateInstallServicePlan(
             "db",
             "bounded",
+            null,
             [new TemplateInstallPortPlan(5432, "tcp")],
             []),
         Parameters:

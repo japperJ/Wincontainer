@@ -1,0 +1,30 @@
+fix(templates): retain created resources, gate success on a stable run, retry readiness, check network conflicts
+
+A1: installation no longer deletes what it created. Every later failure keeps the
+container and volumes in place and reports them as createdResources alongside the
+final inspect state, recent logs and the last completed step, as spec #163 and
+ticket #169 require. Only a refusal before anything is created still installs
+nothing.
+
+A2: success now requires a completed creation, a container observed stably running
+and a Readiness Check that did not fail. A failed readiness is reported as a
+failure outcome instead of a partial success.
+
+A3: the tcp and http checks first wait for the container to be observed stably
+running, then retry until the deadline; a refused connection before the deadline is
+retried rather than terminal, and unavailable stays reserved for absence of
+evidence.
+
+A4: the versioned install schema accepts an optional service network, the validator
+targets it as network_name and the preview reports a network_name conflict when the
+network already exists, because schema v1 does not create networks. The listing is
+read lazily and fails closed like the other runtime probes.
+
+B3: the install result warns that secrets reach wslc.exe as --env NAME=value, so
+they are visible in local process listings, and the composed argv is never echoed
+into the response, logs or provenance.
+
+C2: readiness and the conflict probe now share one strict runtime-listing check, so
+readiness cannot accept output the conflict probe rejects.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>

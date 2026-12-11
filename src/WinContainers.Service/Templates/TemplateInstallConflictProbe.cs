@@ -44,10 +44,15 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
     {
         string containersOutput;
         string volumesOutput;
+        string? networksOutput = null;
         try
         {
             containersOutput = await driver.GetContainersAsync(ct);
             volumesOutput = await driver.GetVolumesAsync(ct);
+            if (plan.Service.Network is not null)
+            {
+                networksOutput = await driver.GetNetworksAsync(ct);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -58,11 +63,14 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
             return TemplateInstallConflictProbeResult.Unavailable("The runtime could not be queried.");
         }
 
-        if (!IsParseableResourceOutput(containersOutput))
+        if (!TemplateRuntimeListing.IsParseable(containersOutput))
             return TemplateInstallConflictProbeResult.Unavailable("The runtime container listing could not be read.");
 
-        if (!IsParseableResourceOutput(volumesOutput))
+        if (!TemplateRuntimeListing.IsParseable(volumesOutput))
             return TemplateInstallConflictProbeResult.Unavailable("The runtime volume listing could not be read.");
+
+        if (plan.Service.Network is not null && !TemplateRuntimeListing.IsParseable(networksOutput))
+            return TemplateInstallConflictProbeResult.Unavailable("The runtime network listing could not be read.");
 
         var containers = WslcContainerParser.ParseContainers(containersOutput);
         var volumes = WslcResourceParser.ParseVolumes(volumesOutput);
@@ -117,6 +125,19 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
                 $"Named volume '{volume.Name}' already exists in the runtime."));
         }
 
+        // Schema v1 never creates networks, so a template that names one can only run when that
+        // network already exists - and that is a conflict the preview reports, not one it resolves.
+        if (plan.Service.Network is { } networkName
+            && WslcResourceParser.ParseNetworks(networksOutput)
+                .Any(existing => string.Equals(existing.Name, networkName, StringComparison.OrdinalIgnoreCase)))
+        {
+            conflicts.Add(new TemplateInstallPreviewConflict(
+                "network_name",
+                networkName,
+                ParameterNameFor(plan, values, "network_name"),
+                $"Network '{networkName}' already exists in the runtime, and schema v1 does not create networks."));
+        }
+
         return TemplateInstallConflictProbeResult.Available(conflicts);
     }
 
@@ -146,57 +167,4 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
 
     [GeneratedRegex(@"(?<host>\d+)\s*->\s*\d+/(?<protocol>\w+)")]
     private static partial Regex PublishedPortRegex();
-
-    /// <summary>
-    /// A runtime listing only counts as known when it is JSON the driver actually returned;
-    /// error text or an unrecognized table format is treated as unknown, never as "empty".
-    /// </summary>
-    private static bool IsParseableResourceOutput(string? output)
-    {
-        if (string.IsNullOrWhiteSpace(output))
-            return false;
-
-        var trimmed = output.Trim();
-        if (trimmed[0] == '[')
-        {
-            try
-            {
-                using var document = JsonDocument.Parse(trimmed);
-                return document.RootElement.ValueKind == JsonValueKind.Array;
-            }
-            catch (JsonException)
-            {
-                return false;
-            }
-        }
-
-        if (trimmed[0] != '{')
-            return false;
-
-        var sawObject = false;
-        foreach (var line in trimmed.Split('\n'))
-        {
-            var candidate = line.Trim();
-            if (candidate.Length == 0)
-                continue;
-
-            if (candidate[0] != '{')
-                return false;
-
-            try
-            {
-                using var document = JsonDocument.Parse(candidate);
-                if (document.RootElement.ValueKind != JsonValueKind.Object)
-                    return false;
-            }
-            catch (JsonException)
-            {
-                return false;
-            }
-
-            sawObject = true;
-        }
-
-        return sawObject;
-    }
 }

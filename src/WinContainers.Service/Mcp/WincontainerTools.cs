@@ -919,7 +919,7 @@ public class WincontainerTools
         return Wrap("preview_template_install", true, JsonSerializer.Serialize(preview, JsonOptions));
     }
 
-    [McpServerTool, Description("Install an Installable Template from a valid, unconsumed Install Preview. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation, and any required secret must be supplied by the human in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration through protected local storage, and records non-secret Template Provenance. Every refusal (denied, cancelled, unsupported, missing secret, expired or drifted preview, runtime conflict) leaves nothing installed and consumes the preview so it cannot be replayed. After the container starts, the declared Readiness Check (stable-running, tcp or http) is probed within a bounded timeout and reported as passed, failed or unavailable with a reason; a failed or unavailable check keeps the installed container and returns its inspect state and recent logs, both secret-redacted, plus the last completed step.")]
+    [McpServerTool, Description("Install an Installable Template from a valid, unconsumed Install Preview. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation, and any required secret must be supplied by the human in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration through protected local storage, and records non-secret Template Provenance. Every refusal (denied, cancelled, unsupported, missing secret, expired or drifted preview, runtime conflict) creates nothing and consumes the preview so it cannot be replayed. After the container starts, the declared Readiness Check (stable-running, tcp or http) is probed within a bounded timeout, retrying until the deadline, and reported as passed, failed or unavailable with a reason. A later failure never rolls back: created resources stay in place and are listed in createdResources together with the final inspect state, recent logs, the last completed step and safe guidance. success is true only when creation completed, the container was observed stably running, and the Readiness Check did not fail.")]
     public static async Task<string> InstallTemplate(
         TemplateInstallationService installService,
         McpServer server,
@@ -951,6 +951,27 @@ public class WincontainerTools
                     missingSecrets = failure.MissingSecrets,
                     parameterFailures = failure.ParameterFailures,
                     lastCompletedStep = outcome.LastCompletedStep,
+                    createdResources = outcome.CreatedResources,
+                    state = ParseJsonOrString(outcome.ContainerState),
+                    logs = outcome.Logs,
+                    readiness = outcome.Readiness is { } failedReadiness
+                        ? new
+                        {
+                            kind = failedReadiness.Kind,
+                            port = failedReadiness.Port,
+                            hostPort = failedReadiness.HostPort,
+                            path = failedReadiness.Path,
+                            expectedStatus = failedReadiness.ExpectedStatus,
+                            observedStatus = failedReadiness.ObservedStatus,
+                            outcome = failedReadiness.Outcome,
+                            ready = failedReadiness.Ready,
+                            reason = failedReadiness.Reason,
+                            detail = failedReadiness.Detail,
+                            containerStableRunning = failedReadiness.ContainerStableRunning,
+                            executed = true,
+                        }
+                        : null,
+                    warnings = outcome.Warnings,
                 });
         }
 
@@ -975,6 +996,7 @@ public class WincontainerTools
                     ready = readiness.Ready,
                     reason = readiness.Reason,
                     detail = readiness.Detail,
+                    containerStableRunning = readiness.ContainerStableRunning,
                     executed = true,
                 }
                 : null,
@@ -1058,11 +1080,15 @@ public class WincontainerTools
             "The Install Preview did not pin an image digest. Create a new Install Preview from a catalog that pins digests. Nothing was installed.",
         "image_pull_failed" =>
             "Confirm the digest-pinned image is reachable from the runtime, then create a new Install Preview. Nothing was installed.",
+        "catalog_unavailable" =>
+            "The Template Catalog could not be read, so the preview cannot be resolved. Confirm the catalog is reachable with list_templates, then create a new Install Preview. Nothing was installed.",
         "volume_create_failed" or "run_failed" or "invalid_ports" =>
-            "Check the runtime errors, then create a new Install Preview. Anything created by this attempt was rolled back.",
+            "Check the runtime errors. Anything this attempt already created is kept in place and listed in createdResources; remove it manually before retrying with a new Install Preview.",
         "config_persist_failed" =>
-            "Protected container configuration could not be written, so the container was removed. Check protected-storage availability, then create a new Install Preview.",
-        _ => "Nothing was installed.",
+            "Protected container configuration could not be written. The container and volumes that were created are kept in place and listed in createdResources. Check protected-storage availability, then remove what was created or retry with a new Install Preview.",
+        "readiness_failed" =>
+            "The container was created but did not become ready as the template declared. It is kept in place: use the returned inspect state, recent logs, readiness outcome and createdResources to diagnose it, then retry or remove what was created. Nothing is deleted automatically.",
+        _ => "Inspect the failure reason and createdResources before retrying.",
     };
 
     private static object? ParseJsonOrString(string? value)

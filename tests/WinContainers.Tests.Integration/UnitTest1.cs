@@ -1,6 +1,8 @@
 ﻿using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -720,6 +722,14 @@ public class UnitTest1
         const string SecretValue = "integration-postgres-secret-4c1f";
         var configStore = new ContainerConfigFileStore(configDirectory, new DpapiContainerConfigProtector());
 
+        // success requires a stably running container and a Readiness Check that did not fail, so the
+        // declared host port needs something listening on it.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var hostPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var accepting = new CancellationTokenSource();
+        var acceptor = AcceptConnectionsAsync(listener, accepting.Token);
+
         Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
         Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
         McpDestructiveConfirmationPolicy.SetEnabled(true);
@@ -778,7 +788,7 @@ public class UnitTest1
                 new Dictionary<string, object?>
                 {
                     ["templateId"] = "postgres",
-                    ["parameters"] = new Dictionary<string, object?> { ["port"] = "5544" },
+                    ["parameters"] = new Dictionary<string, object?> { ["port"] = hostPort.ToString(CultureInfo.InvariantCulture) },
                 });
             var previewText = previewCall.Content.OfType<TextContentBlock>().Single().Text;
             using var previewEnvelope = JsonDocument.Parse(previewText);
@@ -812,22 +822,18 @@ public class UnitTest1
             installed.GetProperty("imageDigest").GetString().Should().Be(ExpectedPostgresDigest);
             installed.GetProperty("provenanceRecorded").GetBoolean().Should().BeTrue();
 
-            // The Readiness Check really ran against the mapped host port. Nothing is listening on
-            // 127.0.0.1:5544 in this test, so the honest answer is a non-passing outcome with a
-            // reason: the point under test is that a check was executed and reported truthfully.
+            // The Readiness Check really ran against the mapped host port. The listener below accepts
+            // the connection, so a stably running container plus a passed check is a complete success.
             var readiness = installed.GetProperty("readiness");
             readiness.GetProperty("executed").GetBoolean().Should().BeTrue();
             readiness.GetProperty("kind").GetString().Should().Be("tcp");
             readiness.GetProperty("port").GetInt32().Should().Be(5432);
-            readiness.GetProperty("hostPort").GetInt32().Should().Be(5544);
+            readiness.GetProperty("hostPort").GetInt32().Should().Be(hostPort);
             var readinessOutcome = readiness.GetProperty("outcome").GetString();
-            readinessOutcome.Should().BeOneOf("passed", "failed", "unavailable");
-            readiness.GetProperty("ready").GetBoolean().Should().Be(readinessOutcome == "passed");
+            readinessOutcome.Should().Be("passed", installText);
+            readiness.GetProperty("ready").GetBoolean().Should().BeTrue();
+            readiness.GetProperty("containerStableRunning").GetBoolean().Should().BeTrue();
             readiness.GetProperty("detail").GetString().Should().NotBeNullOrWhiteSpace();
-            if (readinessOutcome != "passed")
-            {
-                readiness.GetProperty("reason").GetString().Should().NotBeNullOrWhiteSpace();
-            }
 
             installed.GetProperty("lastCompletedStep").GetString().Should().Be("readiness_checked");
             installed.GetProperty("provenance").GetProperty("readinessKind").GetString().Should().Be("tcp");
@@ -838,6 +844,16 @@ public class UnitTest1
             installed.GetProperty("provenance").GetProperty("previewId").GetString().Should().Be(previewId);
             installed.GetProperty("provenance").GetProperty("outcome").GetString().Should().Be("installed");
 
+            // The secret reaches wslc.exe run as --env KEY=value, so it is visible in local process
+            // listings. That exposure is warned about and never repeated in the response, the logs
+            // or provenance, and the composed command line is never echoed back.
+            var warnings = installed.GetProperty("warnings");
+            warnings.EnumerateArray().Select(warning => warning.GetProperty("code").GetString())
+                .Should().Contain("secret_visible_in_process_arguments");
+            installText.Should().NotContain($"POSTGRES_PASSWORD={SecretValue}");
+            installText.Should().NotContain("wslc.exe");
+            installed.GetProperty("logs").GetString().Should().NotContain(SecretValue);
+
             driver.PullImageCalls.Should().Be(1);
             driver.PulledImages.Single().Should().Be(pinnedImage);
             driver.CreateVolumeCalls.Should().Be(1);
@@ -846,7 +862,7 @@ public class UnitTest1
             var run = driver.RunInvocations.Single();
             run.Image.Should().Be(pinnedImage);
             run.Name.Should().Be("postgres");
-            run.Ports.Should().Equal("127.0.0.1:5544:5432/tcp");
+            run.Ports.Should().Equal($"127.0.0.1:{hostPort}:5432/tcp");
             run.Volumes.Should().Equal("postgres-data:/var/lib/postgresql/data");
             run.Env.Should().Contain($"POSTGRES_PASSWORD={SecretValue}");
 
@@ -863,6 +879,7 @@ public class UnitTest1
                 new Dictionary<string, object?> { ["containerName"] = "postgres" });
             var provenanceText = provenanceCall.Content.OfType<TextContentBlock>().Single().Text;
             provenanceText.Should().NotContain(SecretValue);
+            provenanceText.Should().NotContain($"POSTGRES_PASSWORD={SecretValue}");
 
             using var provenanceEnvelope = JsonDocument.Parse(provenanceText);
             provenanceEnvelope.RootElement.GetProperty("success").GetBoolean()
@@ -890,12 +907,38 @@ public class UnitTest1
         }
         finally
         {
+            await accepting.CancelAsync();
+            listener.Stop();
+            await acceptor;
             await app.StopAsync();
             Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
             Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
             if (Directory.Exists(root))
             {
                 Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    private static async Task AcceptConnectionsAsync(TcpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                using var client = await listener.AcceptTcpClientAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+            catch (SocketException)
+            {
+                return;
             }
         }
     }

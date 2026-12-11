@@ -20,6 +20,7 @@ public sealed record TemplateInstallPlan(
 public sealed record TemplateInstallServicePlan(
     string Name,
     string ContainerName,
+    string? Network,
     IReadOnlyList<TemplateInstallPortPlan> Ports,
     IReadOnlyList<TemplateInstallVolumePlan> Volumes);
 
@@ -103,7 +104,7 @@ public static class TemplateInstallValidator
         new HashSet<string>(["string", "integer", "port", "volume_name"], StringComparer.Ordinal);
 
     public static readonly IReadOnlySet<string> ParameterTargets =
-        new HashSet<string>(["container_name", "host_port", "volume_name"], StringComparer.Ordinal);
+        new HashSet<string>(["container_name", "host_port", "volume_name", "network_name"], StringComparer.Ordinal);
 
     public static readonly IReadOnlySet<string> ReadinessKinds =
         new HashSet<string>(["stable-running", "tcp", "http"], StringComparer.Ordinal);
@@ -231,6 +232,13 @@ public static class TemplateInstallValidator
             return TemplateInstallEvaluation.NotInstallable(
                 "services[0].container_name",
                 "must be a bounded container name.");
+        }
+
+        if (service.Network.Length > 0 && !NamedVolume.IsMatch(service.Network))
+        {
+            return TemplateInstallEvaluation.NotInstallable(
+                "services[0].network",
+                "must be a bounded runtime network name.");
         }
 
         var ports = new List<TemplateInstallPortPlan>();
@@ -637,7 +645,7 @@ public static class TemplateInstallValidator
             snapshot.Revision,
             definition.SchemaVersion,
             definition.Image,
-            new TemplateInstallServicePlan(service.Name, service.ContainerName, ports, volumes),
+            new TemplateInstallServicePlan(service.Name, service.ContainerName, service.Network.Length == 0 ? null : service.Network, ports, volumes),
             parameters,
             secrets,
             new TemplateInstallReadinessPlan(

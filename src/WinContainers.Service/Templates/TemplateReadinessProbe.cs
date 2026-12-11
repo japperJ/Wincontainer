@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http;
 using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
@@ -44,6 +45,10 @@ public sealed class TemplateReadinessOptions
 }
 
 /// <summary>The recorded outcome of one Readiness Check. Never contains a secret value.</summary>
+/// <param name="ContainerStableRunning">
+/// Whether the container was observed up and staying up. A connection check cannot be meaningful
+/// before this is true, and an installation is never reported as a success without it.
+/// </param>
 public sealed record TemplateReadinessResult(
     string Kind,
     string Outcome,
@@ -54,7 +59,8 @@ public sealed record TemplateReadinessResult(
     string? Path,
     int? ExpectedStatus,
     int? ObservedStatus,
-    string Detail);
+    string Detail,
+    bool ContainerStableRunning);
 
 /// <summary>How the check obtained (or failed to obtain) evidence about a declared endpoint.</summary>
 public enum TemplateReadinessTransportStatus
@@ -195,7 +201,7 @@ public sealed class TemplateReadinessProbe(
                     $"The container listing could not be read: {exception.Message}");
             }
 
-            if (!LooksLikeRuntimeListing(listing))
+            if (!TemplateRuntimeListing.IsParseable(listing))
             {
                 return Result(
                     readiness,
@@ -231,7 +237,8 @@ public sealed class TemplateReadinessProbe(
                     readiness,
                     TemplateReadinessOutcomes.Passed,
                     reason: null,
-                    $"Container '{containerName}' stayed running for {observation.TotalSeconds:0.###} seconds.");
+                    $"Container '{containerName}' stayed running for {observation.TotalSeconds:0.###} seconds.",
+                    stableRunning: true);
             }
 
             if (observations >= maxObservations)
@@ -252,6 +259,10 @@ public sealed class TemplateReadinessProbe(
         TemplateInstallPreviewReadiness readiness,
         CancellationToken ct)
     {
+        var gate = await WaitForStableRunningAsync(preview, readiness, ct);
+        if (gate is not null)
+            return gate;
+
         var hostPort = ResolveHostPort(preview, readiness.Port, "tcp");
         if (hostPort is null)
         {
@@ -259,31 +270,55 @@ public sealed class TemplateReadinessProbe(
                 readiness,
                 TemplateReadinessOutcomes.Unavailable,
                 TemplateReadinessReasons.NoPortMapping,
-                $"Container port {readiness.Port?.ToString() ?? "(none)"} has no published host port, so nothing can be reached.");
+                $"Container port {readiness.Port?.ToString() ?? "(none)"} has no published host port, so nothing can be reached.",
+                stableRunning: true);
         }
 
-        var connection = await transport.ConnectAsync(LoopbackHost, hostPort.Value, ct);
-        return connection.Status switch
+        var attempts = 0;
+        while (true)
         {
-            TemplateReadinessTransportStatus.Responded => Result(
-                readiness,
-                TemplateReadinessOutcomes.Passed,
-                reason: null,
-                $"Accepted a TCP connection on {LoopbackHost}:{hostPort}.",
-                hostPort: hostPort),
-            TemplateReadinessTransportStatus.Refused => Result(
-                readiness,
-                TemplateReadinessOutcomes.Failed,
-                TemplateReadinessReasons.ConnectionRefused,
-                $"The connection to {LoopbackHost}:{hostPort} was refused: {connection.Detail}",
-                hostPort: hostPort),
-            _ => Result(
-                readiness,
-                TemplateReadinessOutcomes.Unavailable,
-                TemplateReadinessReasons.Unreachable,
-                $"{LoopbackHost}:{hostPort} could not be reached: {connection.Detail}",
-                hostPort: hostPort),
-        };
+            ct.ThrowIfCancellationRequested();
+            attempts++;
+
+            var connection = await transport.ConnectAsync(LoopbackHost, hostPort.Value, ct);
+            switch (connection.Status)
+            {
+                case TemplateReadinessTransportStatus.Responded:
+                    return Result(
+                        readiness,
+                        TemplateReadinessOutcomes.Passed,
+                        reason: null,
+                        $"Accepted a TCP connection on {LoopbackHost}:{hostPort} after {Attempts(attempts)}.",
+                        hostPort: hostPort,
+                        stableRunning: true);
+
+                // A container that is still starting its listener refuses connections: that is
+                // evidence the check will succeed, so it is retried, not treated as terminal.
+                case TemplateReadinessTransportStatus.Refused:
+                    if (BudgetExhausted(attempts))
+                    {
+                        return Result(
+                            readiness,
+                            TemplateReadinessOutcomes.Failed,
+                            TemplateReadinessReasons.ConnectionRefused,
+                            $"The connection to {LoopbackHost}:{hostPort} was still refused after {Attempts(attempts)}: {connection.Detail}",
+                            hostPort: hostPort,
+                            stableRunning: true);
+                    }
+
+                    await scheduler.DelayAsync(_options.PollInterval, ct);
+                    break;
+
+                default:
+                    return Result(
+                        readiness,
+                        TemplateReadinessOutcomes.Unavailable,
+                        TemplateReadinessReasons.Unreachable,
+                        $"{LoopbackHost}:{hostPort} could not be reached: {connection.Detail}",
+                        hostPort: hostPort,
+                        stableRunning: true);
+            }
+        }
     }
 
     private async Task<TemplateReadinessResult> CheckHttpAsync(
@@ -291,6 +326,10 @@ public sealed class TemplateReadinessProbe(
         TemplateInstallPreviewReadiness readiness,
         CancellationToken ct)
     {
+        var gate = await WaitForStableRunningAsync(preview, readiness, ct);
+        if (gate is not null)
+            return gate;
+
         var hostPort = ResolveHostPort(preview, readiness.Port, "tcp");
         if (hostPort is null)
         {
@@ -298,7 +337,8 @@ public sealed class TemplateReadinessProbe(
                 readiness,
                 TemplateReadinessOutcomes.Unavailable,
                 TemplateReadinessReasons.NoPortMapping,
-                $"Container port {readiness.Port?.ToString() ?? "(none)"} has no published host port, so nothing can be reached.");
+                $"Container port {readiness.Port?.ToString() ?? "(none)"} has no published host port, so nothing can be reached.",
+                stableRunning: true);
         }
 
         var path = string.IsNullOrWhiteSpace(readiness.Path) ? "/" : readiness.Path!;
@@ -308,70 +348,114 @@ public sealed class TemplateReadinessProbe(
         }
 
         var uri = new UriBuilder("http", LoopbackHost, hostPort.Value, path).Uri;
-        var response = await transport.GetAsync(uri, ct);
 
-        if (response.Status == TemplateReadinessTransportStatus.Refused)
+        var attempts = 0;
+        while (true)
         {
-            return Result(
-                readiness,
-                TemplateReadinessOutcomes.Failed,
-                TemplateReadinessReasons.ConnectionRefused,
-                $"The request to {uri} was refused: {response.Detail}",
-                hostPort: hostPort);
-        }
+            ct.ThrowIfCancellationRequested();
+            attempts++;
 
-        if (response.Status == TemplateReadinessTransportStatus.Unreachable)
-        {
-            return Result(
-                readiness,
-                TemplateReadinessOutcomes.Unavailable,
-                TemplateReadinessReasons.Unreachable,
-                $"{uri} could not be reached: {response.Detail}",
-                hostPort: hostPort);
-        }
+            var response = await transport.GetAsync(uri, ct);
 
-        var observed = response.StatusCode;
-        if (readiness.ExpectedStatus is { } expected)
-        {
-            if (observed == expected)
+            if (response.Status == TemplateReadinessTransportStatus.Refused)
+            {
+                if (BudgetExhausted(attempts))
+                {
+                    return Result(
+                        readiness,
+                        TemplateReadinessOutcomes.Failed,
+                        TemplateReadinessReasons.ConnectionRefused,
+                        $"The request to {uri} was still refused after {Attempts(attempts)}: {response.Detail}",
+                        hostPort: hostPort,
+                        stableRunning: true);
+                }
+
+                await scheduler.DelayAsync(_options.PollInterval, ct);
+                continue;
+            }
+
+            if (response.Status == TemplateReadinessTransportStatus.Unreachable)
+            {
+                return Result(
+                    readiness,
+                    TemplateReadinessOutcomes.Unavailable,
+                    TemplateReadinessReasons.Unreachable,
+                    $"{uri} could not be reached: {response.Detail}",
+                    hostPort: hostPort,
+                    stableRunning: true);
+            }
+
+            var observed = response.StatusCode;
+            if (readiness.ExpectedStatus is { } expected)
+            {
+                if (observed == expected)
+                {
+                    return Result(
+                        readiness,
+                        TemplateReadinessOutcomes.Passed,
+                        reason: null,
+                        $"{uri} answered {observed} after {Attempts(attempts)}.",
+                        hostPort: hostPort,
+                        observedStatus: observed,
+                        stableRunning: true);
+                }
+
+                return Result(
+                    readiness,
+                    TemplateReadinessOutcomes.Failed,
+                    TemplateReadinessReasons.HttpStatusMismatch,
+                    $"{uri} answered {observed?.ToString() ?? "(no status)"} instead of the declared {expected}.",
+                    hostPort: hostPort,
+                    observedStatus: observed,
+                    stableRunning: true);
+            }
+
+            if (observed is >= 200 and < 400)
             {
                 return Result(
                     readiness,
                     TemplateReadinessOutcomes.Passed,
                     reason: null,
-                    $"{uri} answered {observed}.",
+                    $"{uri} answered {observed} after {Attempts(attempts)}.",
                     hostPort: hostPort,
-                    observedStatus: observed);
+                    observedStatus: observed,
+                    stableRunning: true);
             }
 
             return Result(
                 readiness,
                 TemplateReadinessOutcomes.Failed,
                 TemplateReadinessReasons.HttpStatusMismatch,
-                $"{uri} answered {observed?.ToString() ?? "(no status)"} instead of the declared {expected}.",
+                $"{uri} answered {observed?.ToString() ?? "(no status)"} and no expected status was declared.",
                 hostPort: hostPort,
-                observedStatus: observed);
+                observedStatus: observed,
+                stableRunning: true);
         }
-
-        if (observed is >= 200 and < 400)
-        {
-            return Result(
-                readiness,
-                TemplateReadinessOutcomes.Passed,
-                reason: null,
-                $"{uri} answered {observed}.",
-                hostPort: hostPort,
-                observedStatus: observed);
-        }
-
-        return Result(
-            readiness,
-            TemplateReadinessOutcomes.Failed,
-            TemplateReadinessReasons.HttpStatusMismatch,
-            $"{uri} answered {observed?.ToString() ?? "(no status)"} and no expected status was declared.",
-            hostPort: hostPort,
-            observedStatus: observed);
     }
+
+    /// <summary>
+    /// A connection check is only meaningful once the container is up: a container that exited will
+    /// never accept a connection, and waiting on one that is still starting is what the retry loop is for.
+    /// </summary>
+    private async Task<TemplateReadinessResult?> WaitForStableRunningAsync(
+        TemplateInstallPreview preview,
+        TemplateInstallPreviewReadiness readiness,
+        CancellationToken ct)
+    {
+        var observation = await CheckStableRunningAsync(preview, readiness, ct);
+        return observation.Outcome == TemplateReadinessOutcomes.Passed ? null : observation;
+    }
+
+    private string Attempts(int attempts) => attempts == 1
+        ? "one attempt"
+        : string.Create(CultureInfo.InvariantCulture, $"{attempts} attempts within {_options.Timeout.TotalSeconds:0.###} seconds");
+
+    /// <summary>
+    /// Retries are bounded by the declared ceiling. The attempt count is a guard for a scheduler
+    /// that never advances the clock, so a check can never spin forever.
+    /// </summary>
+    private bool BudgetExhausted(int attempts) =>
+        attempts >= (int)Math.Ceiling(_options.Timeout / _options.PollInterval) + 2;
 
     private static int? ResolveHostPort(TemplateInstallPreview preview, int? containerPort, string protocol)
     {
@@ -387,28 +471,14 @@ public sealed class TemplateReadinessProbe(
             ?.HostPort;
     }
 
-    /// <summary>
-    /// The runtime answers with JSON (a list or newline-delimited objects). Anything else is an error
-    /// message, not an empty listing, so it must not be read as "no containers".
-    /// </summary>
-    private static bool LooksLikeRuntimeListing(string? output)
-    {
-        if (string.IsNullOrWhiteSpace(output))
-        {
-            return false;
-        }
-
-        var trimmed = output.TrimStart();
-        return trimmed[0] is '[' or '{';
-    }
-
     private static TemplateReadinessResult Result(
         TemplateInstallPreviewReadiness readiness,
         string outcome,
         string? reason,
         string detail,
         int? hostPort = null,
-        int? observedStatus = null) => new(
+        int? observedStatus = null,
+        bool stableRunning = false) => new(
             readiness.Kind,
             outcome,
             outcome == TemplateReadinessOutcomes.Passed,
@@ -418,7 +488,8 @@ public sealed class TemplateReadinessProbe(
             readiness.Path,
             readiness.ExpectedStatus,
             observedStatus,
-            detail);
+            detail,
+            stableRunning);
 }
 
 /// <summary>Touches the network for real: used by the host, never by tests.</summary>
