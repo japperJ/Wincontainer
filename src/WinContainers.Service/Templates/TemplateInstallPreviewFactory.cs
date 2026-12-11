@@ -1,3 +1,4 @@
+using System.Globalization;
 using WinContainers.Core.Templates;
 
 namespace WinContainers.Service.Templates;
@@ -13,7 +14,7 @@ public static class TemplateInstallPreviewFactory
     private const string VolumeNameTarget = "volume_name";
     private const string NetworkNameTarget = "network_name";
 
-    public static TemplateInstallPreviewDraft CreateDraft(
+    public static TemplateInstallPreviewRequest Create(
         TemplateInstallPlan plan,
         IReadOnlyDictionary<string, string> values,
         TemplateInstallPreviewCatalog catalog,
@@ -55,7 +56,7 @@ public static class TemplateInstallPreviewFactory
             .Concat(PrivilegedPortWarnings(hostPorts))
             .ToArray();
 
-        return new TemplateInstallPreviewDraft(
+        return new TemplateInstallPreviewRequest(
             plan.TemplateId,
             catalog,
             plan.SchemaVersion,
@@ -104,7 +105,7 @@ public static class TemplateInstallPreviewFactory
             if (parameter.Target != HostPortTarget ||
                 parameter.ServicePort is not { } containerPort ||
                 !values.TryGetValue(parameter.Name, out var raw) ||
-                !int.TryParse(raw, out var hostPort))
+                !int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hostPort))
             {
                 continue;
             }
@@ -134,6 +135,8 @@ public static class TemplateInstallPreviewFactory
             var index = Array.FindIndex(volumes, volume =>
                 string.Equals(volume.Name, parameter.DefaultValue, StringComparison.Ordinal));
 
+            // A required volume_name parameter has no default, so it can only be matched to the
+            // declared volume by position: exactly one named volume means the value binds it.
             if (index < 0 && volumes.Length == 1)
                 index = 0;
 

@@ -179,7 +179,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
     public async Task InstallAsync_WhenThePreviewIsNotDigestPinned_Refuses()
     {
         var harness = new Harness(_directory);
-        var preview = harness.Store.Create(new TemplateInstallPreviewDraft(
+        var preview = harness.Store.Create(new TemplateInstallPreviewRequest(
             "postgres",
             new TemplateInstallPreviewCatalog(CatalogIdentity, CatalogRevision),
             1,
@@ -692,7 +692,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         public TemplateInstallationService Service { get; }
 
         public string Preview(Dictionary<string, JsonElement>? parameters = null)
-            => Store.Create(BuildDraft(parameters)).PreviewId;
+            => Store.Create(BuildPreviewRequest(parameters)).PreviewId;
 
         public Task<TemplateInstallResult> Install(
             string previewId,
@@ -702,14 +702,14 @@ public sealed class TemplateInstallationServiceTests : IDisposable
                 requestApproval ?? Approve,
                 CancellationToken.None);
 
-        private TemplateInstallPreviewDraft BuildDraft(Dictionary<string, JsonElement>? parameters)
+        private TemplateInstallPreviewRequest BuildPreviewRequest(Dictionary<string, JsonElement>? parameters)
         {
             var snapshot = Catalog.GetCatalogAsync().GetAwaiter().GetResult();
             var entry = snapshot.Entries.Single();
             var evaluation = TemplateInstallValidator.Evaluate(snapshot, entry);
             var resolution = TemplateInstallParameterResolver.Resolve(evaluation.Plan!, parameters);
 
-            return TemplateInstallPreviewFactory.CreateDraft(
+            return TemplateInstallPreviewFactory.Create(
                 evaluation.Plan!,
                 resolution.Values,
                 new TemplateInstallPreviewCatalog(snapshot.CatalogId, snapshot.Revision),

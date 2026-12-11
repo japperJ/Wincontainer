@@ -28,7 +28,7 @@ public sealed record TemplateInstallPreviewWarning(string Code, string Message);
 /// <summary>
 /// Everything a preview needs except its identity and lifetime, which the store owns.
 /// </summary>
-public sealed record TemplateInstallPreviewDraft(
+public sealed record TemplateInstallPreviewRequest(
     string TemplateId,
     TemplateInstallPreviewCatalog Catalog,
     int SchemaVersion,
@@ -75,7 +75,7 @@ public sealed record TemplateInstallPreviewConsumeResult(
 
 public interface ITemplateInstallPreviewStore
 {
-    TemplateInstallPreview Create(TemplateInstallPreviewDraft draft);
+    TemplateInstallPreview Create(TemplateInstallPreviewRequest draft);
 
     /// <summary>
     /// Single-use retrieval: a preview is removed as soon as it is consumed, expired, or
@@ -94,7 +94,7 @@ public sealed class TemplateInstallPreviewStore(TimeProvider timeProvider) : ITe
 
     private readonly Lock _gate = new();
 
-    public TemplateInstallPreview Create(TemplateInstallPreviewDraft draft)
+    public TemplateInstallPreview Create(TemplateInstallPreviewRequest draft)
     {
         ArgumentNullException.ThrowIfNull(draft);
 

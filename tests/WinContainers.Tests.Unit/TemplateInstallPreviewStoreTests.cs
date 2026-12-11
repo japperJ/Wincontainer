@@ -93,7 +93,7 @@ public class TemplateInstallPreviewStoreTests
         first.PreviewId.Should().MatchRegex("^[A-Za-z0-9_-]+$");
     }
 
-    private static TemplateInstallPreviewDraft Draft() => new(
+    private static TemplateInstallPreviewRequest Draft() => new(
         TemplateId: "postgres",
         Catalog: new TemplateInstallPreviewCatalog(CatalogIdentity, CatalogRevision),
         SchemaVersion: 1,

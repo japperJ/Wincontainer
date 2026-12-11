@@ -249,7 +249,7 @@ public sealed class TemplateInstallationService(
                 parameterFailures: resolution.Failures);
         }
 
-        var currentDraft = TemplateInstallPreviewFactory.CreateDraft(
+        var currentDraft = TemplateInstallPreviewFactory.Create(
             plan,
             resolution.Values,
             new TemplateInstallPreviewCatalog(snapshot.CatalogId, snapshot.Revision),
@@ -597,7 +597,7 @@ public sealed class TemplateInstallationService(
             preview.Readiness,
             preview.Warnings);
 
-    private static bool MatchesPreview(TemplateInstallPreview preview, TemplateInstallPreviewDraft draft) =>
+    private static bool MatchesPreview(TemplateInstallPreview preview, TemplateInstallPreviewRequest draft) =>
         string.Equals(preview.Image, draft.Image, StringComparison.Ordinal)
         && preview.SchemaVersion == draft.SchemaVersion
         && string.Equals(preview.Service.Name, draft.Service.Name, StringComparison.Ordinal)

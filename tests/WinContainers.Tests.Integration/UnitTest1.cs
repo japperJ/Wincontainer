@@ -853,6 +853,7 @@ public class UnitTest1
             installText.Should().NotContain($"POSTGRES_PASSWORD={SecretValue}");
             installText.Should().NotContain("wslc.exe");
             installed.GetProperty("logs").GetString().Should().NotContain(SecretValue);
+            installed.GetProperty("logs").GetString().Should().NotContain("wslc");
 
             driver.PullImageCalls.Should().Be(1);
             driver.PulledImages.Single().Should().Be(pinnedImage);

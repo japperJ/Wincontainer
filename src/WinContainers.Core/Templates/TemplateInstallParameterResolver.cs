@@ -26,9 +26,6 @@ public sealed record TemplateInstallParameterResolution(
 /// </summary>
 public static class TemplateInstallParameterResolver
 {
-    private const string IntegerType = "integer";
-    private const string PortType = "port";
-    private const string VolumeNameType = "volume_name";
     private const string VolumeNamePattern = "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$";
     private const int MinPort = 1;
     private const int MaxPort = 65535;
@@ -106,13 +103,13 @@ public static class TemplateInstallParameterResolver
     {
         switch (parameter.Type)
         {
-            case IntegerType:
+            case TemplateInstallValidator.IntegerParameterType:
                 ValidateInteger(parameter, value, failures);
                 return;
-            case PortType:
+            case TemplateInstallValidator.PortParameterType:
                 ValidatePort(parameter, value, failures);
                 return;
-            case VolumeNameType:
+            case TemplateInstallValidator.VolumeNameParameterType:
                 ValidateVolumeName(parameter, value, failures);
                 return;
             default:

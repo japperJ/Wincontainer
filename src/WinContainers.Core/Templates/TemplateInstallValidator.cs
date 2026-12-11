@@ -100,8 +100,18 @@ public static class TemplateInstallValidator
 
     public const int CurrentSchemaVersion = 1;
 
+    public const string StringParameterType = "string";
+
+    public const string IntegerParameterType = "integer";
+
+    public const string PortParameterType = "port";
+
+    public const string VolumeNameParameterType = "volume_name";
+
     public static readonly IReadOnlySet<string> ParameterTypes =
-        new HashSet<string>(["string", "integer", "port", "volume_name"], StringComparer.Ordinal);
+        new HashSet<string>(
+            [StringParameterType, IntegerParameterType, PortParameterType, VolumeNameParameterType],
+            StringComparer.Ordinal);
 
     public static readonly IReadOnlySet<string> ParameterTargets =
         new HashSet<string>(["container_name", "host_port", "volume_name", "network_name"], StringComparer.Ordinal);
@@ -343,7 +353,7 @@ public static class TemplateInstallValidator
             {
                 return TemplateInstallEvaluation.NotInstallable(
                     $"{prefix}.target",
-                    "must be container_name, host_port or volume_name.");
+                    "must be container_name, host_port, volume_name or network_name.");
             }
 
             if (!parameter.Required && parameter.DefaultValue.Length == 0)
@@ -355,7 +365,7 @@ public static class TemplateInstallValidator
 
             switch (parameter.Type)
             {
-                case "string":
+                case StringParameterType:
                     if (parameter.MaxLength is not { } maxLength || maxLength is < 1 or > 256)
                     {
                         return TemplateInstallEvaluation.NotInstallable(
@@ -407,7 +417,7 @@ public static class TemplateInstallValidator
 
                     break;
 
-                case "integer":
+                case IntegerParameterType:
                     if (parameter.Minimum is not { } minimum || parameter.Maximum is not { } maximum)
                     {
                         return TemplateInstallEvaluation.NotInstallable(
@@ -431,7 +441,7 @@ public static class TemplateInstallValidator
 
                     break;
 
-                case "port":
+                case PortParameterType:
                     if (parameter.ServicePort is not { } servicePort || servicePort is < 1 or > 65535)
                     {
                         return TemplateInstallEvaluation.NotInstallable(
@@ -456,7 +466,7 @@ public static class TemplateInstallValidator
 
                     break;
 
-                case "volume_name":
+                case VolumeNameParameterType:
                     if (parameter.ServicePort is not null)
                     {
                         return TemplateInstallEvaluation.NotInstallable(
@@ -475,35 +485,35 @@ public static class TemplateInstallValidator
                     break;
             }
 
-            if (parameter.Target == "host_port" && parameter.Type != "port")
+            if (parameter.Target == "host_port" && parameter.Type != PortParameterType)
             {
                 return TemplateInstallEvaluation.NotInstallable(
                     $"{prefix}.target",
                     "host_port binds only a port Install Parameter.");
             }
 
-            if (parameter.Target == "volume_name" && parameter.Type != "volume_name")
+            if (parameter.Target == "volume_name" && parameter.Type != VolumeNameParameterType)
             {
                 return TemplateInstallEvaluation.NotInstallable(
                     $"{prefix}.target",
                     "volume_name binds only a volume_name Install Parameter.");
             }
 
-            if (parameter.Target == "container_name" && parameter.Type != "string")
+            if (parameter.Target == "container_name" && parameter.Type != StringParameterType)
             {
                 return TemplateInstallEvaluation.NotInstallable(
                     $"{prefix}.target",
                     "container_name binds only a string Install Parameter.");
             }
 
-            if (parameter.Type == "port" && parameter.Target != "host_port")
+            if (parameter.Type == PortParameterType && parameter.Target != "host_port")
             {
                 return TemplateInstallEvaluation.NotInstallable(
                     $"{prefix}.target",
                     "a port Install Parameter must bind host_port.");
             }
 
-            if (parameter.Type == "volume_name" && parameter.Target != "volume_name")
+            if (parameter.Type == VolumeNameParameterType && parameter.Target != "volume_name")
             {
                 return TemplateInstallEvaluation.NotInstallable(
                     $"{prefix}.target",
@@ -684,7 +694,7 @@ public static class TemplateInstallValidator
         field = "default";
         switch (parameter.Type)
         {
-            case "string":
+            case StringParameterType:
                 if (parameter.DefaultValue.Length > (parameter.MaxLength ?? 0)
                     || (parameter.MinLength is { } minLength && parameter.DefaultValue.Length < minLength))
                 {
@@ -699,7 +709,7 @@ public static class TemplateInstallValidator
 
                 return true;
 
-            case "integer":
+            case IntegerParameterType:
                 if (!int.TryParse(parameter.DefaultValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
                 {
                     return false;
@@ -709,7 +719,7 @@ public static class TemplateInstallValidator
                     ? true
                     : number >= minimum && number <= maximum;
 
-            case "port":
+            case PortParameterType:
                 if (!int.TryParse(parameter.DefaultValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var port))
                 {
                     return false;
@@ -717,7 +727,7 @@ public static class TemplateInstallValidator
 
                 return port is >= 1 and <= 65535;
 
-            case "volume_name":
+            case VolumeNameParameterType:
                 if (!IsNamedVolumeValue(parameter.DefaultValue) || !NamedVolume.IsMatch(parameter.DefaultValue))
                 {
                     return false;

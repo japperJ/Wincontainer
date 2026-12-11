@@ -909,7 +909,7 @@ public class WincontainerTools
                 failure: new { reason = "install_conflict", templateId = plan.TemplateId, conflicts = probe.Conflicts });
         }
 
-        var draft = TemplateInstallPreviewFactory.CreateDraft(
+        var draft = TemplateInstallPreviewFactory.Create(
             plan,
             resolution.Values,
             new TemplateInstallPreviewCatalog(snapshot.CatalogId, snapshot.Revision),
