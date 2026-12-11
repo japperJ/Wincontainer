@@ -816,7 +816,7 @@ public class WincontainerTools
         return Wrap("search_templates", true, TemplateDiscovery.Serialize(view));
     }
 
-    [McpServerTool, Description("Get one Template from the first-party catalog by its stable ID. Read-only: returns the normalized public entry without calling the container runtime and without returning Compose, environment maps, or secret values. For an Installable Template it also returns the declared Install Parameter metadata, required secret names, and the Readiness Check kind.")]
+    [McpServerTool, Description("Get one Template from the first-party catalog by its stable ID. Read-only: returns the normalized public entry without calling the container runtime and without returning Compose, environment maps, or secret values. Includes the entry's setup notes, documentation URLs and a safe access summary (URLs and published ports). For an Installable Template it also returns the declared Install Parameter metadata, the requested network, required secret names, and the Readiness Check kind.")]
     public static async Task<string> GetTemplate(
         ITemplateCatalog catalog,
         [Description("Stable template ID returned by search_templates, for example \"home-assistant\".")] string templateId,
@@ -839,7 +839,7 @@ public class WincontainerTools
         return Wrap("get_template", true, TemplateDiscovery.Serialize(view));
     }
 
-    [McpServerTool, Description("Produce an immutable, single-use Install Preview for an Installable Template without changing the runtime. Resolves declared Install Parameter values, reports the exact image, ports, volumes, required secret names and Readiness Check, and fails closed on every container-name, host-port or named-volume conflict. The preview expires after ten minutes and is invalidated if the catalog revision changes. Secret values are never accepted, echoed or stored; pass them only when the installation is approved.")]
+    [McpServerTool, Description("Produce an immutable, single-use Install Preview for an Installable Template without changing the runtime. Resolves declared Install Parameter values, reports the exact image, ports, volumes, requested network, required secret names and Readiness Check, and fails closed on every container-name, host-port, named-volume or network conflict — conflicts are reported, never resolved, and an existing network is a conflict because installation never creates one. The preview expires after ten minutes and is invalidated if the catalog revision changes. Secret values are never accepted, echoed or stored; pass them only when the installation is approved.")]
     public static async Task<string> PreviewTemplateInstall(
         ITemplateCatalog catalog,
         ITemplateInstallPreviewStore previewStore,

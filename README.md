@@ -283,10 +283,10 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `redeploy_web_only` | Redeploy the web container (stops, removes, and re-creates it) — requires in-request human Allow/Deny elicitation |
 | `health_check` | Check whether the wslc runtime is available and return its version |
 | `get_version` | Get the wslc runtime version |
-| `search_templates` | Search the first-party Template Catalog. Optional inputs: `query` (free text matched case-insensitively against name, description and category) and `category` (case-insensitive category filter). Read-only; never calls the container runtime. |
-| `get_template` | Get one normalized Template Catalog entry by stable ID. Required input: `templateId` (the `id` returned by `search_templates`, for example `home-assistant`). Unknown IDs return a structured `template_not_found` failure. Read-only; never calls the container runtime. |
-| `preview_template_install` | Resolve an Installable Template into an Install Preview. Required input: `templateId`; optional `parameters` map of Install Parameter names to values. Returns the preview ID, resolved parameters, the digest-pinned image, service ports and named volumes, required secret names, warnings and the reported Readiness Check. Read-only; never pulls, runs or changes anything. |
-| `install_template` | Install an Installable Template from a valid, unconsumed Install Preview — requires in-request human Allow/Deny elicitation and every required secret supplied in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration in protected local storage, records non-secret Template Provenance, and runs the declared Readiness Check (`stable-running`, `tcp` or `http`) within a bounded timeout, reporting `passed`, `failed` or `unavailable` with a reason. DESTRUCTIVE: a preview is single-use and is consumed even when installation fails. |
+| `search_templates` | Search the first-party Template Catalog. Optional inputs: `query` (free text matched case-insensitively against name, description, category and image) and `category` (case-insensitive category filter). Read-only; never calls the container runtime. |
+| `get_template` | Get one normalized Template Catalog entry by stable ID. Required input: `templateId` (the `id` returned by `search_templates`, for example `home-assistant`). Returns setup notes, documentation URLs and a safe access summary (URLs and published ports) alongside the entry. Unknown IDs return a structured `template_not_found` failure. Read-only; never calls the container runtime. |
+| `preview_template_install` | Resolve an Installable Template into an Install Preview. Required input: `templateId`; optional `parameters` map of Install Parameter names to values. Returns the preview ID, resolved parameters, the digest-pinned image, service ports, named volumes, the requested network, required secret names, warnings and the reported Readiness Check, and fails closed on container-name, host-port, named-volume or network conflicts without resolving them. Read-only; never pulls, runs or changes anything. |
+| `install_template` | Install an Installable Template from a valid, unconsumed Install Preview — requires in-request human Allow/Deny elicitation and every required secret supplied in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration in protected local storage, records non-secret Template Provenance, and runs the declared Readiness Check (`stable-running`, `tcp` or `http`) within a bounded timeout, reporting `passed`, `failed` or `unavailable` with a reason. `success` is true only when creation completed, the container was observed stably running, and Readiness did not fail. DESTRUCTIVE: a preview is single-use and is consumed even when installation fails. |
 | `get_template_provenance` | Read Template Provenance for an installed container. Optional input: `containerName`; omit it to list every recorded installation. Read-only and non-secret: it never returns secret values. |
 
 > Note: WSLC does not support `restart` or `rename` operations, so there is no `restart_container` or `rename_container` MCP tool. To restart, stop then start (or remove and re-run).
@@ -309,11 +309,14 @@ the only installable seed today; the other seeds carry Compose text only, so the
 discoverable but are reported `not_installable`. A definition is never inferred from
 Compose text.
 
-For an installable entry, `get_template` additionally returns the declared `install`
-metadata a client needs to preview an install: the pinned `image`, the single `service`
-(name, container name, ports, named volumes), `parameters` (name, label, type, target,
+`get_template` returns the entry's `setupNotes`, its documentation and access information
+(`access.urls` and `access.ports` with service, host and container port, protocol and a
+composed URL) and, for an installable entry, the declared `install` metadata a client needs
+to preview an install: the pinned `image`, the single `service` (name, container name,
+ports, named volumes, requested network), `parameters` (name, label, type, target,
 required, default, bounds), the `requiredSecrets` names, and the `readiness` check kind.
-It never returns a secret value.
+It never returns a secret value. `search_templates` matches its `query` against name,
+description, category and image, so `postgres` or `postgres:17` both find the entry.
 
 ### Template installation
 
@@ -323,17 +326,17 @@ Template Installation runs in four steps:
    `installability.status` is `installable`.
 2. **Preview** — `preview_template_install` resolves the entry with your Install
    Parameter values into an Install Preview. The preview pins the image digest, the
-   service, ports, named volumes, resolved parameters, required secret *names* and the
-   reported Readiness Check. Nothing is pulled, run or changed. A preview expires after
-   ten minutes and lives only in the Wincontainer service process.
+   service, ports, named volumes, the requested network, resolved parameters, required
+   secret *names* and the reported Readiness Check. Nothing is pulled, run or changed. The
+   preview also reports container-name, host-port, named-volume and network conflicts
+   without resolving them: a template that requests a network which already exists is a
+   conflict, because installing a Template never creates networks. A preview expires
+   after ten minutes and lives only in the Wincontainer service process.
 3. **Approve** — `install_template` asks the human, in the same request, for an explicit
    Allow/Deny plus a value for every required secret. There is no auto-approval: a denied
    or cancelled prompt, a client that cannot elicit a form, a malformed answer or a
    preview that expired or drifted all end with nothing installed and a structured
-   failure (`human_approval_denied`, `elicitation_unsupported`, `invalid_preview`,
-   `preview_expired`, `catalog_revision_changed`, `repreview_required`,
-   `install_conflict`, `runtime_unavailable`, `missing_secret`, `image_not_pinned`,
-   `image_pull_failed`, `volume_create_failed`, `run_failed`, `config_persist_failed`).
+   failure. See [Template installation failure and warning codes](#template-installation-failure-and-warning-codes).
 4. **Install** — the exact digest from the preview is pulled and run through the same
    container creation path as `run_container`. Secret values reach the container as
    environment variables and are persisted only as DPAPI-protected configuration, so the
@@ -342,8 +345,26 @@ Template Installation runs in four steps:
 
 The Install Preview is single-use: it is consumed by the attempt, so a failed install
 cannot be replayed — create a new preview instead. Installation also refuses rather than
-clobbering when a container name, host port or named volume from the preview has since
-been taken.
+clobbering when a container name, host port, named volume or network from the preview has
+since been taken.
+
+#### `success` and retained resources
+
+`success` is true only when all three hold: creation completed, the container was observed
+**stably running**, and the Readiness Check outcome is not `failed`. A Readiness Check that
+reports `unavailable` after a stable-running observation stays non-fatal, but it is always
+returned as `readiness.outcome` and `readiness.reason`, never presented as a complete
+success claim. Every response therefore carries the readiness object: `kind`, `port`,
+`hostPort`, `path`, `expectedStatus`, `observedStatus`, `outcome`, `ready`, `reason`,
+`detail` and `containerStableRunning`.
+
+Nothing is ever rolled back. When a step fails after resources exist, the failure payload
+keeps them and reports them under `createdResources` — a list of
+`{ kind: "container" | "volume", name }` — together with `lastCompletedStep`, the final
+inspect `state`, redacted `logs` and safe guidance. Only a refusal that happens before
+anything was created (a denied or unsupported approval, a missing secret, a stale preview,
+a validation or conflict refusal, a missing runtime) creates nothing and reports an empty
+`createdResources`. Deleting what was created is always a human decision.
 
 ### Readiness Check
 
@@ -360,13 +381,25 @@ executed as a command or expression. The kind set is closed:
 Every check is bounded by a timeout and reports one of three outcomes:
 
 - `passed` — the evidence was obtained and the condition held.
-- `failed` — the evidence was obtained and the condition did not hold (`connection_refused`,
-  `http_status_mismatch`, `container_exited`, `container_missing`), or the check ran out of
-  time (`readiness_timeout`). A refused connection is never a pass.
+- `failed` — the condition did not hold, or the check ran out of time
+  (`readiness_timeout`). A single refusal is never terminal: `tcp` and `http` first wait for
+  the container to be observed stably running, then retry the connection or request every
+  poll interval until the deadline, so a cold-starting service that eventually listens
+  passes. Only exhausting the budget reports `failed`, with the last observed reason
+  (`connection_refused`, `http_status_mismatch`, `container_exited`, `container_missing` or
+  `readiness_timeout`). A refused connection is never a pass.
 - `unavailable` — no evidence could be obtained: no published host port for the declared
-  container port (`no_port_mapping`), the endpoint could not be reached (`unreachable`), or
-  the container runtime could not be queried (`runtime_unavailable`). `unavailable` is
-  never reported as ready.
+  container port (`no_port_mapping`), the runtime could not be queried
+  (`runtime_unavailable`), the kind is unknown (`unsupported_readiness_kind`), or the
+  transport failed for a reason other than a refusal (`unreachable`). `unavailable` is
+  never reported as ready. It stays non-fatal only when the container was observed stably
+  running; if the stable-running observation itself could not be made, the installation is
+  not reported as successful and `failure.reason` is `readiness_failed` with
+  `readiness.outcome: "unavailable"`.
+
+The response carries `containerStableRunning`, the stable-running observation that `tcp`
+and `http` wait on and that `success` requires. `ready` stays exactly
+`outcome == "passed"`.
 
 An unknown `readiness.kind` never reaches installation: the catalog validator rejects it.
 
@@ -390,6 +423,72 @@ the Install Preview ID, service and container name, ports, volumes, resolved par
 required secret *names* (never values), when it was recorded, the outcome, the Readiness
 Check kind, its outcome and the reason when it was not ready, and the policy version. A
 failed attempt never displaces the provenance of an existing container.
+
+### Template installation failure and warning codes
+
+Every refusal returns `success: false` with a `failure.reason` from this closed set and a
+`guidance` string. `createdResources` is empty when the attempt refused before creating
+anything and lists what was kept when a step failed after resources existed.
+`lastCompletedStep` reports how far the attempt got (`preview_consumed`,
+`approval_received`, `image_pulled`, `volume_created`, `container_started`,
+`protected_config_persisted`, `readiness_checked`).
+
+From `preview_template_install` (nothing is ever created):
+
+| Reason | Meaning |
+| --- | --- |
+| `template_not_found` | No template has that stable ID in the current catalog. |
+| `not_installable` | The template exists but has no validated install definition; `status`, `installReason` and `field` say why. |
+| `invalid_parameters` | An Install Parameter name is unknown, a value has the wrong type or is out of bounds, or a required value is missing; `parameters` lists each failure. |
+| `install_conflict` | A container name, host port, named volume or network from the preview already exists; `conflicts` lists each one with its kind. Conflicts are reported, never resolved. |
+| `runtime_unavailable` | The runtime could not be inspected, so the preview fails closed rather than guessing. |
+
+From `install_template`:
+
+| Reason | Meaning |
+| --- | --- |
+| `invalid_preview` | The preview ID is missing or malformed. |
+| `preview_expired` | The preview is older than ten minutes. |
+| `catalog_unavailable` | The catalog could not be read to re-validate the preview. |
+| `catalog_revision_changed` | The catalog changed since the preview was created. |
+| `repreview_required` | The template's install definition or resolved parameters no longer match the preview, or a secret name or digests drifted. |
+| `install_conflict` | A container name, host port, named volume or network from the preview has since been taken. |
+| `human_approval_denied` | The human answered Deny, or cancelled the prompt. |
+| `elicitation_unsupported` | The client cannot present an Allow/Deny form, so no approval can be obtained. |
+| `elicitation_unavailable` | The prompt was made but no usable answer came back (for example a malformed or timed-out form). |
+| `missing_secret` | An approved form omitted a value for a required secret, or supplied one that is not declared. |
+| `image_not_pinned` | The preview's image is not digest-pinned, so the pull could not be exact. |
+| `image_pull_failed` | The pinned image could not be pulled. |
+| `invalid_ports` | A resolved host port could not be expressed as a valid port mapping. |
+| `volume_create_failed` | A named volume could not be created. |
+| `run_failed` | The container could not be created or did not start. |
+| `config_persist_failed` | The protected run configuration could not be persisted. |
+| `readiness_failed` | Creation completed but the container did not stay stably running, or its Readiness Check failed, so the result is not an installation. Read `readiness.outcome` and `readiness.reason` for the detail. |
+
+From `get_template_provenance` (nothing is ever created):
+
+| Reason | Meaning |
+| --- | --- |
+| `provenance_not_found` | The named container has no recorded installation. |
+
+Warnings are advisory and never change the outcome:
+
+| Warning | Meaning |
+| --- | --- |
+| `privileged_host_port` | An Install Parameter published a privileged host port (below 1024). |
+| `secret_visible_in_process_arguments` | Secrets were passed to the runtime, so their values were briefly visible in local process listings. |
+
+#### Secret exposure in process arguments
+
+`wslc.exe` has no `--env-file` option, so required secrets reach the container as
+`--env NAME=value` arguments on the `wslc run` command line. While the container is being
+created, those values are visible to local process listings (Task Manager, `Get-CimInstance
+Win32_Process`, `wmic process`, Procmon). This is inherent to the runtime and cannot be
+eliminated here; the install result therefore always carries the
+`secret_visible_in_process_arguments` warning when secrets were supplied, and the composed
+command line is never returned in a response, written to a log, or recorded in Template
+Provenance. Treat a secret as exposed to anything that can already list processes on the
+machine, and rotate it if that boundary matters.
 
 ### Container LAN access
 
