@@ -276,6 +276,68 @@ public class TemplateInstallPreviewToolTests
     }
 
     [Fact]
+    public async Task PreviewTemplateInstall_ReportsANetworkConflictWhenTheRequestedNetworkAlreadyExists()
+    {
+        var harness = new Harness(InstallablePostgresEntry(network: "app-net"));
+        harness.Driver.Networks =
+            """[{"ID":"n1","Name":"app-net","Driver":"bridge","Scope":"local"}]""";
+
+        var response = await harness.Preview("postgres");
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeFalse();
+        var failure = envelope.RootElement.GetProperty("failure");
+        failure.GetProperty("reason").GetString().Should().Be("install_conflict");
+
+        var conflict = failure.GetProperty("conflicts").EnumerateArray().Single();
+        conflict.GetProperty("kind").GetString().Should().Be("network_name");
+        conflict.GetProperty("resource").GetString().Should().Be("app-net");
+        conflict.GetProperty("message").GetString().Should().Contain("does not create networks");
+    }
+
+    [Fact]
+    public async Task PreviewTemplateInstall_ReportsTheRequestedNetworkInThePreview()
+    {
+        var harness = new Harness(InstallablePostgresEntry(network: "app-net"));
+
+        var response = await harness.Preview("postgres");
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+        var result = envelope.RootElement.GetProperty("result");
+        using var preview = JsonDocument.Parse(result.GetString()!);
+        preview.RootElement.GetProperty("service").GetProperty("network").GetString().Should().Be("app-net");
+        harness.Driver.Calls.Should().Contain("GetNetworksAsync");
+    }
+
+    [Fact]
+    public async Task PreviewTemplateInstall_DoesNotQueryNetworksWhenTheTemplateRequestsNone()
+    {
+        var harness = new Harness();
+
+        var response = await harness.Preview("postgres");
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+        harness.Driver.Calls.Should().NotContain("GetNetworksAsync");
+    }
+
+    [Fact]
+    public async Task PreviewTemplateInstall_FailsClosedWhenTheNetworkListingCannotBeRead()
+    {
+        var harness = new Harness(InstallablePostgresEntry(network: "app-net"));
+        harness.Driver.Networks = "wslc error (exit 1): cannot list networks";
+
+        var response = await harness.Preview("postgres");
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeFalse();
+        envelope.RootElement.GetProperty("result").ValueKind.Should().Be(JsonValueKind.Null);
+        var failure = envelope.RootElement.GetProperty("failure");
+        failure.GetProperty("reason").GetString().Should().Be("runtime_unavailable");
+    }
+
+    [Fact]
     public async Task PreviewTemplateInstall_FailsClosedWhenTheContainerListingCannotBeRead()
     {
         var harness = new Harness();
@@ -462,7 +524,7 @@ public class TemplateInstallPreviewToolTests
         Secrets: [],
         Readiness: new TemplateInstallReadinessPlan("tcp", 5432, null, null));
 
-    private static TemplateCatalogEntry InstallablePostgresEntry() => new()
+    private static TemplateCatalogEntry InstallablePostgresEntry(string? network = null) => new()
     {
         Name = "Postgres",
         Description = "Relational database",
@@ -481,6 +543,7 @@ public class TemplateInstallPreviewToolTests
                 {
                     Name = "db",
                     ContainerName = "postgres",
+                    Network = network ?? "",
                     Ports = [new TemplateInstallPort { Container = 5432, Protocol = "tcp" }],
                     Volumes =
                     [
@@ -613,6 +676,8 @@ public class TemplateInstallPreviewToolTests
 
         public string Volumes { get; set; } = "[]";
 
+        public string Networks { get; set; } = "[]";
+
         public string? ContainersFailure { get; set; }
 
         public string? VolumesFailure { get; set; }
@@ -638,7 +703,7 @@ public class TemplateInstallPreviewToolTests
         public Task<string> GetNetworksAsync(CancellationToken ct)
         {
             Calls.Add(nameof(GetNetworksAsync));
-            return Task.FromResult("[]");
+            return Task.FromResult(Networks);
         }
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => throw new NotSupportedException();

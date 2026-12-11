@@ -11,6 +11,7 @@ public static class TemplateInstallPreviewFactory
     private const string ContainerNameTarget = "container_name";
     private const string HostPortTarget = "host_port";
     private const string VolumeNameTarget = "volume_name";
+    private const string NetworkNameTarget = "network_name";
 
     public static TemplateInstallPreviewDraft CreateDraft(
         TemplateInstallPlan plan,
@@ -59,7 +60,12 @@ public static class TemplateInstallPreviewFactory
             catalog,
             plan.SchemaVersion,
             plan.Image,
-            new TemplateInstallPreviewService(plan.Service.Name, containerName, ports, volumes),
+            new TemplateInstallPreviewService(
+                plan.Service.Name,
+                containerName,
+                ports,
+                volumes,
+                ResolveNetwork(plan, values)),
             parameters,
             secrets,
             readiness,
@@ -73,6 +79,21 @@ public static class TemplateInstallPreviewFactory
             values.ContainsKey(candidate.Name));
 
         return parameter is null ? plan.Service.ContainerName : values[parameter.Name];
+    }
+
+    /// <summary>
+    /// Schema v1 never creates networks, so a resolved <c>network_name</c> only narrows which
+    /// existing network the container joins; the preview still reports it as a conflict.
+    /// </summary>
+    public static string? ResolveNetwork(TemplateInstallPlan plan, IReadOnlyDictionary<string, string> values)
+    {
+        var parameter = plan.Parameters.FirstOrDefault(candidate =>
+            candidate.Target == NetworkNameTarget &&
+            values.ContainsKey(candidate.Name));
+
+        var network = parameter is null ? plan.Service.Network : values[parameter.Name];
+
+        return string.IsNullOrWhiteSpace(network) ? null : network;
     }
 
     public static Dictionary<int, int> ResolveHostPorts(TemplateInstallPlan plan, IReadOnlyDictionary<string, string> values)

@@ -202,6 +202,32 @@ public sealed class TemplateInstallationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task InstallAsync_WhenTheTemplateNamesANetwork_AttachesTheContainerToIt()
+    {
+        var harness = new Harness(_directory, network: "app-net");
+        var preview = harness.Preview();
+
+        var result = await harness.Install(preview);
+
+        result.Success.Should().BeTrue(result.Failure?.Message);
+        harness.Driver.RunContainerCalls.Single().Network.Should().Be("app-net");
+    }
+
+    [Fact]
+    public async Task InstallAsync_WhenTheTemplateNamesANetwork_PersistsItWithTheRunConfiguration()
+    {
+        var harness = new Harness(_directory, network: "app-net");
+        var preview = harness.Preview();
+
+        var result = await harness.Install(preview);
+
+        result.Success.Should().BeTrue(result.Failure?.Message);
+        var persisted = harness.ConfigStore.Load("postgres");
+        persisted.Should().NotBeNull();
+        persisted!.Network.Should().Be("app-net");
+    }
+
+    [Fact]
     public async Task InstallAsync_WhenTheContainerNameIsTakenAfterPreview_Refuses()
     {
         var harness = new Harness(_directory);
@@ -619,9 +645,9 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
     private sealed class Harness
     {
-        public Harness(string storageDirectory)
+        public Harness(string storageDirectory, string? network = null)
         {
-            Catalog = new MutableTemplateCatalog();
+            Catalog = new MutableTemplateCatalog(network);
             Clock = new ControllableTimeProvider(DateTimeOffset.Parse("2026-12-11T12:00:00+00:00"));
             Store = new TemplateInstallPreviewStore(Clock);
             Driver = new RecordingWslcDriver();
@@ -709,7 +735,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
                     StringComparer.Ordinal)));
     }
 
-    private sealed class MutableTemplateCatalog : ITemplateCatalog
+    private sealed class MutableTemplateCatalog(string? network = null) : ITemplateCatalog
     {
         public string CatalogIdentity => TemplateInstallationServiceTests.CatalogIdentity;
 
@@ -718,7 +744,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         public TemplateCatalogSnapshot? CurrentSnapshot { get; private set; }
 
         public Task<TemplateCatalogSnapshot> GetCatalogAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new TemplateCatalogSnapshot(CatalogIdentity, Revision, [InstallablePostgresEntry()]));
+            => Task.FromResult(new TemplateCatalogSnapshot(CatalogIdentity, Revision, [InstallablePostgresEntry(network)]));
 
         public Task<TemplateCatalogSnapshot> RefreshAsync(CancellationToken cancellationToken = default)
             => GetCatalogAsync(cancellationToken);
@@ -731,7 +757,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
             => GetMetadataAsync(cancellationToken);
     }
 
-    private static TemplateCatalogEntry InstallablePostgresEntry() => new()
+    private static TemplateCatalogEntry InstallablePostgresEntry(string? network = null) => new()
     {
         Name = "Postgres",
         Description = "Relational database",
@@ -749,6 +775,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
                 {
                     Name = "db",
                     ContainerName = "postgres",
+                    Network = network ?? "",
                     Ports = [new TemplateInstallPort { Container = 5432, Protocol = "tcp" }],
                     Volumes =
                     [
@@ -812,7 +839,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         string? Name,
         IReadOnlyList<string> Ports,
         IReadOnlyList<string> Volumes,
-        IReadOnlyList<string> Env);
+        IReadOnlyList<string> Env,
+        string? Network = null);
 
     private sealed class RecordingWslcDriver : IWslcDriver
     {
@@ -822,6 +850,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         public string? Containers { get; set; }
 
         public string Volumes { get; set; } = "[]";
+
+        public string Networks { get; set; } = "[]";
 
         public string Inspect { get; set; } = """{"Id":"postgres"}""";
 
@@ -833,6 +863,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         public string? ContainersFailure { get; set; }
 
         public string? VolumesFailure { get; set; }
+
+        public string? NetworksFailure { get; set; }
 
         public string? PullFailure { get; set; }
 
@@ -913,7 +945,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
                 name,
                 ports?.ToArray() ?? [],
                 volumes?.ToArray() ?? [],
-                env?.ToArray() ?? []));
+                env?.ToArray() ?? [],
+                network));
 
             if (RunFailure is null)
             {
@@ -949,7 +982,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
-        public Task<string> GetNetworksAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task<string> GetNetworksAsync(CancellationToken ct)
+            => Task.FromResult(NetworksFailure ?? Networks);
 
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 

@@ -454,7 +454,8 @@ public sealed class TemplateInstallationService(
                 bindings.Bindings,
                 mounts,
                 environment,
-                ct);
+                ct,
+                network: preview.Service.Network);
         }
         catch (OperationCanceledException)
         {
@@ -484,6 +485,7 @@ public sealed class TemplateInstallationService(
             Ports = [.. portSpecs],
             Volumes = [.. mounts],
             Env = [.. environment],
+            Network = preview.Service.Network,
             AllowLocalNetworkAccess = false,
         };
 

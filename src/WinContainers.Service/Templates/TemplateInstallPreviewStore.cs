@@ -12,7 +12,8 @@ public sealed record TemplateInstallPreviewService(
     string Name,
     string ContainerName,
     IReadOnlyList<TemplateInstallPreviewPort> Ports,
-    IReadOnlyList<TemplateInstallPreviewVolume> Volumes);
+    IReadOnlyList<TemplateInstallPreviewVolume> Volumes,
+    string? Network = null);
 
 public sealed record TemplateInstallPreviewParameter(string Name, string Label, string Type, string Target, string Value);
 

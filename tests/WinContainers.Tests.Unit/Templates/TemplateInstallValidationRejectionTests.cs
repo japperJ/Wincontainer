@@ -187,6 +187,48 @@ public sealed class TemplateInstallValidationRejectionTests : IDisposable
     }
 
     [Fact]
+    public async Task ServiceNetwork_IsCarriedIntoThePlan()
+    {
+        var block = ValidInstallBlock.Replace(
+            "        container_name: postgres\n",
+            "        container_name: postgres\n        network: app-net\n",
+            StringComparison.Ordinal);
+
+        var snapshot = await LoadAsync(CatalogYaml(block));
+        var evaluation = TemplateInstallValidator.Evaluate(snapshot, snapshot.Entries.Single());
+
+        evaluation.IsInstallable.Should().BeTrue(evaluation.Reason);
+        evaluation.Plan!.Service.Network.Should().Be("app-net");
+    }
+
+    [Fact]
+    public async Task InvalidServiceNetwork_NamesTheServiceNetworkField()
+    {
+        var block = ValidInstallBlock.Replace(
+            "        container_name: postgres\n",
+            "        container_name: postgres\n        network: \"app/net\"\n",
+            StringComparison.Ordinal);
+
+        await AssertRejectedAsync(block, "services[0].network");
+    }
+
+    [Fact]
+    public async Task StringParameter_CanBindTheNetworkNameTarget()
+    {
+        var block = ValidInstallBlock.Replace(
+            "    parameters:\n      - name: port\n",
+            "    parameters:\n      - name: network\n        label: Network\n        type: string\n        target: network_name\n        required: false\n        default: app-net\n        min_length: 1\n        max_length: 64\n      - name: port\n",
+            StringComparison.Ordinal);
+
+        var snapshot = await LoadAsync(CatalogYaml(block));
+        var evaluation = TemplateInstallValidator.Evaluate(snapshot, snapshot.Entries.Single());
+
+        evaluation.IsInstallable.Should().BeTrue(evaluation.Reason);
+        evaluation.Plan!.Parameters.Select(parameter => (parameter.Name, parameter.Target))
+            .Should().Equal(("network", "network_name"), ("port", "host_port"));
+    }
+
+    [Fact]
     public async Task PrivilegedField_IsRejected()
     {
         var block = ValidInstallBlock.Replace(
