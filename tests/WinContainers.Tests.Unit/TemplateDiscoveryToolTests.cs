@@ -146,6 +146,22 @@ public class TemplateDiscoveryToolTests
         templates[0].GetProperty("id").GetString().Should().Be("home-assistant");
     }
 
+    [Theory]
+    [InlineData("ghcr.io")]
+    [InlineData("stable")]
+    public async Task SearchTemplates_MatchesTheTemplateImage(string query)
+    {
+        var response = await WinContainers.Service.Mcp.WincontainerTools.SearchTemplates(
+            CreateCatalog(), CancellationToken.None, query);
+
+        using var envelope = JsonDocument.Parse(response);
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var templates = result.RootElement.GetProperty("templates").EnumerateArray().ToArray();
+
+        templates.Should().ContainSingle();
+        templates[0].GetProperty("name").GetString().Should().Be("Home Assistant");
+    }
+
     [Fact]
     public async Task SearchTemplates_WithUnmatchedQuery_ReturnsAnEmptySuccess()
     {
@@ -194,6 +210,62 @@ public class TemplateDiscoveryToolTests
         template.GetProperty("installability").GetProperty("reason").GetString().Should().NotBeNullOrWhiteSpace();
         template.GetProperty("documentationUrls").EnumerateArray()
             .Select(url => url.GetString()).Should().Equal("https://home-assistant.io/docs");
+    }
+
+    [Fact]
+    public async Task GetTemplate_ReturnsSetupNotesAndASafeAccessSummary()
+    {
+        var metadata = new Dictionary<string, TemplateMetadataEntry>(StringComparer.Ordinal)
+        {
+            ["Home Assistant"] = new()
+            {
+                Name = "Home Assistant",
+                SetupNotes =
+                [
+                    "Open the dashboard once the container reports ready.",
+                    "Complete the onboarding wizard on first launch.",
+                ],
+                Access = new AccessInfo
+                {
+                    Urls = ["http://localhost:8123"],
+                    Ports =
+                    [
+                        new PortInfo
+                        {
+                            Service = "homeassistant",
+                            Host = 8123,
+                            Container = 8123,
+                            Protocol = "tcp",
+                            Url = "http://localhost:8123",
+                        },
+                    ],
+                },
+            },
+        };
+
+        var response = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
+            CreateCatalog(metadata), "home-assistant", CancellationToken.None);
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var template = result.RootElement.GetProperty("template");
+
+        template.GetProperty("setupNotes").EnumerateArray().Select(note => note.GetString()).Should().Equal(
+            "Open the dashboard once the container reports ready.",
+            "Complete the onboarding wizard on first launch.");
+
+        var access = template.GetProperty("access");
+        access.GetProperty("urls").EnumerateArray().Select(url => url.GetString())
+            .Should().Equal("http://localhost:8123");
+
+        var port = access.GetProperty("ports").EnumerateArray().Single();
+        port.GetProperty("service").GetString().Should().Be("homeassistant");
+        port.GetProperty("host").GetInt32().Should().Be(8123);
+        port.GetProperty("container").GetInt32().Should().Be(8123);
+        port.GetProperty("protocol").GetString().Should().Be("tcp");
+        port.GetProperty("url").GetString().Should().Be("http://localhost:8123");
     }
 
     [Fact]

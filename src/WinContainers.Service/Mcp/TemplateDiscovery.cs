@@ -22,6 +22,7 @@ public sealed record TemplateInstallVolumeView(string Name, string ContainerPath
 public sealed record TemplateInstallServiceView(
     string Name,
     string ContainerName,
+    string? Network,
     IReadOnlyList<TemplateInstallPortView> Ports,
     IReadOnlyList<TemplateInstallVolumeView> Volumes);
 
@@ -40,6 +41,11 @@ public sealed record TemplateInstallParameterView(
     int? ServicePort);
 
 public sealed record TemplateReadinessView(string Kind, int? Port, string? Path, int? ExpectedStatus);
+
+public sealed record TemplateAccessPortView(string Service, int? Host, int? Container, string Protocol, string? Url);
+
+/// <summary>Declared access information: documentation URLs and how to reach the service.</summary>
+public sealed record TemplateAccessView(IReadOnlyList<string> Urls, IReadOnlyList<TemplateAccessPortView> Ports);
 
 /// <summary>
 /// The declared, non-executable install metadata a client needs to preview an install:
@@ -68,6 +74,8 @@ public sealed record TemplateDetailView(
     string Category,
     string? Website,
     IReadOnlyList<string> DocumentationUrls,
+    IReadOnlyList<string> SetupNotes,
+    TemplateAccessView Access,
     TemplateVerificationView Verification,
     TemplateInstallabilityView Installability,
     TemplateInstallView? Install);
@@ -142,6 +150,11 @@ public static class TemplateDiscovery
                     .Where(url => !string.IsNullOrWhiteSpace(url))
                     .ToArray()
                     ?? [],
+                enrichment?.SetupNotes
+                    .Where(note => !string.IsNullOrWhiteSpace(note))
+                    .ToArray()
+                    ?? [],
+                BuildAccess(enrichment),
                 BuildVerification(enrichment),
                 BuildInstallability(evaluation),
                 BuildInstall(evaluation.Plan)));
@@ -164,10 +177,26 @@ public static class TemplateDiscovery
     }
 
     private static bool Matches(TemplateCatalogEntry entry, string query) =>
-        Contains(entry.Name, query) || Contains(entry.Description, query) || Contains(entry.Category, query);
+        Contains(entry.Name, query)
+        || Contains(entry.Description, query)
+        || Contains(entry.Category, query)
+        || Contains(entry.Image, query);
 
     private static bool Contains(string? value, string query) =>
         value is not null && value.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private static TemplateAccessView BuildAccess(TemplateMetadataEntry? enrichment) =>
+        new(
+            enrichment?.Access.Urls.Where(url => !string.IsNullOrWhiteSpace(url)).ToArray() ?? [],
+            enrichment?.Access.Ports
+                .Select(port => new TemplateAccessPortView(
+                    port.Service,
+                    port.Host,
+                    port.Container,
+                    port.Protocol,
+                    string.IsNullOrWhiteSpace(port.Url) ? null : port.Url))
+                .ToArray()
+                ?? []);
 
     private static TemplateVerificationView BuildVerification(TemplateMetadataEntry? enrichment)
     {
@@ -192,6 +221,7 @@ public static class TemplateDiscovery
             new TemplateInstallServiceView(
                 plan.Service.Name,
                 plan.Service.ContainerName,
+                plan.Service.Network is { Length: > 0 } network ? network : null,
                 plan.Service.Ports.Select(port => new TemplateInstallPortView(port.Container, port.Protocol)).ToArray(),
                 plan.Service.Volumes.Select(volume => new TemplateInstallVolumeView(volume.Name, volume.ContainerPath)).ToArray()),
             plan.Parameters
