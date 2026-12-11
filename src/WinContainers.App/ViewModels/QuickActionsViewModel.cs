@@ -1013,7 +1013,8 @@ public partial class QuickActionsViewModel : ViewModelBase
         ImageSearchText = template.Image;
         ContainerNameText = template.ContainerName;
         ComposeYamlText = template.Compose;
-        await ParseComposeYamlAsync();
+        if (!string.IsNullOrWhiteSpace(template.Compose))
+            await ParseComposeYamlAsync();
         _output.Write($"Applied template '{template.Name}'");
     }
 
