@@ -283,8 +283,24 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `redeploy_web_only` | Redeploy the web container (stops, removes, and re-creates it) — requires in-request human Allow/Deny elicitation |
 | `health_check` | Check whether the wslc runtime is available and return its version |
 | `get_version` | Get the wslc runtime version |
+| `search_templates` | Search the first-party Template Catalog. Optional inputs: `query` (free text matched case-insensitively against name, description and category) and `category` (case-insensitive category filter). Read-only; never calls the container runtime. |
+| `get_template` | Get one normalized Template Catalog entry by stable ID. Required input: `templateId` (the `id` returned by `search_templates`, for example `home-assistant`). Unknown IDs return a structured `template_not_found` failure. Read-only; never calls the container runtime. |
 
 > Note: WSLC does not support `restart` or `rename` operations, so there is no `restart_container` or `rename_container` MCP tool. To restart, stop then start (or remove and re-run).
+
+### Template discovery
+
+`search_templates` and `get_template` expose the same Template Catalog that the desktop
+app uses, so both report the catalog identity `wincontainer.first-party` and the same
+content-derived `revision`. Responses contain only a normalized public contract: stable
+`id`, `name`, `description`, `category`, `verification`, and `installability`. They never
+contain raw Compose text, environment maps, credential values, host paths, or template
+scripts.
+
+Every catalog entry currently reports `installability.status` as `not_installable` with
+an explanatory reason: the first-party catalog does not yet publish a versioned,
+digest-pinned install definition. Discovery is therefore available to any MCP client,
+while template installation is not part of this tool surface.
 
 ### Container LAN access
 
