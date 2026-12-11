@@ -1,0 +1,14 @@
+test(templates): cover readiness retry until the deadline (A3)
+
+The retry loop added for A3 was only exercised by the end-to-end
+integration install. Pin the behaviour at the probe seam with scripted
+transport sequences: a refused connection and a non-2xx status are both
+retried until the endpoint answers, and a persistent refusal or mismatch
+only fails once the budget is exhausted. A container that has exited
+short-circuits the wait before any connection is attempted.
+
+HTTP readiness now retries a status mismatch too, since a warming
+application answering 503 on /healthz is exactly the case the loop
+exists for.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>

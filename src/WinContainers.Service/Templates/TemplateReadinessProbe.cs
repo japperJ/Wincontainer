@@ -386,31 +386,10 @@ public sealed class TemplateReadinessProbe(
             }
 
             var observed = response.StatusCode;
-            if (readiness.ExpectedStatus is { } expected)
-            {
-                if (observed == expected)
-                {
-                    return Result(
-                        readiness,
-                        TemplateReadinessOutcomes.Passed,
-                        reason: null,
-                        $"{uri} answered {observed} after {Attempts(attempts)}.",
-                        hostPort: hostPort,
-                        observedStatus: observed,
-                        stableRunning: true);
-                }
+            var expected = readiness.ExpectedStatus;
+            var satisfied = expected is { } declared ? observed == declared : observed is >= 200 and < 400;
 
-                return Result(
-                    readiness,
-                    TemplateReadinessOutcomes.Failed,
-                    TemplateReadinessReasons.HttpStatusMismatch,
-                    $"{uri} answered {observed?.ToString() ?? "(no status)"} instead of the declared {expected}.",
-                    hostPort: hostPort,
-                    observedStatus: observed,
-                    stableRunning: true);
-            }
-
-            if (observed is >= 200 and < 400)
+            if (satisfied)
             {
                 return Result(
                     readiness,
@@ -422,14 +401,29 @@ public sealed class TemplateReadinessProbe(
                     stableRunning: true);
             }
 
-            return Result(
-                readiness,
-                TemplateReadinessOutcomes.Failed,
-                TemplateReadinessReasons.HttpStatusMismatch,
-                $"{uri} answered {observed?.ToString() ?? "(no status)"} and no expected status was declared.",
-                hostPort: hostPort,
-                observedStatus: observed,
-                stableRunning: true);
+            if (!BudgetExhausted(attempts))
+            {
+                await scheduler.DelayAsync(_options.PollInterval, ct);
+                continue;
+            }
+
+            return expected is { } want
+                ? Result(
+                    readiness,
+                    TemplateReadinessOutcomes.Failed,
+                    TemplateReadinessReasons.HttpStatusMismatch,
+                    $"{uri} answered {observed?.ToString() ?? "(no status)"} instead of the declared {want} after {Attempts(attempts)}.",
+                    hostPort: hostPort,
+                    observedStatus: observed,
+                    stableRunning: true)
+                : Result(
+                    readiness,
+                    TemplateReadinessOutcomes.Failed,
+                    TemplateReadinessReasons.HttpStatusMismatch,
+                    $"{uri} answered {observed?.ToString() ?? "(no status)"} and no expected status was declared after {Attempts(attempts)}.",
+                    hostPort: hostPort,
+                    observedStatus: observed,
+                    stableRunning: true);
         }
     }
 

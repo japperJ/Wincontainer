@@ -201,6 +201,90 @@ public sealed class TemplateReadinessProbeTests
     }
 
     [Fact]
+    public async Task ProbeAsync_WithTcpReadiness_RetriesARefusedConnectionUntilTheEndpointAccepts()
+    {
+        var clock = new TestClock();
+        var transport = new FakeReadinessTransport();
+        transport.ConnectSequence.Enqueue(TemplateReadinessTransportResult.Refused("connection refused"));
+        transport.ConnectSequence.Enqueue(TemplateReadinessTransportResult.Refused("connection refused"));
+        transport.ConnectSequence.Enqueue(TemplateReadinessTransportResult.Responded());
+        var probe = Probe(transport, clock: clock);
+
+        var result = await probe.ProbeAsync(Preview(Tcp(5432), Port(5432, 5433)), CancellationToken.None);
+
+        result.Outcome.Should().Be(TemplateReadinessOutcomes.Passed);
+        result.Ready.Should().BeTrue();
+        result.ContainerStableRunning.Should().BeTrue();
+        transport.Connects.Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_WithHttpReadiness_RetriesUntilTheDeclaredStatusIsObserved()
+    {
+        var clock = new TestClock();
+        var transport = new FakeReadinessTransport();
+        transport.GetSequence.Enqueue(TemplateReadinessTransportResult.Responded(503));
+        transport.GetSequence.Enqueue(TemplateReadinessTransportResult.Responded(503));
+        transport.GetSequence.Enqueue(TemplateReadinessTransportResult.Responded(200));
+        var probe = Probe(transport, clock: clock);
+
+        var result = await probe.ProbeAsync(
+            Preview(new TemplateInstallPreviewReadiness("http", 8080, "/healthz", 200), Port(8080, 8081)),
+            CancellationToken.None);
+
+        result.Outcome.Should().Be(TemplateReadinessOutcomes.Passed);
+        result.ObservedStatus.Should().Be(200);
+        transport.Gets.Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_WithTcpReadiness_KeepsRetryingAPersistentRefusalUntilTheDeadline()
+    {
+        var clock = new TestClock();
+        var transport = new FakeReadinessTransport
+        {
+            ConnectResult = TemplateReadinessTransportResult.Refused("connection refused"),
+        };
+        var probe = Probe(transport, clock: clock);
+
+        var result = await probe.ProbeAsync(Preview(Tcp(5432), Port(5432, 5433)), CancellationToken.None);
+
+        result.Outcome.Should().Be(TemplateReadinessOutcomes.Failed);
+        result.Reason.Should().Be(TemplateReadinessReasons.ConnectionRefused);
+        transport.Connects.Should().HaveCountGreaterThan(1);
+        result.Detail.Should().Contain("attempt");
+    }
+
+    [Fact]
+    public async Task ProbeAsync_WithTcpReadiness_WaitsForStableRunningBeforeConnecting()
+    {
+        var clock = new TestClock();
+        var driver = new StubDriver { Containers = Listing("Exited (1) 2 seconds ago") };
+        var transport = new FakeReadinessTransport();
+        var probe = Probe(transport, driver, clock);
+
+        var result = await probe.ProbeAsync(Preview(Tcp(5432), Port(5432, 5433)), CancellationToken.None);
+
+        result.Outcome.Should().Be(TemplateReadinessOutcomes.Failed);
+        result.Reason.Should().Be(TemplateReadinessReasons.ContainerExited);
+        result.ContainerStableRunning.Should().BeFalse();
+        transport.Connects.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ProbeAsync_WithStableRunning_MarksTheObservationWhenTheContainerStaysUpForTheWindow()
+    {
+        var clock = new TestClock();
+        var probe = Probe(new FakeReadinessTransport(), clock: clock);
+
+        var result = await probe.ProbeAsync(
+            Preview(new TemplateInstallPreviewReadiness("stable-running", null, null, null)),
+            CancellationToken.None);
+
+        result.ContainerStableRunning.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task ProbeAsync_WithStableRunning_ReportsPassedWhenTheContainerStaysUpForTheObservationWindow()
     {
         var clock = new TestClock();
@@ -437,6 +521,11 @@ internal sealed class FakeReadinessTransport : ITemplateReadinessTransport
 
     public TemplateReadinessTransportResult GetResult { get; set; } = TemplateReadinessTransportResult.Responded(200);
 
+    /// <summary>Scripted per-attempt results; when exhausted the single result above is used.</summary>
+    public Queue<TemplateReadinessTransportResult> ConnectSequence { get; } = new();
+
+    public Queue<TemplateReadinessTransportResult> GetSequence { get; } = new();
+
     public Exception? Throw { get; set; }
 
     public List<(string Host, int Port)> Connects { get; } = [];
@@ -446,13 +535,23 @@ internal sealed class FakeReadinessTransport : ITemplateReadinessTransport
     public Task<TemplateReadinessTransportResult> ConnectAsync(string host, int port, CancellationToken ct)
     {
         Connects.Add((host, port));
-        return Throw is { } exception ? Task.FromException<TemplateReadinessTransportResult>(exception) : Task.FromResult(ConnectResult);
+        if (Throw is { } exception)
+        {
+            return Task.FromException<TemplateReadinessTransportResult>(exception);
+        }
+
+        return Task.FromResult(ConnectSequence.Count > 0 ? ConnectSequence.Dequeue() : ConnectResult);
     }
 
     public Task<TemplateReadinessTransportResult> GetAsync(Uri uri, CancellationToken ct)
     {
         Gets.Add(uri);
-        return Throw is { } exception ? Task.FromException<TemplateReadinessTransportResult>(exception) : Task.FromResult(GetResult);
+        if (Throw is { } exception)
+        {
+            return Task.FromException<TemplateReadinessTransportResult>(exception);
+        }
+
+        return Task.FromResult(GetSequence.Count > 0 ? GetSequence.Dequeue() : GetResult);
     }
 }
 
