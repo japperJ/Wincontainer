@@ -211,7 +211,7 @@ Add the server to your AI client's MCP configuration. A ready-made `.github/copi
 {
   "mcpServers": {
     "wincontainer": {
-      "description": "Wincontainer container management via wslc. Destructive tools require in-request MCP elicitation with a real human Allow/Deny decision; unsupported clients and failed elicitation fail closed.",
+      "description": "Wincontainer container management, deployment skills, and runtime inspection via wslc. Destructive tools require in-request MCP elicitation with a real human Allow/Deny decision; unsupported clients and failed elicitation fail closed.",
       "url": "http://localhost:5123/mcp",
       "headers": {
         "Authorization": "******"
@@ -223,13 +223,32 @@ Add the server to your AI client's MCP configuration. A ready-made `.github/copi
 
 Omit the `headers` block when connecting from localhost without a token configured.
 
-### Deployment skill
+### Operational skills
 
-This repository includes a reusable Copilot skill for Wincontainer deployment:
-[`deploying-to-wincontainer`](.github/skills/deploying-to-wincontainer/SKILL.md).
-It covers the elevated WSLC session, image build and export, MCP tar loading, the
-chunked upload workflow, limits, and verification. AI clients that support repository
-skills can use it when working in a Wincontainer project.
+The MCP server publishes approved Wincontainer operational skills through the MCP
+Skills extension. Clients that support it can discover `skills/list`, resolve
+`skills/get`, and load verified files with `resources/read`. The current catalog
+contains:
+
+| Skill | MCP URI |
+|---|---|
+| `deploying-to-wincontainer` | `skill://wincontainer/deploying-to-wincontainer/SKILL.md` |
+
+The skill covers the elevated WSLC session, image build and export, MCP tar loading,
+the chunked upload workflow, limits, and verification. Its canonical source is
+[`deploying-to-wincontainer`](.github/skills/deploying-to-wincontainer/SKILL.md);
+the approved directory, including supporting files, is copied into each app build.
+Clients receive a complete file manifest with SHA-256 digests and byte sizes.
+
+Skills use the same MCP server switch, endpoint authorization, and lifecycle as the
+container tools. Repository-only skills for contributors are not part of this
+catalog, and clients without MCP Skills support do not receive prompt/tool aliases.
+The server's initialization instructions direct compatible clients to load the
+deployment skill before deployment, image-import, redeploy, session-visibility, or
+volume-limit work. Clients that honor server instructions therefore do not need a
+separate "load the skill" prompt for those tasks.
+The built-in AI Assistant also remains a direct tool-calling agent; it does not
+automatically activate MCP-served skills.
 
 ### Available Tools
 

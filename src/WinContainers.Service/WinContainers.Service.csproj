@@ -4,12 +4,27 @@
     <OutputType>Library</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>$(NoWarn);MCPEXP005</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="ModelContextProtocol.Extensions.Skills" />
     <ProjectReference Include="..\WinContainers.Core\WinContainers.Core.csproj" />
     <ProjectReference Include="..\WinContainers.Runtime\WinContainers.Runtime.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- This explicit allowlist is the boundary for skills shipped by the MCP server. -->
+    <Content Include="..\..\.github\skills\deploying-to-wincontainer\**\*"
+             Link="Skills\deploying-to-wincontainer\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="ValidateMcpSkillAllowlist" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('..\..\.github\skills\deploying-to-wincontainer\SKILL.md')"
+           Text="The allowlisted MCP skill '.github\skills\deploying-to-wincontainer' is missing." />
+  </Target>
 
 </Project>

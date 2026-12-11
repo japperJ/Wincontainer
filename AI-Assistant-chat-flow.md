@@ -3,10 +3,10 @@
 This document explains what happens when a user sends a chat message to the
 WinContainers app. The AI assistant lives in the `WinContainers.AI` project.
 
-The assistant is a **tool-calling agent**. It uses **tools**, not "skills".
-There is no skill system inside the app. The `skills-lock.json` file and the
-`.agents` / `.claude` folders are for the developers' coding agents. They do
-not run when you chat with the in-app assistant.
+The assistant is a **tool-calling agent**. It uses **tools**, not "skills", and
+does not activate the operational skills served separately by the MCP endpoint.
+The `skills-lock.json` file and the `.agents` / `.claude` folders are for the
+developers' coding agents. They do not run when you chat with the in-app assistant.
 
 ---
 
@@ -272,8 +272,14 @@ delta so the user never sees raw DSML tokens. `FinishTurn` uses
 
 ## 9. Skills
 
-**There are no skills inside the app.** The assistant works only with the tools
-in section 4 and the one system prompt in section 3. The `skills-lock.json` at
-the repo root lists skills for **coding help** (for example `winui3-full-skill`,
-`grilling`). Those help the developers write code. They do not run when you chat
-with the in-app assistant.
+Wincontainer keeps two skill boundaries separate:
+
+- The MCP server publishes app-operational skills to compatible **external**
+  clients through `skills/list`, `skills/get`, and `resources/read`.
+- The in-app assistant works only with the tools in section 4 and the system
+  prompt in section 3. It does not load either MCP-served skills or repository
+  skills.
+
+The `skills-lock.json` file and the `.agents` / `.claude` folders contain skills for
+coding help, such as `winui3-full-skill` and `grilling`. They help developers change
+the repository and are not served by the MCP skill catalog.
