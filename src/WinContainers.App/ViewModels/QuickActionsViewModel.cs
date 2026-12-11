@@ -1023,7 +1023,7 @@ public partial class QuickActionsViewModel : ViewModelBase
     }
 
     public async Task RefreshConflictsAsync()
-        => await RefreshConflictsAsync([BuildCurrentServiceConfig()]);
+        => await RefreshConflictsAsync(new[] { BuildCurrentServiceConfig() });
 
     public async Task RefreshComposeConflictsAsync()
         => await RefreshConflictsAsync(ParsedServices);
@@ -1272,7 +1272,7 @@ public partial class QuickActionsViewModel : ViewModelBase
             .Select(p => $"{p.Host}:{p.Container}")
             .ToList();
 
-        await RefreshConflictsAsync([BuildCurrentServiceConfig()]);
+        await RefreshConflictsAsync(new[] { BuildCurrentServiceConfig() });
         if (HasBlockingConflicts)
         {
             _output.Write("Container creation stopped because one or more host ports are already in use.", ServiceLogLevel.Error);

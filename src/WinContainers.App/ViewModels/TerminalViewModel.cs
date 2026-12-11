@@ -123,11 +123,11 @@ public partial class TerminalViewModel : ViewModelBase
         string Category,
         string Description,
         string ApiTemplate,
-        IReadOnlyList<CommandParameterMetadata> Parameters,
+        CommandParameterMetadata[] Parameters,
         Func<IReadOnlyDictionary<string, string>, string?> BuildWslcArgs,
         Func<IReadOnlyDictionary<string, string>, Task<string>> ExecuteAsync);
 
-    private readonly IReadOnlyList<TerminalCommandMetadata> CommandDefinitions;
+    private readonly TerminalCommandMetadata[] CommandDefinitions;
 
     private readonly IReadOnlyDictionary<string, TerminalCommandMetadata> CommandDefinitionsByName;
 
