@@ -14,9 +14,6 @@ public sealed class TemplateCatalogHostTests
     [Fact]
     public async Task ServiceHost_ResolvesTheSameSharedTemplateCatalog()
     {
-        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
-        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
-
         var app = ServiceHost.Build([], null, null);
 
         try
