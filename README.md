@@ -285,6 +285,9 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `get_version` | Get the wslc runtime version |
 | `search_templates` | Search the first-party Template Catalog. Optional inputs: `query` (free text matched case-insensitively against name, description and category) and `category` (case-insensitive category filter). Read-only; never calls the container runtime. |
 | `get_template` | Get one normalized Template Catalog entry by stable ID. Required input: `templateId` (the `id` returned by `search_templates`, for example `home-assistant`). Unknown IDs return a structured `template_not_found` failure. Read-only; never calls the container runtime. |
+| `preview_template_install` | Resolve an Installable Template into an Install Preview. Required input: `templateId`; optional `parameters` map of Install Parameter names to values. Returns the preview ID, resolved parameters, the digest-pinned image, service ports and named volumes, required secret names, warnings and the reported Readiness Check. Read-only; never pulls, runs or changes anything. |
+| `install_template` | Install an Installable Template from a valid, unconsumed Install Preview — requires in-request human Allow/Deny elicitation and every required secret supplied in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration in protected local storage, and records non-secret Template Provenance. DESTRUCTIVE: a preview is single-use and is consumed even when installation fails. |
+| `get_template_provenance` | Read Template Provenance for an installed container. Optional input: `containerName`; omit it to list every recorded installation. Read-only and non-secret: it never returns secret values. |
 
 > Note: WSLC does not support `restart` or `rename` operations, so there is no `restart_container` or `rename_container` MCP tool. To restart, stop then start (or remove and re-run).
 
@@ -310,8 +313,43 @@ For an installable entry, `get_template` additionally returns the declared `inst
 metadata a client needs to preview an install: the pinned `image`, the single `service`
 (name, container name, ports, named volumes), `parameters` (name, label, type, target,
 required, default, bounds), the `requiredSecrets` names, and the `readiness` check kind.
-It never returns a secret value. `preview_template_install` and `install_template` are
-not part of this tool surface yet.
+It never returns a secret value.
+
+### Template installation
+
+Template Installation runs in four steps:
+
+1. **Discover** — `search_templates` and `get_template` find an entry whose
+   `installability.status` is `installable`.
+2. **Preview** — `preview_template_install` resolves the entry with your Install
+   Parameter values into an Install Preview. The preview pins the image digest, the
+   service, ports, named volumes, resolved parameters, required secret *names* and the
+   reported Readiness Check. Nothing is pulled, run or changed. A preview expires after
+   ten minutes and lives only in the Wincontainer service process.
+3. **Approve** — `install_template` asks the human, in the same request, for an explicit
+   Allow/Deny plus a value for every required secret. There is no auto-approval: a denied
+   or cancelled prompt, a client that cannot elicit a form, a malformed answer or a
+   preview that expired or drifted all end with nothing installed and a structured
+   failure (`human_approval_denied`, `elicitation_unsupported`, `invalid_preview`,
+   `preview_expired`, `catalog_revision_changed`, `repreview_required`,
+   `install_conflict`, `runtime_unavailable`, `missing_secret`, `image_not_pinned`,
+   `image_pull_failed`, `volume_create_failed`, `run_failed`, `config_persist_failed`).
+4. **Install** — the exact digest from the preview is pulled and run through the same
+   container creation path as `run_container`. Secret values reach the container as
+   environment variables and are persisted only as DPAPI-protected configuration, so the
+   container can be recreated later without reintroducing plaintext secrets. Secrets are
+   never returned in a response, written to the log, or recorded in Template Provenance.
+
+The Install Preview is single-use: it is consumed by the attempt, so a failed install
+cannot be replayed — create a new preview instead. Installation also refuses rather than
+clobbering when a container name, host port or named volume from the preview has since
+been taken. Readiness is reported from the preview, not probed.
+
+`get_template_provenance` returns the Template Provenance record written for each
+installation: template ID, catalog identity and revision, schema version, image digest,
+the Install Preview ID, service and container name, ports, volumes, resolved parameters,
+required secret *names* (never values), when it was recorded, the outcome, and the
+policy version. A failed attempt never displaces the provenance of an existing container.
 
 ### Container LAN access
 

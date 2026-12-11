@@ -919,6 +919,290 @@ public class WincontainerTools
         return Wrap("preview_template_install", true, JsonSerializer.Serialize(preview, JsonOptions));
     }
 
+    [McpServerTool, Description("Install an Installable Template from a valid, unconsumed Install Preview. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation, and any required secret must be supplied by the human in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration through protected local storage, and records non-secret Template Provenance. Every refusal (denied, cancelled, unsupported, missing secret, expired or drifted preview, runtime conflict) leaves nothing installed and consumes the preview so it cannot be replayed. Readiness is reported, not probed.")]
+    public static async Task<string> InstallTemplate(
+        TemplateInstallationService installService,
+        McpServer server,
+        [Description("Install Preview ID returned by preview_template_install. A preview is single-use and expires after ten minutes.")] string previewId,
+        CancellationToken ct)
+    {
+        RequireNonEmpty(previewId, "preview id");
+
+        var outcome = await installService.InstallAsync(
+            previewId,
+            (request, token) => RequestTemplateInstallApprovalAsync(server, request, token),
+            ct);
+
+        if (outcome is { Success: false, Failure: { } failure })
+        {
+            return Wrap(
+                "install_template",
+                false,
+                guidance: InstallFailureGuidance(failure.Reason),
+                failure: new
+                {
+                    reason = failure.Reason,
+                    message = failure.Message,
+                    detail = failure.Detail,
+                    previewId = outcome.PreviewId,
+                    templateId = outcome.TemplateId,
+                    containerName = outcome.ContainerName,
+                    conflicts = failure.Conflicts,
+                    missingSecrets = failure.MissingSecrets,
+                    parameterFailures = failure.ParameterFailures,
+                });
+        }
+
+        var payload = new
+        {
+            containerName = outcome.ContainerName,
+            templateId = outcome.TemplateId,
+            image = outcome.Image,
+            imageDigest = outcome.ImageDigest,
+            state = ParseJsonOrString(outcome.ContainerState),
+            logs = outcome.Logs,
+            readiness = outcome.Readiness is { } readiness
+                ? new
+                {
+                    kind = readiness.Kind,
+                    port = readiness.Port,
+                    path = readiness.Path,
+                    expectedStatus = readiness.ExpectedStatus,
+                    executed = false,
+                    note = "Readiness is reported from the Install Preview only; installation does not probe it.",
+                }
+                : null,
+            provenance = outcome.Provenance,
+            provenanceRecorded = outcome.ProvenanceRecorded,
+            warnings = outcome.Warnings,
+        };
+
+        return Wrap(
+            "install_template",
+            true,
+            JsonSerializer.Serialize(payload, JsonOptions),
+            guidance: outcome.ProvenanceRecorded
+                ? null
+                : "The container is installed, but Template Provenance could not be recorded. Use get_template_provenance to confirm.");
+    }
+
+    [McpServerTool, Description("Read Template Provenance: which template, catalog revision, schema version, image digest and Install Preview produced a container, and whether that installation succeeded. Read-only and non-secret: it never returns secret values. Omit containerName to list every recorded installation.")]
+    public static string GetTemplateProvenance(
+        ITemplateInstallProvenanceStore provenanceStore,
+        [Description("Optional container name. When omitted, every recorded installation is listed.")] string? containerName = null)
+    {
+        if (string.IsNullOrWhiteSpace(containerName))
+        {
+            return Wrap(
+                "get_template_provenance",
+                true,
+                JsonSerializer.Serialize(new { records = provenanceStore.List() }, JsonOptions));
+        }
+
+        var record = provenanceStore.Find(containerName);
+        if (record is null)
+        {
+            return Wrap(
+                "get_template_provenance",
+                false,
+                guidance: "Pass the container name returned by install_template, or omit it to list every recorded installation.",
+                failure: new { reason = "provenance_not_found", containerName });
+        }
+
+        return Wrap("get_template_provenance", true, JsonSerializer.Serialize(record, JsonOptions));
+    }
+
+    private static string? InstallFailureGuidance(string reason) => reason switch
+    {
+        "invalid_preview" or "preview_expired" =>
+            "Create a new Install Preview with preview_template_install and approve that one. Nothing was installed.",
+        "catalog_revision_changed" or "repreview_required" =>
+            "The catalog or resolved plan changed. Create a new Install Preview and approve that one. Nothing was installed.",
+        "install_conflict" =>
+            "Choose different names, host ports or named volumes and create a new Install Preview. Nothing was installed.",
+        "runtime_unavailable" =>
+            "Confirm the runtime is reachable with health_check, then create a new Install Preview. Nothing was installed.",
+        "human_approval_denied" =>
+            "Re-run and choose Allow only if you intend to install this template. Nothing was installed.",
+        "missing_secret" =>
+            "Re-run and supply every required secret in the approval form. A secret is never generated or reused. Nothing was installed.",
+        "elicitation_unsupported" or "elicitation_unavailable" =>
+            "Run this from an MCP client that supports in-request elicitation. Nothing was installed.",
+        "image_not_pinned" =>
+            "The Install Preview did not pin an image digest. Create a new Install Preview from a catalog that pins digests. Nothing was installed.",
+        "image_pull_failed" =>
+            "Confirm the digest-pinned image is reachable from the runtime, then create a new Install Preview. Nothing was installed.",
+        "volume_create_failed" or "run_failed" or "invalid_ports" =>
+            "Check the runtime errors, then create a new Install Preview. Anything created by this attempt was rolled back.",
+        "config_persist_failed" =>
+            "Protected container configuration could not be written, so the container was removed. Check protected-storage availability, then create a new Install Preview.",
+        _ => "Nothing was installed.",
+    };
+
+    private static object? ParseJsonOrString(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(value);
+            return document.RootElement.Clone();
+        }
+        catch
+        {
+            return value;
+        }
+    }
+
+    /// <summary>
+    /// The only approval prompt that also collects secrets. It always elicits, even when the
+    /// destructive-confirmation kill switch is off, because a secret can only come from the human.
+    /// A secret value is read from the response and handed straight to the installation; it is
+    /// never placed in the prompt, a log, a response or provenance.
+    /// </summary>
+    private static async Task<TemplateInstallApproval> RequestTemplateInstallApprovalAsync(
+        McpServer? server,
+        TemplateInstallApprovalRequest request,
+        CancellationToken ct)
+    {
+        if (server?.ClientCapabilities?.Elicitation?.Form is null)
+        {
+            return TemplateInstallApproval.Deny(
+                "elicitation_unsupported",
+                "Installation is blocked because the MCP client does not support elicitation. Nothing was installed.");
+        }
+
+        try
+        {
+            var schema = new ElicitRequestParams.RequestSchema
+            {
+                Properties =
+                {
+                    ["Allow"] = new ElicitRequestParams.UntitledSingleSelectEnumSchema
+                    {
+                        Enum = ["allow", "deny"]
+                    }
+                },
+                Required = ["Allow"]
+            };
+
+            foreach (var secret in request.Secrets)
+            {
+                schema.Properties[secret.Name] = new ElicitRequestParams.StringSchema
+                {
+                    Title = secret.Label,
+                    Description = $"Required secret '{secret.Name}'. It is passed to the container as an environment variable and stored only in protected local configuration.",
+                    MinLength = 1,
+                };
+                schema.Required.Add(secret.Name);
+            }
+
+            var message = BuildInstallApprovalMessage(request);
+            var result = await server.ElicitAsync(
+                new ElicitRequestParams
+                {
+                    Message = message,
+                    RequestedSchema = schema,
+                },
+                ct);
+            ct.ThrowIfCancellationRequested();
+
+            if (!string.Equals(result.Action, "accept", StringComparison.Ordinal)
+                || result.Content is null
+                || !result.Content.TryGetValue("Allow", out var allowValue)
+                || allowValue.ValueKind != JsonValueKind.String
+                || !string.Equals(allowValue.GetString(), "allow", StringComparison.Ordinal))
+            {
+                return TemplateInstallApproval.Deny(
+                    "human_approval_denied",
+                    "The installation was not approved. Nothing was installed.");
+            }
+
+            var secrets = new Dictionary<string, string>(StringComparer.Ordinal);
+            var missing = new List<string>();
+            foreach (var secret in request.Secrets)
+            {
+                if (!result.Content.TryGetValue(secret.Name, out var value)
+                    || value.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(value.GetString()))
+                {
+                    missing.Add(secret.Name);
+                    continue;
+                }
+
+                secrets[secret.Name] = value.GetString()!;
+            }
+
+            if (missing.Count > 0)
+            {
+                return TemplateInstallApproval.Deny(
+                    "missing_secret",
+                    $"A required secret was not supplied: {string.Join(", ", missing)}. Nothing was installed.");
+            }
+
+            return TemplateInstallApproval.Allow(secrets);
+        }
+        catch (InvalidOperationException) when (!ct.IsCancellationRequested)
+        {
+            return TemplateInstallApproval.Deny(
+                "elicitation_unavailable",
+                "Installation is blocked because human elicitation failed. Nothing was installed.");
+        }
+        catch (McpException) when (!ct.IsCancellationRequested)
+        {
+            return TemplateInstallApproval.Deny(
+                "elicitation_unavailable",
+                "Installation is blocked because human elicitation failed. Nothing was installed.");
+        }
+    }
+
+    private static string BuildInstallApprovalMessage(TemplateInstallApprovalRequest request)
+    {
+        var session = BuildSessionContext();
+        var ports = request.Ports.Count == 0
+            ? "none"
+            : string.Join(", ", request.Ports.Select(port =>
+                port.HostPort is { } hostPort ? $"{hostPort}:{port.Container}/{port.Protocol}" : $"{port.Container}/{port.Protocol}"));
+        var volumes = request.Volumes.Count == 0
+            ? "none"
+            : string.Join(", ", request.Volumes.Select(volume => $"{volume.Name}:{volume.ContainerPath}"));
+        var parameters = request.Parameters.Count == 0
+            ? "none"
+            : string.Join(", ", request.Parameters.Select(parameter => $"{parameter.Name}={SafeDisplayValue(parameter.Value)}"));
+        var warnings = request.Warnings.Count == 0
+            ? "none"
+            : string.Join("; ", request.Warnings.Select(warning => $"{warning.Code}: {warning.Message}"));
+        var secrets = request.Secrets.Count == 0
+            ? "none"
+            : string.Join(", ", request.Secrets.Select(secret => $"{secret.Name} ({secret.Label})"));
+
+        var message =
+            $"Install template '{SafeDisplayValue(request.TemplateId)}' as container " +
+            $"'{SafeDisplayValue(request.ContainerName)}' from catalog revision " +
+            $"'{SafeDisplayValue(request.CatalogRevision)}'.\n" +
+            $"Image (exact digest): {SafeDisplayValue(request.Image)}\n" +
+            $"Ports: {ports}\n" +
+            $"Volumes: {volumes}\n" +
+            $"Parameters: {parameters}\n" +
+            $"Readiness (reported, not probed): {request.Readiness.Kind}" +
+            (request.Readiness.Port is { } readinessPort ? $":{readinessPort}" : string.Empty) + "\n" +
+            $"Warnings: {warnings}\n" +
+            $"Secrets required (never echoed): {secrets}\n\n" +
+            $"Session: {session.SessionName} ({(session.VisibleInUi ? "visible" : "hidden")}, " +
+            $"{(session.AdminSession ? "administrator" : "non-administrator")})\n" +
+            $"Session ID: {session.SessionId}";
+
+        if (!string.IsNullOrWhiteSpace(session.Warning))
+        {
+            message += $"\n\n{session.Warning}";
+        }
+
+        return message;
+    }
+
     // ── System ───────────────────────────────────────────────────────
 
     [McpServerTool, Description("Check whether the wslc runtime is available and healthy.")]

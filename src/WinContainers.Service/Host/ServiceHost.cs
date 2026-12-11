@@ -18,7 +18,8 @@ public static class ServiceHost
         string[] args,
         IApiRequestLogger? requestLogger = null,
         IWslcDriver? driverOverride = null,
-        TemplateCatalogOptions? templateCatalogOptions = null)
+        TemplateCatalogOptions? templateCatalogOptions = null,
+        ContainerConfigFileStore? containerConfigStore = null)
     {
         var builder = WebApplication.CreateBuilder(args);
         var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
@@ -63,6 +64,12 @@ public static class ServiceHost
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ITemplateInstallPreviewStore, TemplateInstallPreviewStore>();
         builder.Services.AddSingleton<ITemplateInstallConflictProbe, TemplateInstallConflictProbe>();
+        builder.Services.AddSingleton(containerConfigStore ?? new ContainerConfigFileStore(
+            ContainerConfigStore.StorageDir,
+            new DpapiContainerConfigProtector()));
+        builder.Services.AddSingleton<ITemplateInstallProvenanceStore>(provider => new TemplateInstallProvenanceStore(
+            provider.GetRequiredService<ContainerConfigFileStore>().StorageDirectory));
+        builder.Services.AddSingleton<TemplateInstallationService>();
 
         builder.Services.Configure<FormOptions>(o =>
         {
