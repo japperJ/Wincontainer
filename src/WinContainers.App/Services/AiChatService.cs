@@ -90,8 +90,8 @@ public sealed class AiChatService
         sb.AppendLine(await _driver.RunContainerAsync(
             "ollama/ollama",
             name: "ollama",
-            ports: ["11434:11434"],
-            volumes: ["ollama-data:/root/.ollama"],
+            ports: new[] { "11434:11434" },
+            volumes: new[] { "ollama-data:/root/.ollama" },
             ct: ct));
 
         sb.AppendLine(await _driver.ExecCommandAsync("ollama", $"ollama pull {DefaultOllamaModel}", ct));

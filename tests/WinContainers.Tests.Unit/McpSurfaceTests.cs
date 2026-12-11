@@ -10,8 +10,8 @@ using WinContainers.Tests.Unit.Ai;
 namespace WinContainers.Tests.Unit;
 
 /// <summary>
-/// Exercises the MCP resource and prompt surfaces with a fully scripted driver so
-/// we can verify they expose live Wincontainer data without a running wslc process.
+/// Exercises the MCP resource, prompt, and skill surfaces with scripted data so
+/// they can be verified without a running wslc process.
 /// </summary>
 public class McpSurfaceTests
 {
@@ -181,6 +181,68 @@ public class McpSurfaceTests
         runtime.Should().Contain("Wincontainer");
     }
 
+    [Fact]
+    public void SkillCatalog_RejectsMissingPackagedDirectory()
+    {
+        var baseDirectory = CreateTemporaryDirectory();
+
+        try
+        {
+            var act = () => WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(baseDirectory);
+
+            act.Should().Throw<DirectoryNotFoundException>()
+                .WithMessage("*packaged MCP skill catalog*");
+        }
+        finally
+        {
+            Directory.Delete(baseDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SkillCatalog_RejectsSkillWithoutEntryPoint()
+    {
+        var baseDirectory = CreateTemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(baseDirectory, "Skills", "broken"));
+
+        try
+        {
+            var act = () => WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(baseDirectory);
+
+            act.Should().Throw<InvalidDataException>()
+                .WithMessage("*broken*SKILL.md*");
+        }
+        finally
+        {
+            Directory.Delete(baseDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SkillCatalog_RejectsPackageOverProtocolSizeLimit()
+    {
+        var baseDirectory = CreateTemporaryDirectory();
+        var skillDirectory = Path.Combine(baseDirectory, "Skills", "oversized");
+        Directory.CreateDirectory(skillDirectory);
+        File.WriteAllText(Path.Combine(skillDirectory, "SKILL.md"), "valid entry point");
+        using (var file = File.Create(Path.Combine(skillDirectory, "large.bin")))
+        {
+            file.SetLength((16L * 1024 * 1024) + 1);
+        }
+
+        try
+        {
+            var act = () => WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(baseDirectory);
+
+            act.Should().Throw<InvalidDataException>()
+                .WithMessage("*oversized*package limit*");
+        }
+        finally
+        {
+            Directory.Delete(baseDirectory, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("", "container id")]
     [InlineData("   ", "container id")]
@@ -247,5 +309,12 @@ public class McpSurfaceTests
         public override Task SendMessageAsync(JsonRpcMessage message, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public override IAsyncDisposable RegisterNotificationHandler(string method, Func<JsonRpcNotification, CancellationToken, ValueTask> handler) => null!;
         public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private static string CreateTemporaryDirectory()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"wincontainers-skills-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(path);
+        return path;
     }
 }

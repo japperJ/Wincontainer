@@ -1,11 +1,13 @@
 ﻿using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Extensions.Skills;
 using ModelContextProtocol.Protocol;
 using WinContainers.Runtime;
 using WinContainers.Service.Host;
@@ -436,6 +438,84 @@ public class UnitTest1
                 .Single(tool => tool.GetProperty("name").GetString() == "run_container");
             runContainer.GetProperty("inputSchema").GetProperty("properties")
                 .TryGetProperty("network", out _).Should().BeTrue();
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+        }
+    }
+
+    [Fact]
+    public async Task ServiceHost_ShouldServePackagedSkillsOverMcp()
+    {
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", "test-token");
+
+        var app = ServiceHost.Build(Array.Empty<string>());
+
+        try
+        {
+            await app.StartAsync();
+
+            var endpoint = new Uri($"{CreateLoopbackUri(app.Urls.First()).ToString().TrimEnd('/')}/mcp");
+            using var httpClient = new HttpClient();
+            httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "test-token");
+            var transport = new HttpClientTransport(
+                new HttpClientTransportOptions { Endpoint = endpoint },
+                httpClient,
+                NullLoggerFactory.Instance,
+                ownsHttpClient: false);
+            await using var client = await McpClient.CreateAsync(
+                transport,
+                new McpClientOptions
+                {
+                    ProtocolVersion = "2025-11-25",
+                    ClientInfo = new Implementation { Name = "WinContainers.Tests", Version = "1.0" }
+                },
+                NullLoggerFactory.Instance);
+
+            client.ServerCapabilities.SupportsSkills().Should().BeTrue();
+            client.ServerInstructions.Should().Contain(
+                "skill://wincontainer/deploying-to-wincontainer/SKILL.md");
+            client.ServerInstructions.Should().Contain(
+                "before planning or changing Wincontainer state");
+
+            var skills = await client.ListSkillsAsync();
+            skills.Should().ContainSingle();
+            var skill = skills.Single();
+            skill.Uri.Should().Be("skill://wincontainer/deploying-to-wincontainer/SKILL.md");
+            skill.Name.Should().Be("deploying-to-wincontainer");
+            skill.Description.Should().Contain("deploying");
+            skill.Resources.IsDynamic.Should().BeFalse();
+            skill.Resources.Entries.Should().ContainSingle();
+
+            var manifestResource = skill.Resources.Entries!.Single();
+            manifestResource.Uri.Should().Be(skill.Uri);
+
+            var skillPath = Path.Combine(
+                AppContext.BaseDirectory,
+                "Skills",
+                "deploying-to-wincontainer",
+                "SKILL.md");
+            var skillBytes = await File.ReadAllBytesAsync(skillPath);
+            manifestResource.Size.Should().Be(skillBytes.Length);
+            manifestResource.Digest.Should().Be(
+                $"sha256:{Convert.ToHexString(SHA256.HashData(skillBytes)).ToLowerInvariant()}");
+
+            var directlyRetrieved = await client.GetSkillAsync(skill.Uri);
+            directlyRetrieved.Uri.Should().Be(skill.Uri);
+
+            var readResult = await client.ReadSkillResourceAsync(skill, skill.Uri);
+            var textResource = Assert.IsType<TextResourceContents>(Assert.Single(readResult.Contents));
+            textResource.Text.Should().Be(Encoding.UTF8.GetString(skillBytes));
+
+            var tools = await client.ListToolsAsync();
+            tools.Should().Contain(tool => tool.Name == "health_check");
         }
         finally
         {

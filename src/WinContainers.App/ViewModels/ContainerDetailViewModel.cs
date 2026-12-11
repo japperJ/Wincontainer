@@ -240,7 +240,7 @@ public partial class ContainerDetailViewModel : ViewModelBase
             var path = CurrentFilePath?.Trim('/') ?? "";
             if (string.IsNullOrEmpty(path))
             {
-                return ["/"];
+                return new[] { "/" };
             }
             var segments = path.Split('/');
             return segments.Prepend("/");

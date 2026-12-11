@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http.Features;
+using ModelContextProtocol.Extensions.Skills;
 using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
@@ -17,6 +18,8 @@ public static class ServiceHost
         IWslcDriver? driverOverride = null)
     {
         var builder = WebApplication.CreateBuilder(args);
+        var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
+            AppContext.BaseDirectory);
 
         var port = int.Parse(ServiceEndpointResolver.ResolveServicePort());
         var listenHost = ServiceEndpointResolver.ResolveServiceHost();
@@ -66,7 +69,9 @@ public static class ServiceHost
         };
         jsonOptions.MakeReadOnly(populateMissingResolver: true);
 
-        builder.Services.AddMcpServer()
+        builder.Services.AddMcpServer(options =>
+            options.ServerInstructions =
+                WinContainers.Service.Mcp.WincontainerSkillCatalog.ServerInstructions)
             .WithHttpTransport(options =>
             {
                 // Elicitation sends a server request over the originating stream,
@@ -75,6 +80,12 @@ public static class ServiceHost
             })
            .WithTools<global::WinContainers.Service.Mcp.WincontainerTools>(jsonOptions)
            .WithPrompts<global::WinContainers.Service.Mcp.WincontainerPrompts>()
+           .WithSkillsFromSubdirectories(
+               skillsDirectory,
+               new McpServerSkillPackageDiscoveryOptions
+               {
+                   UriPrefix = WinContainers.Service.Mcp.WincontainerSkillCatalog.UriPrefix
+               })
            .WithListResourcesHandler(global::WinContainers.Service.Mcp.WincontainerResources.ListResourcesAsync)
            .WithReadResourceHandler(global::WinContainers.Service.Mcp.WincontainerResources.ReadResourceAsync)
            .WithListResourceTemplatesHandler(global::WinContainers.Service.Mcp.WincontainerResources.ListResourceTemplatesAsync);

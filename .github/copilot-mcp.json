@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "wincontainer": {
-      "description": "Wincontainer container management via wslc. Destructive tools require in-request MCP elicitation with a real human Allow/Deny decision; unsupported clients and failed elicitation fail closed.",
+      "description": "Wincontainer container management, deployment skills, and runtime inspection via wslc. Destructive tools require in-request MCP elicitation with a real human Allow/Deny decision; unsupported clients and failed elicitation fail closed.",
       "url": "http://localhost:5123/mcp",
       "headers": {
         "Authorization": "Bearer ${WINCONTAINERS_SERVICE_TOKEN}"
