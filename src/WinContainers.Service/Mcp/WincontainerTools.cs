@@ -815,7 +815,7 @@ public class WincontainerTools
         return Wrap("search_templates", true, TemplateDiscovery.Serialize(view));
     }
 
-    [McpServerTool, Description("Get one Template from the first-party catalog by its stable ID. Read-only: returns the normalized public entry without calling the container runtime and without returning Compose, environment maps, or secret values.")]
+    [McpServerTool, Description("Get one Template from the first-party catalog by its stable ID. Read-only: returns the normalized public entry without calling the container runtime and without returning Compose, environment maps, or secret values. For an Installable Template it also returns the declared Install Parameter metadata, required secret names, and the Readiness Check kind.")]
     public static async Task<string> GetTemplate(
         ITemplateCatalog catalog,
         [Description("Stable template ID returned by search_templates, for example \"home-assistant\".")] string templateId,

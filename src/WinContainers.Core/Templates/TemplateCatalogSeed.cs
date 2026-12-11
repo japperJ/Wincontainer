@@ -14,9 +14,60 @@ public static class TemplateCatalogSeed
         new() { Name="Redis", Description="Cache and message broker", Category="Databases", Image="redis:latest",
             Compose="services:\n  redis:\n    image: redis:latest\n    ports:\n      - \"6379:6379\"",
             ContainerName="redis", Website="https://redis.io" },
-        new() { Name="Postgres", Description="Relational database", Category="Databases", Image="postgres:16",
-            Compose="services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: postgres\n    ports:\n      - \"5432:5432\"",
-            ContainerName="postgres", Website="https://postgresql.org" },
+        new() { Name="Postgres", Description="Relational database", Category="Databases",
+            Image="postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a",
+            ContainerName="postgres", Website="https://postgresql.org",
+            Install = new()
+            {
+                SchemaVersion = TemplateInstallValidator.CurrentSchemaVersion,
+                TemplateId = "postgres",
+                Image = "postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a",
+                Services =
+                [
+                    new()
+                    {
+                        Name = "db",
+                        ContainerName = "postgres",
+                        Ports = [new() { Container = 5432, Protocol = "tcp" }],
+                        Volumes = [new() { Name = "postgres-data", ContainerPath = "/var/lib/postgresql/data" }],
+                    },
+                ],
+                Parameters =
+                [
+                    new()
+                    {
+                        Name = "container_name",
+                        Label = "Container name",
+                        Type = "string",
+                        Target = "container_name",
+                        Required = false,
+                        DefaultValue = "postgres",
+                        MaxLength = 63,
+                        Pattern = "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$",
+                    },
+                    new()
+                    {
+                        Name = "port",
+                        Label = "Host port",
+                        Type = "port",
+                        Target = "host_port",
+                        Required = false,
+                        DefaultValue = "5432",
+                        ServicePort = 5432,
+                    },
+                    new()
+                    {
+                        Name = "volume",
+                        Label = "Volume name",
+                        Type = "volume_name",
+                        Target = "volume_name",
+                        Required = false,
+                        DefaultValue = "postgres-data",
+                    },
+                ],
+                Secrets = [new() { Name = "POSTGRES_PASSWORD", Label = "PostgreSQL superuser password" }],
+                Readiness = new() { Kind = "tcp", Port = 5432 },
+            } },
         new() { Name="Portainer", Description="Container management UI", Category="Management", Image="portainer/portainer-ce:latest",
             Compose="services:\n  portainer:\n    image: portainer/portainer-ce:latest\n    ports:\n      - \"9000:9000\"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock",
             ContainerName="portainer", Website="https://portainer.io" },

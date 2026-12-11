@@ -130,6 +130,15 @@ public sealed class TemplateCatalog : ITemplateCatalog
             AppendField(canonical, entry.Compose);
             AppendField(canonical, entry.ContainerName);
             AppendField(canonical, entry.Website);
+            if (entry.Install is { IsEmpty: false } install)
+            {
+                AppendField(canonical, "install");
+                install.AppendRevisionText(canonical);
+            }
+            else
+            {
+                AppendField(canonical, "no-install");
+            }
         }
 
         var digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()));

@@ -297,10 +297,21 @@ content-derived `revision`. Responses contain only a normalized public contract:
 contain raw Compose text, environment maps, credential values, host paths, or template
 scripts.
 
-Every catalog entry currently reports `installability.status` as `not_installable` with
-an explanatory reason: the first-party catalog does not yet publish a versioned,
-digest-pinned install definition. Discovery is therefore available to any MCP client,
-while template installation is not part of this tool surface.
+Every catalog entry reports an explicit `installability.status` — `installable` or
+`not_installable` — plus a `reason`. An entry is `installable` only when it declares a
+versioned install definition that passes validation: stable ID, schema version,
+digest-pinned image, exactly one service, bounded typed Install Parameters, named
+required secrets, and a predefined Readiness Check kind. The bundled PostgreSQL entry is
+the only installable seed today; the other seeds carry Compose text only, so they stay
+discoverable but are reported `not_installable`. A definition is never inferred from
+Compose text.
+
+For an installable entry, `get_template` additionally returns the declared `install`
+metadata a client needs to preview an install: the pinned `image`, the single `service`
+(name, container name, ports, named volumes), `parameters` (name, label, type, target,
+required, default, bounds), the `requiredSecrets` names, and the `readiness` check kind.
+It never returns a secret value. `preview_template_install` and `install_template` are
+not part of this tool surface yet.
 
 ### Container LAN access
 

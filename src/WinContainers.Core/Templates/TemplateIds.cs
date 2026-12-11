@@ -36,5 +36,9 @@ public static class TemplateIds
         return builder.ToString();
     }
 
-    public static string For(TemplateCatalogEntry entry) => FromName(entry.Name);
+    public static string For(TemplateCatalogEntry entry)
+    {
+        var declared = entry.Install?.TemplateId;
+        return string.IsNullOrWhiteSpace(declared) ? FromName(entry.Name) : declared;
+    }
 }

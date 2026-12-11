@@ -15,6 +15,57 @@ public class TemplateDiscoveryToolTests
     private const string CatalogIdentity = "wincontainer.first-party.test";
     private const string CatalogRevision = "revision-test-1";
 
+    private const string PinnedPostgresImage =
+        "postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a";
+
+    private static TemplateCatalogEntry InstallablePostgresEntry() => new()
+    {
+        Name = "Postgres",
+        Description = "Relational database",
+        Category = "Databases",
+        Image = PinnedPostgresImage,
+        ContainerName = "postgres",
+        Website = "https://postgresql.org",
+        Install = new TemplateInstallDefinition
+        {
+            SchemaVersion = 1,
+            TemplateId = "postgres",
+            Image = PinnedPostgresImage,
+            Services =
+            [
+                new TemplateInstallService
+                {
+                    Name = "db",
+                    ContainerName = "postgres",
+                    Ports = [new TemplateInstallPort { Container = 5432, Protocol = "tcp" }],
+                    Volumes =
+                    [
+                        new TemplateInstallVolume
+                        {
+                            Name = "postgres-data",
+                            ContainerPath = "/var/lib/postgresql/data",
+                        },
+                    ],
+                },
+            ],
+            Parameters =
+            [
+                new TemplateInstallParameter
+                {
+                    Name = "port",
+                    Label = "Host port",
+                    Type = "port",
+                    Target = "host_port",
+                    Required = false,
+                    DefaultValue = "5432",
+                    ServicePort = 5432,
+                },
+            ],
+            Secrets = [new TemplateSecretRequirement { Name = "POSTGRES_PASSWORD", Label = "PostgreSQL superuser password" }],
+            Readiness = new TemplateReadinessCheck { Kind = "tcp", Port = 5432 },
+        },
+    };
+
     private static readonly TemplateCatalogEntry[] Entries =
     [
         new()
@@ -211,6 +262,123 @@ public class TemplateDiscoveryToolTests
             response.Should().NotContain("demo-password-123");
             response.Should().NotContain("services:");
             response.Should().NotContain("/var/run/docker.sock");
+        }
+    }
+
+    [Fact]
+    public async Task SearchTemplates_ReportsInstallableOnlyWhenTheEntryDeclaresAValidDefinition()
+    {
+        var catalog = new FakeTemplateCatalog(
+            [InstallablePostgresEntry(), Entries[1]],
+            metadata: null);
+
+        var response = await WinContainers.Service.Mcp.WincontainerTools.SearchTemplates(
+            catalog, CancellationToken.None);
+
+        using var envelope = JsonDocument.Parse(response);
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var templates = result.RootElement.GetProperty("templates").EnumerateArray().ToArray();
+
+        var postgres = templates.Single(t => t.GetProperty("id").GetString() == "postgres");
+        postgres.GetProperty("installability").GetProperty("status").GetString().Should().Be("installable");
+        postgres.GetProperty("installability").GetProperty("reason").GetString().Should().NotBeNullOrWhiteSpace();
+
+        var homeAssistant = templates.Single(t => t.GetProperty("id").GetString() == "home-assistant");
+        homeAssistant.GetProperty("installability").GetProperty("status").GetString().Should().Be("not_installable");
+        homeAssistant.GetProperty("installability").GetProperty("reason").GetString().Should().Contain("install");
+    }
+
+    [Fact]
+    public async Task GetTemplate_ForAnInstallableEntry_ExposesParameterMetadataAndSecretNamesOnly()
+    {
+        var metadata = new Dictionary<string, TemplateMetadataEntry>(StringComparer.Ordinal)
+        {
+            ["Postgres"] = new()
+            {
+                Name = "Postgres",
+                Credentials = [new CredentialInfo { Service = "db", Name = "POSTGRES_PASSWORD", Value = "demo-password-123" }],
+            },
+        };
+
+        var response = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
+            new FakeTemplateCatalog([InstallablePostgresEntry()], metadata), "postgres", CancellationToken.None);
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var template = result.RootElement.GetProperty("template");
+        template.GetProperty("installability").GetProperty("status").GetString().Should().Be("installable");
+
+        var install = template.GetProperty("install");
+        install.GetProperty("image").GetString().Should().Be(PinnedPostgresImage);
+        install.GetProperty("service").GetProperty("containerName").GetString().Should().Be("postgres");
+        install.GetProperty("readiness").GetProperty("kind").GetString().Should().Be("tcp");
+        install.GetProperty("requiredSecrets").EnumerateArray().Select(name => name.GetString())
+            .Should().Equal("POSTGRES_PASSWORD");
+
+        var parameter = install.GetProperty("parameters").EnumerateArray().Single();
+        parameter.GetProperty("name").GetString().Should().Be("port");
+        parameter.GetProperty("type").GetString().Should().Be("port");
+        parameter.GetProperty("target").GetString().Should().Be("host_port");
+        parameter.GetProperty("required").GetBoolean().Should().BeFalse();
+        parameter.GetProperty("default").GetString().Should().Be("5432");
+
+        response.Should().NotContain("demo-password-123");
+        response.Should().NotContain("services:");
+        response.Should().NotContain("/var/run/docker.sock");
+    }
+
+    [Fact]
+    public async Task BundledSeeds_ReportPostgresInstallable_AndEveryOtherSeedNotInstallable()
+    {
+        var cacheDirectory = Path.Combine(
+            AppContext.BaseDirectory,
+            "template-discovery-seed-tests",
+            Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(cacheDirectory);
+
+        try
+        {
+            var catalog = new TemplateCatalog(new TemplateCatalogOptions
+            {
+                CacheDirectory = cacheDirectory,
+                EnableBackgroundRefresh = false,
+                FetchAsync = (_, _) => throw new HttpRequestException("offline"),
+            });
+
+            var search = await WinContainers.Service.Mcp.WincontainerTools.SearchTemplates(
+                catalog, CancellationToken.None);
+
+            using var envelope = JsonDocument.Parse(search);
+            using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+            var templates = result.RootElement.GetProperty("templates").EnumerateArray().ToArray();
+
+            templates.Should().HaveCount(6);
+            templates.Should().OnlyContain(t =>
+                t.GetProperty("installability").GetProperty("reason").GetString()!.Length > 0);
+
+            templates.Single(t => t.GetProperty("id").GetString() == "postgres")
+                .GetProperty("installability").GetProperty("status").GetString().Should().Be("installable");
+
+            templates.Where(t => t.GetProperty("id").GetString() != "postgres").Should().OnlyContain(t =>
+                t.GetProperty("installability").GetProperty("status").GetString() == "not_installable");
+
+            var detail = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
+                catalog, "postgres", CancellationToken.None);
+
+            foreach (var response in new[] { search, detail })
+            {
+                response.Should().NotContain("POSTGRES_PASSWORD: postgres");
+                response.Should().NotContain("password: postgres");
+                response.Should().NotContain("services:");
+                response.Should().NotContain("/var/run/docker.sock");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(cacheDirectory))
+                Directory.Delete(cacheDirectory, recursive: true);
         }
     }
 

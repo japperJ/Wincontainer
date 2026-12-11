@@ -15,6 +15,44 @@ public sealed record TemplateVerificationView(string Status, string? Source);
 
 public sealed record TemplateInstallabilityView(string Status, string Reason);
 
+public sealed record TemplateInstallPortView(int Container, string Protocol);
+
+public sealed record TemplateInstallVolumeView(string Name, string ContainerPath);
+
+public sealed record TemplateInstallServiceView(
+    string Name,
+    string ContainerName,
+    IReadOnlyList<TemplateInstallPortView> Ports,
+    IReadOnlyList<TemplateInstallVolumeView> Volumes);
+
+public sealed record TemplateInstallParameterView(
+    string Name,
+    string Label,
+    string Type,
+    string Target,
+    bool Required,
+    string? Default,
+    int? MinLength,
+    int? MaxLength,
+    string? Pattern,
+    int? Minimum,
+    int? Maximum,
+    int? ServicePort);
+
+public sealed record TemplateReadinessView(string Kind, int? Port, string? Path, int? ExpectedStatus);
+
+/// <summary>
+/// The declared, non-executable install metadata a client needs to preview an install:
+/// schema-declared data only, never a secret value and never Compose text.
+/// </summary>
+public sealed record TemplateInstallView(
+    int SchemaVersion,
+    string Image,
+    TemplateInstallServiceView Service,
+    IReadOnlyList<TemplateInstallParameterView> Parameters,
+    IReadOnlyList<string> RequiredSecrets,
+    TemplateReadinessView Readiness);
+
 public sealed record TemplateSummaryView(
     string Id,
     string Name,
@@ -31,7 +69,8 @@ public sealed record TemplateDetailView(
     string? Website,
     IReadOnlyList<string> DocumentationUrls,
     TemplateVerificationView Verification,
-    TemplateInstallabilityView Installability);
+    TemplateInstallabilityView Installability,
+    TemplateInstallView? Install);
 
 public sealed record TemplateSearchView(
     TemplateCatalogRef Catalog,
@@ -43,18 +82,6 @@ public sealed record TemplateSearchView(
 public sealed record TemplateDetailResponse(
     TemplateCatalogRef Catalog,
     TemplateDetailView Template);
-
-/// <summary>
-/// The installability vocabulary shared by discovery responses. Nothing is installable
-/// until the catalog publishes a versioned installable definition (#167).
-/// </summary>
-public static class TemplateInstallability
-{
-    public const string NotInstallableStatus = "not_installable";
-
-    public const string NotInstallableReason =
-        "The first-party catalog does not publish a versioned installable definition for this template yet, so it is available for discovery only.";
-}
 
 public static class TemplateDiscovery
 {
@@ -79,7 +106,7 @@ public static class TemplateDiscovery
             .Where(entry => categoryText.Length == 0
                 || string.Equals(entry.Category, categoryText, StringComparison.OrdinalIgnoreCase))
             .Where(entry => queryText.Length == 0 || Matches(entry, queryText))
-            .Select(entry => Summarize(entry, metadata))
+            .Select(entry => Summarize(snapshot, entry, metadata))
             .ToArray();
 
         return new TemplateSearchView(
@@ -101,6 +128,7 @@ public static class TemplateDiscovery
             return null;
 
         metadata.TryGetValue(entry.Name, out var enrichment);
+        var evaluation = TemplateInstallValidator.Evaluate(snapshot, entry);
 
         return new TemplateDetailResponse(
             new TemplateCatalogRef(snapshot.CatalogId, snapshot.Revision),
@@ -115,10 +143,12 @@ public static class TemplateDiscovery
                     .ToArray()
                     ?? [],
                 BuildVerification(enrichment),
-                BuildInstallability()));
+                BuildInstallability(evaluation),
+                BuildInstall(evaluation.Plan)));
     }
 
     private static TemplateSummaryView Summarize(
+        TemplateCatalogSnapshot snapshot,
         TemplateCatalogEntry entry,
         IReadOnlyDictionary<string, TemplateMetadataEntry> metadata)
     {
@@ -130,7 +160,7 @@ public static class TemplateDiscovery
             entry.Description,
             entry.Category,
             BuildVerification(enrichment),
-            BuildInstallability());
+            BuildInstallability(TemplateInstallValidator.Evaluate(snapshot, entry)));
     }
 
     private static bool Matches(TemplateCatalogEntry entry, string query) =>
@@ -148,8 +178,44 @@ public static class TemplateDiscovery
             string.IsNullOrWhiteSpace(source) ? null : source);
     }
 
-    private static TemplateInstallabilityView BuildInstallability() =>
-        new(TemplateInstallability.NotInstallableStatus, TemplateInstallability.NotInstallableReason);
+    private static TemplateInstallabilityView BuildInstallability(TemplateInstallEvaluation evaluation) =>
+        new(evaluation.Status, evaluation.Reason);
+
+    private static TemplateInstallView? BuildInstall(TemplateInstallPlan? plan)
+    {
+        if (plan is null)
+            return null;
+
+        return new TemplateInstallView(
+            plan.SchemaVersion,
+            plan.Image,
+            new TemplateInstallServiceView(
+                plan.Service.Name,
+                plan.Service.ContainerName,
+                plan.Service.Ports.Select(port => new TemplateInstallPortView(port.Container, port.Protocol)).ToArray(),
+                plan.Service.Volumes.Select(volume => new TemplateInstallVolumeView(volume.Name, volume.ContainerPath)).ToArray()),
+            plan.Parameters
+                .Select(parameter => new TemplateInstallParameterView(
+                    parameter.Name,
+                    parameter.Label,
+                    parameter.Type,
+                    parameter.Target,
+                    parameter.Required,
+                    parameter.DefaultValue.Length == 0 ? null : parameter.DefaultValue,
+                    parameter.MinLength,
+                    parameter.MaxLength,
+                    parameter.Pattern is { Length: > 0 } pattern ? pattern : null,
+                    parameter.Minimum,
+                    parameter.Maximum,
+                    parameter.ServicePort))
+                .ToArray(),
+            plan.Secrets.Select(secret => secret.Name).ToArray(),
+            new TemplateReadinessView(
+                plan.Readiness.Kind,
+                plan.Readiness.Port,
+                plan.Readiness.Path is { Length: > 0 } path ? path : null,
+                plan.Readiness.ExpectedStatus));
+    }
 
     private static string? BlankToNull(string value) => value.Length == 0 ? null : value;
 }

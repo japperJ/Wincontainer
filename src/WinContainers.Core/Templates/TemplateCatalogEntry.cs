@@ -12,4 +12,11 @@ public sealed class TemplateCatalogEntry
     public string Compose { get; set; } = "";
     public string ContainerName { get; set; } = "";
     public string Website { get; set; } = "";
+
+    /// <summary>
+    /// The versioned installable definition this entry publishes. Absent means the entry
+    /// is visible through Template Discovery but never installable; a plan is never
+    /// inferred from <see cref="Compose"/>.
+    /// </summary>
+    public TemplateInstallDefinition? Install { get; set; }
 }
