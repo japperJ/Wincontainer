@@ -5,10 +5,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Skills;
 using ModelContextProtocol.Protocol;
+using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 using WinContainers.Service.Host;
 using WinContainers.Service.Mcp;
@@ -516,6 +518,78 @@ public class UnitTest1
 
             var tools = await client.ListToolsAsync();
             tools.Should().Contain(tool => tool.Name == "health_check");
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+        }
+    }
+
+    [Fact]
+    public async Task ServiceHost_ShouldExposeTemplateDiscoveryToolsSharingTheCatalogIdentity()
+    {
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", "test-token");
+
+        var app = ServiceHost.Build(Array.Empty<string>());
+
+        try
+        {
+            var catalog = app.Services.GetRequiredService<ITemplateCatalog>();
+            var snapshot = await catalog.GetCatalogAsync();
+            await catalog.GetMetadataAsync();
+
+            await app.StartAsync();
+
+            var localAddress = CreateLoopbackUri(app.Urls.First());
+            using var client = new HttpClient { BaseAddress = localAddress };
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "test-token");
+            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+            await InitializeMcpAsync(client);
+
+            using var listResponse = await client.PostAsync("/mcp", CreateMcpToolsListRequest());
+            var listBody = await listResponse.Content.ReadAsStringAsync();
+            var listDataLine = listBody.Split('\n').First(line => line.StartsWith("data: ", StringComparison.Ordinal));
+            using var listDocument = JsonDocument.Parse(listDataLine["data: ".Length..]);
+            var tools = listDocument.RootElement.GetProperty("result").GetProperty("tools");
+
+            var searchTool = tools.EnumerateArray()
+                .Single(tool => tool.GetProperty("name").GetString() == "search_templates");
+            var searchProperties = searchTool.GetProperty("inputSchema").GetProperty("properties");
+            searchProperties.TryGetProperty("query", out _).Should().BeTrue();
+            searchProperties.TryGetProperty("category", out _).Should().BeTrue();
+            if (searchTool.GetProperty("inputSchema").TryGetProperty("required", out var searchRequired))
+            {
+                searchRequired.EnumerateArray().Select(value => value.GetString())
+                    .Should().NotContain(["query", "category"]);
+            }
+
+            var getTool = tools.EnumerateArray()
+                .Single(tool => tool.GetProperty("name").GetString() == "get_template");
+            var getProperties = getTool.GetProperty("inputSchema").GetProperty("properties");
+            getProperties.TryGetProperty("templateId", out var templateIdProperty).Should().BeTrue();
+            templateIdProperty.GetProperty("type").GetString().Should().Be("string");
+            getTool.GetProperty("inputSchema").GetProperty("required").EnumerateArray()
+                .Select(value => value.GetString()).Should().Contain("templateId");
+
+            using var callResponse = await client.PostAsync(
+                "/mcp",
+                CreateMcpToolCallRequest("search_templates", new { }));
+            var text = ExtractMcpText(await callResponse.Content.ReadAsStringAsync());
+
+            using var envelope = JsonDocument.Parse(text);
+            envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+            using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+            var reportedCatalog = result.RootElement.GetProperty("catalog");
+            reportedCatalog.GetProperty("identity").GetString().Should().Be(catalog.CatalogIdentity);
+            reportedCatalog.GetProperty("revision").GetString().Should().Be(snapshot.Revision);
+            result.RootElement.GetProperty("count").GetInt32().Should().Be(snapshot.Entries.Count);
         }
         finally
         {

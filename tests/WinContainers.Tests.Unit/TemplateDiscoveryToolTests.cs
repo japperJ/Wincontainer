@@ -1,0 +1,258 @@
+using System.Reflection;
+using System.Text.Json;
+using FluentAssertions;
+using WinContainers.Core.Templates;
+using WinContainers.Runtime;
+
+namespace WinContainers.Tests.Unit;
+
+/// <summary>
+/// Exercises the read-only Template Discovery MCP tools at the tool seam, with the
+/// shared catalog scripted so no runtime or network is involved.
+/// </summary>
+public class TemplateDiscoveryToolTests
+{
+    private const string CatalogIdentity = "wincontainer.first-party.test";
+    private const string CatalogRevision = "revision-test-1";
+
+    private static readonly TemplateCatalogEntry[] Entries =
+    [
+        new()
+        {
+            Name = "Postgres",
+            Description = "Relational database",
+            Category = "Databases",
+            Image = "postgres:16",
+            Compose = "services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: postgres",
+            ContainerName = "postgres",
+            Website = "https://postgresql.org",
+        },
+        new()
+        {
+            Name = "Home Assistant",
+            Description = "Home automation platform",
+            Category = "Home",
+            Image = "ghcr.io/home-assistant/home-assistant:stable",
+            Compose = "services:\n  homeassistant:\n    image: ghcr.io/home-assistant/home-assistant:stable",
+            ContainerName = "homeassistant",
+            Website = "https://home-assistant.io",
+        },
+    ];
+
+    private static FakeTemplateCatalog CreateCatalog(IReadOnlyDictionary<string, TemplateMetadataEntry>? metadata = null)
+        => new(Entries, metadata);
+
+    [Fact]
+    public async Task SearchTemplates_WithNoQuery_ReturnsEveryEntryWithStableIds()
+    {
+        var response = await WinContainers.Service.Mcp.WincontainerTools.SearchTemplates(
+            CreateCatalog(), CancellationToken.None);
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var catalog = result.RootElement.GetProperty("catalog");
+        catalog.GetProperty("identity").GetString().Should().Be(CatalogIdentity);
+        catalog.GetProperty("revision").GetString().Should().Be(CatalogRevision);
+
+        var templates = result.RootElement.GetProperty("templates").EnumerateArray().ToArray();
+        templates.Should().HaveCount(2);
+        templates.Select(t => t.GetProperty("id").GetString())
+            .Should().BeEquivalentTo(["postgres", "home-assistant"]);
+        templates.Should().OnlyContain(t =>
+            t.GetProperty("installability").GetProperty("status").GetString() == "not_installable");
+    }
+
+    [Theory]
+    [InlineData("postgres", "Postgres")]
+    [InlineData("automation", "Home Assistant")]
+    [InlineData("databases", "Postgres")]
+    public async Task SearchTemplates_MatchesNameDescriptionAndCategory(string query, string expectedName)
+    {
+        var response = await WinContainers.Service.Mcp.WincontainerTools.SearchTemplates(
+            CreateCatalog(), CancellationToken.None, query);
+
+        using var envelope = JsonDocument.Parse(response);
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var templates = result.RootElement.GetProperty("templates").EnumerateArray().ToArray();
+
+        templates.Should().ContainSingle();
+        templates[0].GetProperty("name").GetString().Should().Be(expectedName);
+    }
+
+    [Fact]
+    public async Task SearchTemplates_FiltersByCategoryCaseInsensitively()
+    {
+        var response = await WinContainers.Service.Mcp.WincontainerTools.SearchTemplates(
+            CreateCatalog(), CancellationToken.None, category: "home");
+
+        using var envelope = JsonDocument.Parse(response);
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var templates = result.RootElement.GetProperty("templates").EnumerateArray().ToArray();
+
+        templates.Should().ContainSingle();
+        templates[0].GetProperty("id").GetString().Should().Be("home-assistant");
+    }
+
+    [Fact]
+    public async Task SearchTemplates_WithUnmatchedQuery_ReturnsAnEmptySuccess()
+    {
+        var response = await WinContainers.Service.Mcp.WincontainerTools.SearchTemplates(
+            CreateCatalog(), CancellationToken.None, "no-such-template");
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        result.RootElement.GetProperty("count").GetInt32().Should().Be(0);
+        result.RootElement.GetProperty("templates").GetArrayLength().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetTemplate_ByStableId_ReturnsTheNormalizedEntry()
+    {
+        var metadata = new Dictionary<string, TemplateMetadataEntry>(StringComparer.Ordinal)
+        {
+            ["Home Assistant"] = new()
+            {
+                Name = "Home Assistant",
+                Verification = new VerificationInfo { Status = "verified", Source = "runtime-test" },
+                DocumentationUrls = ["https://home-assistant.io/docs"],
+            },
+        };
+
+        var response = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
+            CreateCatalog(metadata), "home-assistant", CancellationToken.None);
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        result.RootElement.GetProperty("catalog").GetProperty("revision").GetString().Should().Be(CatalogRevision);
+
+        var template = result.RootElement.GetProperty("template");
+        template.GetProperty("id").GetString().Should().Be("home-assistant");
+        template.GetProperty("name").GetString().Should().Be("Home Assistant");
+        template.GetProperty("description").GetString().Should().Be("Home automation platform");
+        template.GetProperty("category").GetString().Should().Be("Home");
+        template.GetProperty("website").GetString().Should().Be("https://home-assistant.io");
+        template.GetProperty("verification").GetProperty("status").GetString().Should().Be("verified");
+        template.GetProperty("verification").GetProperty("source").GetString().Should().Be("runtime-test");
+        template.GetProperty("installability").GetProperty("status").GetString().Should().Be("not_installable");
+        template.GetProperty("installability").GetProperty("reason").GetString().Should().NotBeNullOrWhiteSpace();
+        template.GetProperty("documentationUrls").EnumerateArray()
+            .Select(url => url.GetString()).Should().Equal("https://home-assistant.io/docs");
+    }
+
+    [Fact]
+    public async Task GetTemplate_WithUnknownId_ReturnsAStructuredNotFoundFailure()
+    {
+        var response = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
+            CreateCatalog(), "does-not-exist", CancellationToken.None);
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeFalse();
+        envelope.RootElement.GetProperty("result").ValueKind.Should().Be(JsonValueKind.Null);
+        envelope.RootElement.GetProperty("failure").GetProperty("reason").GetString()
+            .Should().Be("template_not_found");
+        envelope.RootElement.GetProperty("failure").GetProperty("templateId").GetString()
+            .Should().Be("does-not-exist");
+    }
+
+    [Fact]
+    public async Task Discovery_NeverReturnsComposeEnvironmentCredentialsOrHostPaths()
+    {
+        var entries = new TemplateCatalogEntry[]
+        {
+            new()
+            {
+                Name = "Postgres",
+                Description = "Relational database",
+                Category = "Databases",
+                Image = "postgres:16",
+                Compose = "services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: postgres",
+                ContainerName = "postgres",
+                Website = "https://postgresql.org",
+            },
+            new()
+            {
+                Name = "Portainer",
+                Description = "Container management UI",
+                Category = "Management",
+                Image = "portainer/portainer-ce:latest",
+                Compose = "services:\n  portainer:\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock",
+                ContainerName = "portainer",
+                Website = "https://portainer.io",
+            },
+        };
+        var metadata = new Dictionary<string, TemplateMetadataEntry>(StringComparer.Ordinal)
+        {
+            ["Postgres"] = new()
+            {
+                Name = "Postgres",
+                Environment = [new EnvironmentVar { Service = "db", Name = "POSTGRES_PASSWORD", RawValue = "demo-password-123" }],
+                Credentials = [new CredentialInfo { Service = "db", Name = "POSTGRES_PASSWORD", Value = "demo-password-123" }],
+            },
+            ["Portainer"] = new() { Name = "Portainer" },
+        };
+        var catalog = new FakeTemplateCatalog(entries, metadata);
+
+        var search = await WinContainers.Service.Mcp.WincontainerTools.SearchTemplates(
+            catalog, CancellationToken.None);
+        var detail = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
+            catalog, "postgres", CancellationToken.None);
+        var portainer = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
+            catalog, "portainer", CancellationToken.None);
+
+        foreach (var response in new[] { search, detail, portainer })
+        {
+            response.Should().NotContain("POSTGRES_PASSWORD");
+            response.Should().NotContain("demo-password-123");
+            response.Should().NotContain("services:");
+            response.Should().NotContain("/var/run/docker.sock");
+        }
+    }
+
+    [Fact]
+    public void TemplateDiscoveryTools_DoNotRequireTheWslcDriver()
+    {
+        var toolType = typeof(WinContainers.Service.Mcp.WincontainerTools);
+
+        foreach (var toolName in new[] { "SearchTemplates", "GetTemplate" })
+        {
+            var method = toolType.GetMethod(toolName, BindingFlags.Public | BindingFlags.Static);
+            method.Should().NotBeNull($"{toolName} must exist on the MCP tool type");
+            method!.GetParameters().Should().NotContain(
+                parameter => typeof(IWslcDriver).IsAssignableFrom(parameter.ParameterType),
+                $"{toolName} must be read-only and never touch the WSLC runtime");
+        }
+    }
+
+    private sealed class FakeTemplateCatalog(
+        IReadOnlyList<TemplateCatalogEntry> entries,
+        IReadOnlyDictionary<string, TemplateMetadataEntry>? metadata)
+        : ITemplateCatalog
+    {
+        private TemplateCatalogSnapshot? _snapshot;
+
+        public string CatalogIdentity => TemplateDiscoveryToolTests.CatalogIdentity;
+
+        public TemplateCatalogSnapshot? CurrentSnapshot => _snapshot;
+
+        public Task<TemplateCatalogSnapshot> GetCatalogAsync(CancellationToken cancellationToken = default)
+        {
+            _snapshot ??= new TemplateCatalogSnapshot(CatalogIdentity, CatalogRevision, entries);
+            return Task.FromResult(_snapshot);
+        }
+
+        public Task<TemplateCatalogSnapshot> RefreshAsync(CancellationToken cancellationToken = default)
+            => GetCatalogAsync(cancellationToken);
+
+        public Task<IReadOnlyDictionary<string, TemplateMetadataEntry>> GetMetadataAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(metadata ?? new Dictionary<string, TemplateMetadataEntry>());
+
+        public Task<IReadOnlyDictionary<string, TemplateMetadataEntry>> RefreshMetadataAsync(CancellationToken cancellationToken = default)
+            => GetMetadataAsync(cancellationToken);
+    }
+}

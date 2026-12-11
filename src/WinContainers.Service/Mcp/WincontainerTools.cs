@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 
 namespace WinContainers.Service.Mcp;
@@ -797,6 +798,44 @@ public class WincontainerTools
     {
         RequireNonEmpty(name, "network name");
         return await driver.InspectNetworkAsync(name, ct);
+    }
+
+    // ── Template Discovery ───────────────────────────────────────────
+
+    [McpServerTool, Description("Search the first-party Template Catalog. Read-only: reports stable IDs, categories, verification, and installability from the shared catalog without calling the container runtime and without returning Compose, environment maps, or secret values.")]
+    public static async Task<string> SearchTemplates(
+        ITemplateCatalog catalog,
+        CancellationToken ct,
+        [Description("Optional free-text query matched case-insensitively against template name, description, and category. Omit or leave empty to list every template.")] string? query = null,
+        [Description("Optional category filter matched case-insensitively, for example \"Databases\".")] string? category = null)
+    {
+        var snapshot = await catalog.GetCatalogAsync(ct);
+        var metadata = await catalog.GetMetadataAsync(ct);
+        var view = TemplateDiscovery.Search(snapshot, metadata, query, category);
+        return Wrap("search_templates", true, TemplateDiscovery.Serialize(view));
+    }
+
+    [McpServerTool, Description("Get one Template from the first-party catalog by its stable ID. Read-only: returns the normalized public entry without calling the container runtime and without returning Compose, environment maps, or secret values.")]
+    public static async Task<string> GetTemplate(
+        ITemplateCatalog catalog,
+        [Description("Stable template ID returned by search_templates, for example \"home-assistant\".")] string templateId,
+        CancellationToken ct)
+    {
+        RequireNonEmpty(templateId, "template id");
+
+        var snapshot = await catalog.GetCatalogAsync(ct);
+        var metadata = await catalog.GetMetadataAsync(ct);
+        var view = TemplateDiscovery.Find(snapshot, metadata, templateId);
+        if (view is null)
+        {
+            return Wrap(
+                "get_template",
+                false,
+                guidance: "Use search_templates to list the stable IDs in the current catalog.",
+                failure: new { reason = "template_not_found", templateId });
+        }
+
+        return Wrap("get_template", true, TemplateDiscovery.Serialize(view));
     }
 
     // ── System ───────────────────────────────────────────────────────
