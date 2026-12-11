@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http.Features;
 using ModelContextProtocol.Extensions.Skills;
 using WinContainers.Core;
 using WinContainers.Core.Models;
+using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 using WinContainers.Service.Templates;
 
@@ -16,7 +17,8 @@ public static class ServiceHost
     public static WebApplication Build(
         string[] args,
         IApiRequestLogger? requestLogger = null,
-        IWslcDriver? driverOverride = null)
+        IWslcDriver? driverOverride = null,
+        TemplateCatalogOptions? templateCatalogOptions = null)
     {
         var builder = WebApplication.CreateBuilder(args);
         var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
@@ -57,7 +59,10 @@ public static class ServiceHost
         builder.Services.AddSingleton<IWslcDriver>(_ => driverOverride ?? new WslcDriver());
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
-        builder.Services.AddWincontainerTemplateCatalog();
+        builder.Services.AddWincontainerTemplateCatalog(templateCatalogOptions);
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<ITemplateInstallPreviewStore, TemplateInstallPreviewStore>();
+        builder.Services.AddSingleton<ITemplateInstallConflictProbe, TemplateInstallConflictProbe>();
 
         builder.Services.Configure<FormOptions>(o =>
         {

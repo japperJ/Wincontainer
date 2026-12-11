@@ -6,6 +6,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
+using WinContainers.Service.Templates;
 
 namespace WinContainers.Service.Mcp;
 
@@ -836,6 +837,86 @@ public class WincontainerTools
         }
 
         return Wrap("get_template", true, TemplateDiscovery.Serialize(view));
+    }
+
+    [McpServerTool, Description("Produce an immutable, single-use Install Preview for an Installable Template without changing the runtime. Resolves declared Install Parameter values, reports the exact image, ports, volumes, required secret names and Readiness Check, and fails closed on every container-name, host-port or named-volume conflict. The preview expires after ten minutes and is invalidated if the catalog revision changes. Secret values are never accepted, echoed or stored; pass them only when the installation is approved.")]
+    public static async Task<string> PreviewTemplateInstall(
+        ITemplateCatalog catalog,
+        ITemplateInstallPreviewStore previewStore,
+        ITemplateInstallConflictProbe conflictProbe,
+        [Description("Stable template ID returned by search_templates, for example \"postgres\".")] string templateId,
+        CancellationToken ct,
+        [Description("Optional object mapping declared Install Parameter names to values, for example {\"port\": \"5433\"}. Only declared non-secret parameters are accepted; unknown names, wrong types and out-of-range values are rejected.")] Dictionary<string, JsonElement>? parameters = null)
+    {
+        RequireNonEmpty(templateId, "template id");
+
+        var snapshot = await catalog.GetCatalogAsync(ct);
+        var entry = snapshot.Entries.FirstOrDefault(candidate =>
+            string.Equals(TemplateIds.For(candidate), templateId.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        if (entry is null)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "Use search_templates to list the stable IDs in the current catalog.",
+                failure: new { reason = "template_not_found", templateId });
+        }
+
+        var evaluation = TemplateInstallValidator.Evaluate(snapshot, entry);
+        if (evaluation.Plan is not { } plan)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "This template has no validated install definition, so it cannot be installed. Use get_template for its declared metadata.",
+                failure: new
+                {
+                    reason = "not_installable",
+                    templateId = TemplateIds.For(entry),
+                    status = evaluation.Status,
+                    installReason = evaluation.Reason,
+                    field = evaluation.Field,
+                });
+        }
+
+        var resolution = TemplateInstallParameterResolver.Resolve(plan, parameters);
+        if (!resolution.IsSuccess)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "Retry with only the declared Install Parameter names and values inside their declared bounds.",
+                failure: new { reason = "invalid_parameters", templateId = plan.TemplateId, parameters = resolution.Failures });
+        }
+
+        var probe = await conflictProbe.ProbeAsync(plan, resolution.Values, ct);
+        if (!probe.RuntimeAvailable)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "The preview fails closed when the runtime cannot be inspected. Confirm the runtime is reachable with health_check, then retry. Nothing was installed or changed.",
+                failure: new { reason = "runtime_unavailable", templateId = plan.TemplateId, message = probe.Reason });
+        }
+
+        if (probe.Conflicts.Count > 0)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "Choose different Install Parameter values that do not collide with existing runtime resources, then preview again. Nothing was installed or changed.",
+                failure: new { reason = "install_conflict", templateId = plan.TemplateId, conflicts = probe.Conflicts });
+        }
+
+        var draft = TemplateInstallPreviewFactory.CreateDraft(
+            plan,
+            resolution.Values,
+            new TemplateInstallPreviewCatalog(snapshot.CatalogId, snapshot.Revision),
+            []);
+
+        var preview = previewStore.Create(draft);
+        return Wrap("preview_template_install", true, JsonSerializer.Serialize(preview, JsonOptions));
     }
 
     // ── System ───────────────────────────────────────────────────────

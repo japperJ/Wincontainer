@@ -14,6 +14,7 @@ using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 using WinContainers.Service.Host;
 using WinContainers.Service.Mcp;
+using WinContainers.Service.Templates;
 
 namespace WinContainers.Tests.Integration;
 
@@ -600,6 +601,108 @@ public class UnitTest1
     }
 
     [Fact]
+    public async Task ServiceHost_ShouldPreviewTemplateInstallWithoutTouchingTheRuntime()
+    {
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+        var driver = new IntegrationRecordingDriver();
+        var cacheDirectory = Path.Combine(Path.GetTempPath(), "wincontainers-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(cacheDirectory);
+
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", "test-token");
+
+        var app = ServiceHost.Build(
+            [],
+            null,
+            driver,
+            new TemplateCatalogOptions
+            {
+                TemplatesUrl = "http://127.0.0.1:1/templates.yaml",
+                MetadataUrl = "http://127.0.0.1:1/templates.metadata.yaml",
+                CacheDirectory = cacheDirectory,
+                RequestTimeout = TimeSpan.FromSeconds(2),
+                EnableBackgroundRefresh = false,
+            });
+
+        try
+        {
+            await app.StartAsync();
+
+            using var client = new HttpClient { BaseAddress = CreateLoopbackUri(app.Urls.First()) };
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "test-token");
+            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+            await InitializeMcpAsync(client);
+
+            using var listResponse = await client.PostAsync("/mcp", CreateMcpToolsListRequest());
+            var listBody = await listResponse.Content.ReadAsStringAsync();
+            var listDataLine = listBody.Split('\n').First(line => line.StartsWith("data: ", StringComparison.Ordinal));
+            using var listDocument = JsonDocument.Parse(listDataLine["data: ".Length..]);
+            var previewTool = listDocument.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray()
+                .Single(tool => tool.GetProperty("name").GetString() == "preview_template_install");
+
+            var previewProperties = previewTool.GetProperty("inputSchema").GetProperty("properties");
+            previewProperties.TryGetProperty("templateId", out var templateIdProperty).Should().BeTrue();
+            templateIdProperty.GetProperty("type").GetString().Should().Be("string");
+            previewProperties.TryGetProperty("parameters", out _).Should().BeTrue();
+            previewTool.GetProperty("inputSchema").GetProperty("required").EnumerateArray()
+                .Select(value => value.GetString()).Should().Contain("templateId");
+
+            using var callResponse = await client.PostAsync(
+                "/mcp",
+                CreateMcpToolCallRequest(
+                    "preview_template_install",
+                    new { templateId = "postgres", parameters = new { port = "5544" } }));
+            var text = ExtractMcpText(await callResponse.Content.ReadAsStringAsync());
+
+            using var envelope = JsonDocument.Parse(text);
+            envelope.RootElement.GetProperty("success").GetBoolean()
+                .Should().BeTrue(envelope.RootElement.GetRawText());
+
+            using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+            var preview = result.RootElement;
+            preview.GetProperty("templateId").GetString().Should().Be("postgres");
+            preview.GetProperty("image").GetString().Should().StartWith("postgres:16@sha256:");
+            preview.GetProperty("createdAt").GetDateTimeOffset()
+                .Should().BeBefore(preview.GetProperty("expiresAt").GetDateTimeOffset());
+            preview.GetProperty("service").GetProperty("ports").EnumerateArray().Single()
+                .GetProperty("hostPort").GetInt32().Should().Be(5544);
+            preview.GetProperty("secrets").EnumerateArray()
+                .Select(secret => secret.GetProperty("name").GetString())
+                .Should().Equal("POSTGRES_PASSWORD");
+            preview.GetProperty("secrets").EnumerateArray()
+                .Select(secret => secret.EnumerateObject().Select(property => property.Name).ToArray())
+                .Should().OnlyContain(names => names.Length == 2 && names.Contains("name") && names.Contains("label"));
+
+            var store = app.Services.GetRequiredService<ITemplateInstallPreviewStore>();
+            var consumed = store.Consume(
+                preview.GetProperty("previewId").GetString()!,
+                preview.GetProperty("catalog").GetProperty("revision").GetString()!);
+            consumed.Status.Should().Be(TemplateInstallPreviewConsumeStatus.Consumed);
+            store.Consume(
+                preview.GetProperty("previewId").GetString()!,
+                preview.GetProperty("catalog").GetProperty("revision").GetString()!).Status
+                .Should().Be(TemplateInstallPreviewConsumeStatus.NotFound);
+
+            driver.PullImageCalls.Should().Be(0);
+            driver.RunContainerCalls.Should().Be(0);
+            driver.CreateVolumeCalls.Should().Be(0);
+            driver.RemoveContainerCalls.Should().Be(0);
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+            if (Directory.Exists(cacheDirectory))
+            {
+                Directory.Delete(cacheDirectory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task ServiceHost_ShouldReturn404ForMcpWhenDisabled()
     {
         var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
@@ -884,6 +987,12 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 {
     public int RemoveContainerCalls { get; private set; }
 
+    public int PullImageCalls { get; private set; }
+
+    public int RunContainerCalls { get; private set; }
+
+    public int CreateVolumeCalls { get; private set; }
+
     public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
     public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("integration");
     public Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult("[]");
@@ -900,12 +1009,20 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
     public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult("{}");
     public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct) => Task.FromResult(string.Empty);
     public Task<string> GetImagesAsync(CancellationToken ct) => Task.FromResult("[]");
-    public Task<string> PullImageAsync(string image, CancellationToken ct) => Task.FromResult($"pulled {image}");
+    public Task<string> PullImageAsync(string image, CancellationToken ct)
+    {
+        PullImageCalls++;
+        return Task.FromResult($"pulled {image}");
+    }
     public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult(string.Empty);
     public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult($"removed {id}");
     public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
     public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult("[]");
-    public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult($"created {name}");
+    public Task<string> CreateVolumeAsync(string name, CancellationToken ct)
+    {
+        CreateVolumeCalls++;
+        return Task.FromResult($"created {name}");
+    }
     public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => Task.FromResult($"removed {name}");
     public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult("{}");
     public Task<string> GetNetworksAsync(CancellationToken ct) => Task.FromResult("[]");
@@ -921,7 +1038,11 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
         CancellationToken ct = default,
         string? network = null,
         string? entrypoint = null,
-        string? command = null) => Task.FromResult($"ran {image}");
+        string? command = null)
+    {
+        RunContainerCalls++;
+        return Task.FromResult($"ran {image}");
+    }
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult(string.Empty);
     public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult(string.Empty);
 }
