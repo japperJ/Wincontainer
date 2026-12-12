@@ -269,6 +269,46 @@ public class TemplateDiscoveryToolTests
     }
 
     [Fact]
+    public async Task GetTemplate_WithholdsEverySetupNoteThatDocumentsACredentialInline()
+    {
+        var metadata = new Dictionary<string, TemplateMetadataEntry>(StringComparer.Ordinal)
+        {
+            ["Home Assistant"] = new()
+            {
+                Name = "Home Assistant",
+                SetupNotes =
+                [
+                    "Open the dashboard once the container reports ready.",
+                    "The configured password is admin.",
+                    "Root password is root",
+                    "MYSQL_PASSWORD is a literal demo credential.",
+                    "Set the API key: sk-live-1234",
+                    "Make sure the device is on the same subnet.",
+                ],
+            },
+        };
+
+        var response = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
+            CreateCatalog(metadata), "home-assistant", CancellationToken.None);
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var notes = result.RootElement.GetProperty("template")
+            .GetProperty("setupNotes").EnumerateArray().Select(note => note.GetString()).ToArray();
+
+        notes.Should().HaveCount(6);
+        notes[0].Should().Be("Open the dashboard once the container reports ready.");
+        notes[5].Should().Be("Make sure the device is on the same subnet.");
+        notes[1..5].Should().OnlyContain(note => note!.Contains("withheld", StringComparison.Ordinal));
+
+        var published = string.Join('\n', notes);
+        published.Should().NotContain("admin").And.NotContain("root")
+            .And.NotContain("demo").And.NotContain("sk-live");
+    }
+
+    [Fact]
     public async Task GetTemplate_WithUnknownId_ReturnsAStructuredNotFoundFailure()
     {
         var response = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(

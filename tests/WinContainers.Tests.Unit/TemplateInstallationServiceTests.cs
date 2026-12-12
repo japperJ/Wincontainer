@@ -138,7 +138,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         harness.Driver.CreateVolumeCalls.Should().BeEmpty();
         harness.Driver.RunContainerCalls.Should().BeEmpty();
         File.Exists(harness.ConfigStore.GetFilePath("postgres")).Should().BeFalse();
-        harness.ProvenanceStore.Find("postgres")!.Outcome.Should().Be(TemplateInstallationService.OutcomeFailed);
+        // Nothing was created, so there is nothing to remember: a pre-creation refusal writes no provenance.
+        harness.ProvenanceStore.Find("postgres").Should().BeNull();
     }
 
     [Fact]
@@ -291,6 +292,48 @@ public sealed class TemplateInstallationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task InstallAsync_WhenTheRuntimeCannotBeQueried_RecordsNoProvenance()
+    {
+        var harness = new Harness(_directory);
+        var preview = harness.Preview();
+        harness.Driver.ContainersFailure = "wslc error (exit 1): cannot connect to the runtime";
+
+        var result = await harness.Install(preview);
+
+        result.Success.Should().BeFalse();
+        result.Failure!.Reason.Should().Be("runtime_unavailable");
+        result.CreatedResources.Should().BeEmpty();
+        // The refusal happened before anything existed, so there is nothing to record.
+        result.ProvenanceRecorded.Should().BeFalse();
+        result.Provenance.Should().BeNull();
+        harness.ProvenanceStore.Find("postgres").Should().BeNull();
+        harness.ProvenanceStore.List().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task InstallAsync_WhenAConflictAppearsOnlyAfterThePull_Refuses()
+    {
+        var harness = new Harness(_directory);
+        var preview = harness.Preview();
+        harness.Driver.OnPull = () => harness.Driver.Containers =
+            """[{"ID":"c1","Names":"postgres","Image":"postgres:16","Status":"Up","Ports":""}]""";
+
+        var result = await harness.Install(preview);
+
+        result.Success.Should().BeFalse();
+        // The pre-pull probe saw nothing; the re-probe after the pull has to catch the collision.
+        result.Failure!.Reason.Should().Be("install_conflict");
+        result.Failure.Conflicts!.Should().Contain(conflict => conflict.Kind == "container_name");
+        result.LastCompletedStep.Should().Be(TemplateInstallationService.StepImagePulled);
+        harness.Driver.PullImageCalls.Should().Equal(PinnedPostgresImage);
+        harness.Driver.CreateVolumeCalls.Should().BeEmpty();
+        harness.Driver.RunContainerCalls.Should().BeEmpty();
+        result.CreatedResources.Should().BeEmpty();
+        result.ProvenanceRecorded.Should().BeFalse();
+        harness.ProvenanceStore.Find("postgres").Should().BeNull();
+    }
+
+    [Fact]
     public async Task InstallAsync_WithApprovedPreview_PullsTheExactDigestRunsAndPersistsProtectedConfig()
     {
         var harness = new Harness(_directory);
@@ -393,6 +436,29 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         result.CreatedResources.Should().Equal(new TemplateInstallCreatedResource("volume", "postgres-data"));
         result.LastCompletedStep.Should().Be(TemplateInstallationService.StepVolumeCreated);
         File.Exists(harness.ConfigStore.GetFilePath("postgres")).Should().BeFalse();
+
+        // A resource was created before the failure, so the failed attempt is recorded.
+        var provenance = harness.ProvenanceStore.Find("postgres");
+        provenance.Should().NotBeNull();
+        provenance!.Outcome.Should().Be(TemplateInstallationService.OutcomeFailed);
+        provenance.FailureReason.Should().Be("run_failed");
+    }
+
+    [Fact]
+    public async Task InstallAsync_WhenARunFailureEchoesASecret_RedactsTheFailureDetail()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.RunFailure =
+            $"wslc error (exit 1): the runtime rejected the password {SecretValue} for postgres";
+
+        var result = await harness.Install(harness.Preview());
+
+        result.Success.Should().BeFalse();
+        result.Failure!.Reason.Should().Be("run_failed");
+        result.Failure.Detail.Should().NotBeNull();
+        result.Failure.Detail.Should().Contain(TemplateInstallRedaction.Placeholder);
+        result.Failure.Detail.Should().NotContain(SecretValue);
+        JsonSerializer.Serialize(result).Should().NotContain(SecretValue);
     }
 
     [Fact]
@@ -849,6 +915,9 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         /// <summary>When set, wins over the containers this driver has actually created.</summary>
         public string? Containers { get; set; }
 
+        /// <summary>Invoked once the image pull has completed, so a conflict can appear only after that stage.</summary>
+        public Action? OnPull { get; set; }
+
         public string Volumes { get; set; } = "[]";
 
         public string Networks { get; set; } = "[]";
@@ -908,6 +977,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         public Task<string> PullImageAsync(string image, CancellationToken ct)
         {
             PullImageCalls.Add(image);
+            OnPull?.Invoke();
             return Task.FromResult(PullFailure ?? "Pulled");
         }
 

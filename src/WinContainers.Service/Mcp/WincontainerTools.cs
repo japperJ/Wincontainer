@@ -886,7 +886,7 @@ public class WincontainerTools
             return Wrap(
                 "preview_template_install",
                 false,
-                guidance: "Retry with only the declared Install Parameter names and values inside their declared bounds.",
+                guidance: "Retry with only the declared Install Parameter names and values inside their declared bounds. An ambiguous_binding failure means a volume_name value cannot be bound to exactly one declared volume; supply a name that matches one declared volume, or omit it so the template default applies.",
                 failure: new { reason = "invalid_parameters", templateId = plan.TemplateId, parameters = resolution.Failures });
         }
 

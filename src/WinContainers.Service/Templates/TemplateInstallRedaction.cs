@@ -15,13 +15,19 @@ public static partial class TemplateInstallRedaction
 
     private const string EnvironmentProperty = "Env";
 
-    /// <summary>Redacts environment values (keeping the variable names) from container inspect JSON.</summary>
-    public static string? RedactInspect(string? inspect)
+    /// <summary>
+    /// Redacts environment values (keeping the variable names) from container inspect JSON,
+    /// and scrubs every known secret value from any string the document carries — inspect a
+    /// running container and the same secret reappears in State.Error, Health.Log and Config.
+    /// </summary>
+    public static string? RedactInspect(string? inspect, IEnumerable<string>? secrets = null)
     {
         if (string.IsNullOrWhiteSpace(inspect))
         {
             return inspect;
         }
+
+        var known = secrets?.Where(secret => !string.IsNullOrEmpty(secret)).ToArray() ?? [];
 
         try
         {
@@ -29,7 +35,7 @@ public static partial class TemplateInstallRedaction
             using var buffer = new MemoryStream();
             using (var writer = new Utf8JsonWriter(buffer))
             {
-                WriteRedacted(document.RootElement, writer);
+                WriteRedacted(document.RootElement, writer, known);
             }
 
             return Encoding.UTF8.GetString(buffer.ToArray());
@@ -37,7 +43,8 @@ public static partial class TemplateInstallRedaction
         catch (JsonException)
         {
             // Not JSON: fall back to scrubbing anything that still looks like an assignment.
-            return KeyValuePattern().Replace(inspect, match => $"{match.Groups["name"].Value}={Placeholder}");
+            var scrubbed = KeyValuePattern().Replace(inspect, match => $"{match.Groups["name"].Value}={Placeholder}");
+            return RedactSecrets(scrubbed, known);
         }
     }
 
@@ -63,7 +70,7 @@ public static partial class TemplateInstallRedaction
         return redacted;
     }
 
-    private static void WriteRedacted(JsonElement element, Utf8JsonWriter writer)
+    private static void WriteRedacted(JsonElement element, Utf8JsonWriter writer, IReadOnlyList<string> secrets)
     {
         switch (element.ValueKind)
         {
@@ -74,11 +81,11 @@ public static partial class TemplateInstallRedaction
                     writer.WritePropertyName(property.Name);
                     if (string.Equals(property.Name, EnvironmentProperty, StringComparison.OrdinalIgnoreCase))
                     {
-                        WriteRedactedEnvironment(property.Value, writer);
+                        WriteRedactedEnvironment(property.Value, writer, secrets);
                     }
                     else
                     {
-                        WriteRedacted(property.Value, writer);
+                        WriteRedacted(property.Value, writer, secrets);
                     }
                 }
 
@@ -89,10 +96,21 @@ public static partial class TemplateInstallRedaction
                 writer.WriteStartArray();
                 foreach (var item in element.EnumerateArray())
                 {
-                    WriteRedacted(item, writer);
+                    WriteRedacted(item, writer, secrets);
                 }
 
                 writer.WriteEndArray();
+                break;
+
+            case JsonValueKind.String when secrets.Count > 0:
+                writer.WriteStringValue(RedactValue(element.GetString(), secrets));
+                break;
+
+            // A numeric-looking credential is echoed as a JSON number, which a string-only pass
+            // would leave in place; it becomes the placeholder string instead.
+            case JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False when secrets.Count > 0
+                && secrets.Contains(element.GetRawText(), StringComparer.Ordinal):
+                writer.WriteStringValue(Placeholder);
                 break;
 
             default:
@@ -101,7 +119,25 @@ public static partial class TemplateInstallRedaction
         }
     }
 
-    private static void WriteRedactedEnvironment(JsonElement element, Utf8JsonWriter writer)
+    private static string RedactValue(string? value, IReadOnlyList<string> secrets)
+    {
+        if (value is null)
+        {
+            return string.Empty;
+        }
+
+        foreach (var secret in secrets)
+        {
+            value = value.Replace(secret, Placeholder, StringComparison.Ordinal);
+        }
+
+        return value;
+    }
+
+    private static void WriteRedactedEnvironment(
+        JsonElement element,
+        Utf8JsonWriter writer,
+        IReadOnlyList<string> secrets)
     {
         if (element.ValueKind == JsonValueKind.Array)
         {
@@ -116,7 +152,7 @@ public static partial class TemplateInstallRedaction
                 }
                 else
                 {
-                    WriteRedacted(item, writer);
+                    WriteRedacted(item, writer, secrets);
                 }
             }
 

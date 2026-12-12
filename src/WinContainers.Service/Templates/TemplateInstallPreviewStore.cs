@@ -119,6 +119,7 @@ public sealed class TemplateInstallPreviewStore(TimeProvider timeProvider) : ITe
 
         lock (_gate)
         {
+            SweepExpired(createdAt);
             _previews[previewId] = preview;
         }
 
@@ -148,6 +149,34 @@ public sealed class TemplateInstallPreviewStore(TimeProvider timeProvider) : ITe
     }
 
     private readonly Dictionary<string, TemplateInstallPreview> _previews = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Drops previews whose lifetime has run out. Consume already removes its own entry, so this
+    /// only matters for previews nobody ever installed: without it the store grows for the life
+    /// of the process. Callers hold <see cref="_gate"/>.
+    /// </summary>
+    private void SweepExpired(DateTimeOffset now)
+    {
+        if (_previews.Count == 0)
+            return;
+
+        List<string>? expired = null;
+
+        foreach (var (id, stored) in _previews)
+        {
+            if (now < stored.ExpiresAt)
+                continue;
+
+            expired ??= [];
+            expired.Add(id);
+        }
+
+        if (expired is null)
+            return;
+
+        foreach (var id in expired)
+            _previews.Remove(id);
+    }
 
     private static string GeneratePreviewId()
         => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))

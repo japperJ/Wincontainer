@@ -1014,7 +1014,16 @@ public partial class QuickActionsViewModel : ViewModelBase
         ContainerNameText = template.ContainerName;
         ComposeYamlText = template.Compose;
         if (!string.IsNullOrWhiteSpace(template.Compose))
+        {
             await ParseComposeYamlAsync();
+        }
+        else
+        {
+            // The template has no Compose text, so there is nothing to parse - but whatever a
+            // previous template parsed is still staged, and Apply would launch those services.
+            ClearComposePreview();
+        }
+
         _output.Write($"Applied template '{template.Name}'");
     }
 

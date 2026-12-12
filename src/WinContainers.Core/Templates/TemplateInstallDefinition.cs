@@ -46,7 +46,14 @@ public sealed class TemplateInstallDefinition : IYamlConvertible
         {
             var fields = new List<TemplateInstallUnsupportedField>(_unsupported);
             for (var index = 0; index < Services.Count; index++)
-                AppendNested(fields, $"services[{index}]", Services[index].UnsupportedFields);
+            {
+                var service = Services[index];
+                AppendNested(fields, $"services[{index}]", service.UnsupportedFields);
+                for (var portIndex = 0; portIndex < service.Ports.Count; portIndex++)
+                    AppendNested(fields, $"services[{index}].ports[{portIndex}]", service.Ports[portIndex].UnsupportedFields);
+                for (var volumeIndex = 0; volumeIndex < service.Volumes.Count; volumeIndex++)
+                    AppendNested(fields, $"services[{index}].volumes[{volumeIndex}]", service.Volumes[volumeIndex].UnsupportedFields);
+            }
             for (var index = 0; index < Parameters.Count; index++)
                 AppendNested(fields, $"parameters[{index}]", Parameters[index].UnsupportedFields);
             for (var index = 0; index < Secrets.Count; index++)
@@ -88,6 +95,8 @@ public sealed class TemplateInstallDefinition : IYamlConvertible
         && Readiness.ExpectedStatus is null
         && _unsupported.Count == 0
         && Services.All(service => service.UnsupportedFields.Count == 0)
+        && Services.All(service => service.Ports.All(port => port.UnsupportedFields.Count == 0))
+        && Services.All(service => service.Volumes.All(volume => volume.UnsupportedFields.Count == 0))
         && Parameters.All(parameter => parameter.UnsupportedFields.Count == 0)
         && Secrets.All(secret => secret.UnsupportedFields.Count == 0)
         && Readiness.UnsupportedFields.Count == 0

@@ -393,6 +393,48 @@ public sealed class TemplateInstallationService(
 
         step = StepImagePulled;
 
+        // The approval prompt and the image pull can both take a long time, so the conflict probe
+        // taken before them is stale by the time anything is created. Re-check against the live
+        // runtime at the last moment: what the human approved is only installable if it is still free.
+        TemplateInstallConflictProbeResult latestProbe;
+        try
+        {
+            latestProbe = await conflictProbe.ProbeAsync(plan, resolution.Values, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return Refuse(
+                preview,
+                "runtime_unavailable",
+                "The runtime could not be re-checked for conflicts before installation, so nothing was installed.",
+                exception.Message,
+                lastCompletedStep: step);
+        }
+
+        if (!latestProbe.RuntimeAvailable)
+        {
+            return Refuse(
+                preview,
+                "runtime_unavailable",
+                "The runtime is unavailable, so conflicts could not be re-checked before installation and nothing was installed.",
+                latestProbe.Reason,
+                lastCompletedStep: step);
+        }
+
+        if (latestProbe.Conflicts.Count > 0)
+        {
+            return Refuse(
+                preview,
+                "install_conflict",
+                "The previewed names, ports or volumes were taken after the preview was approved. Nothing was installed.",
+                conflicts: latestProbe.Conflicts,
+                lastCompletedStep: step);
+        }
+
         foreach (var volume in preview.Service.Volumes)
         {
             string createdVolume;
@@ -508,7 +550,7 @@ public sealed class TemplateInstallationService(
         var readiness = await ProbeReadinessAsync(preview, ct);
         step = StepReadinessChecked;
 
-        var state = TemplateInstallRedaction.RedactInspect(await TryInspectAsync(preview.Service.ContainerName, ct));
+        var state = TemplateInstallRedaction.RedactInspect(await TryInspectAsync(preview.Service.ContainerName, ct), secrets.Values);
         var logs = TemplateInstallRedaction.RedactSecrets(await TryLogsAsync(preview.Service.ContainerName, ct), secrets.Values);
 
         // The image pull and container creation only add up to a successful creation when the
@@ -636,7 +678,7 @@ public sealed class TemplateInstallationService(
         string? logs = null;
         if (createdResources.Any(resource => resource.Kind == TemplateInstallCreatedResource.Container))
         {
-            containerState = TemplateInstallRedaction.RedactInspect(await TryInspectAsync(preview.Service.ContainerName, ct));
+            containerState = TemplateInstallRedaction.RedactInspect(await TryInspectAsync(preview.Service.ContainerName, ct), secrets.Values);
             logs = TemplateInstallRedaction.RedactSecrets(await TryLogsAsync(preview.Service.ContainerName, ct), secrets.Values);
         }
 
@@ -644,7 +686,7 @@ public sealed class TemplateInstallationService(
             preview,
             reason,
             message,
-            detail,
+            TemplateInstallRedaction.RedactSecrets(detail, secrets.Values),
             lastCompletedStep: step,
             createdResources: createdResources,
             containerState: containerState,
@@ -668,8 +710,13 @@ public sealed class TemplateInstallationService(
         TemplateReadinessResult? readiness = null,
         IReadOnlyList<TemplateInstallPreviewWarning>? warnings = null)
     {
-        // A failure record never displaces the provenance of a container that already exists.
-        var provenance = RecordProvenance(preview, OutcomeFailed, reason, overwrite: false, readiness);
+        // Provenance records what this attempt left in the runtime, so only an attempt that
+        // actually created something writes one. A refusal taken before creation leaves nothing
+        // behind, and recording it would outlive - and suppress - a later install that succeeds.
+        var resources = createdResources ?? [];
+        var provenance = resources.Count > 0
+            ? RecordProvenance(preview, OutcomeFailed, reason, overwrite: false, readiness)
+            : null;
 
         return new TemplateInstallResult(
             preview.PreviewId,
@@ -683,7 +730,7 @@ public sealed class TemplateInstallationService(
             containerState,
             logs,
             readiness,
-            createdResources ?? [],
+            resources,
             warnings ?? preview.Warnings,
             lastCompletedStep);
     }

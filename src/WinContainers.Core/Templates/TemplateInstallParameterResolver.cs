@@ -27,6 +27,16 @@ public sealed record TemplateInstallParameterResolution(
 public static class TemplateInstallParameterResolver
 {
     private const string VolumeNamePattern = "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$";
+
+    /// <summary>
+    /// Runtime resource names share the volume-name syntax, so a name that reaches the
+    /// runtime can never be read as an option or a path.
+    /// </summary>
+    private const string ResourceNamePattern = VolumeNamePattern;
+
+    private const string ContainerNameTarget = "container_name";
+    private const string NetworkNameTarget = "network_name";
+    private const string VolumeNameTarget = "volume_name";
     private const int MinPort = 1;
     private const int MaxPort = 65535;
 
@@ -93,7 +103,39 @@ public static class TemplateInstallParameterResolver
             Validate(parameter, value, failures);
         }
 
+        ValidateVolumeBindings(plan, values, failures);
+
         return new TemplateInstallParameterResolution(values, failures);
+    }
+
+    /// <summary>
+    /// A volume_name value only becomes a volume if it can be bound to exactly one declared
+    /// volume: by name when the default names one, or by position when the plan declares a
+    /// single volume. Anything else would silently drop the value, so it fails closed.
+    /// </summary>
+    private static void ValidateVolumeBindings(
+        TemplateInstallPlan plan,
+        IReadOnlyDictionary<string, string> values,
+        List<TemplateInstallParameterFailure> failures)
+    {
+        var volumes = plan.Service.Volumes;
+
+        foreach (var parameter in plan.Parameters)
+        {
+            if (parameter.Target != VolumeNameTarget || !values.ContainsKey(parameter.Name))
+                continue;
+
+            var boundByName = volumes.Any(volume =>
+                string.Equals(volume.Name, parameter.DefaultValue, StringComparison.Ordinal));
+
+            if (boundByName || volumes.Count == 1)
+                continue;
+
+            failures.Add(new TemplateInstallParameterFailure(
+                parameter.Name,
+                "ambiguous_binding",
+                $"'{parameter.Name}' cannot be bound to a declared volume: the plan declares {volumes.Count} volumes and the parameter does not name one."));
+        }
     }
 
     private static void Validate(
@@ -112,10 +154,15 @@ public static class TemplateInstallParameterResolver
             case TemplateInstallValidator.VolumeNameParameterType:
                 ValidateVolumeName(parameter, value, failures);
                 return;
-            default:
-                ValidateString(parameter, value, failures);
-                return;
         }
+
+        if (parameter.Target is ContainerNameTarget or NetworkNameTarget)
+        {
+            ValidateResourceName(parameter, value, failures);
+            return;
+        }
+
+        ValidateString(parameter, value, failures);
     }
 
     private static void ValidateInteger(
@@ -182,6 +229,30 @@ public static class TemplateInstallParameterResolver
         List<TemplateInstallParameterFailure> failures)
     {
         if (!Matches(value, VolumeNamePattern))
+        {
+            failures.Add(new TemplateInstallParameterFailure(
+                parameter.Name,
+                "invalid_value",
+                $"'{parameter.Name}' must be 1 to 255 characters of letters, digits, '_', '.' or '-', starting with a letter or digit."));
+        }
+    }
+
+    private static void ValidateResourceName(
+        TemplateInstallParameterPlan parameter,
+        string value,
+        List<TemplateInstallParameterFailure> failures)
+    {
+        // A template's declared pattern is authoritative; the built-in syntax only backstops
+        // parameters that declare none, so a resource name is never left unvalidated.
+        var before = failures.Count;
+        ValidateString(parameter, value, failures);
+
+        if (!string.IsNullOrEmpty(parameter.Pattern) || failures.Count > before)
+        {
+            return;
+        }
+
+        if (!Matches(value, ResourceNamePattern))
         {
             failures.Add(new TemplateInstallParameterFailure(
                 parameter.Name,

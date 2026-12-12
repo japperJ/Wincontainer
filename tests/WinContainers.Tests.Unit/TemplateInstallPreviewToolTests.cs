@@ -451,6 +451,148 @@ public class TemplateInstallPreviewToolTests
         failure.Message.Should().Contain("max_connections").And.Contain("1").And.Contain("1000");
     }
 
+    [Fact]
+    public async Task PreviewTemplateInstall_ReportsANetworkConflictForANetworkNamedByAParameter()
+    {
+        var entry = InstallablePostgresEntry();
+        entry.Install!.Parameters.Add(new TemplateInstallParameter
+        {
+            Name = "network",
+            Label = "Network",
+            Type = "string",
+            Target = "network_name",
+            Required = false,
+            DefaultValue = "postgres-net",
+            MaxLength = 63,
+        });
+        var harness = new Harness(entry);
+        harness.Driver.Networks = """[{"ID":"n1","Name":"shared-net","Driver":"bridge","Scope":"local"}]""";
+
+        var response = await harness.Preview("postgres", Harness.Parameters("""{"network":"shared-net"}"""));
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeFalse();
+        var failure = envelope.RootElement.GetProperty("failure");
+        failure.GetProperty("reason").GetString().Should().Be("install_conflict");
+
+        var conflict = failure.GetProperty("conflicts").EnumerateArray().Single();
+        conflict.GetProperty("kind").GetString().Should().Be("network_name");
+        conflict.GetProperty("resource").GetString().Should().Be("shared-net");
+        conflict.GetProperty("parameter").GetString().Should().Be("network");
+    }
+
+    [Fact]
+    public async Task PreviewTemplateInstall_ChecksAHostPortConflictOnEveryProtocolThePortPublishes()
+    {
+        var harness = new Harness(InstallableDnsEntry());
+        harness.Driver.Containers = """
+            [
+              {"ID":"c1","Names":"existing-tcp","Image":"coredns","Status":"Up","Ports":"0.0.0.0:5353->53/tcp"},
+              {"ID":"c2","Names":"existing-udp","Image":"coredns","Status":"Up","Ports":"0.0.0.0:5353->53/udp"}
+            ]
+            """;
+
+        var response = await harness.Preview("dns", Harness.Parameters("{}"));
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean().Should().BeFalse();
+        var failure = envelope.RootElement.GetProperty("failure");
+        failure.GetProperty("reason").GetString().Should().Be("install_conflict");
+
+        failure.GetProperty("conflicts").EnumerateArray()
+            .Select(conflict => conflict.GetProperty("resource").GetString())
+            .Should().Equal("5353/tcp", "5353/udp");
+    }
+
+    [Fact]
+    public void Resolve_AppliesABuiltInNameSyntaxToAResourceNameWithNoDeclaredPattern()
+    {
+        var resolution = TemplateInstallParameterResolver.Resolve(
+            RequiredParametersPlan(),
+            new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["container_name"] = JsonSerializer.SerializeToElement("Postgres DB!"),
+                ["volume"] = JsonSerializer.SerializeToElement("required-data"),
+            });
+
+        resolution.IsSuccess.Should().BeFalse();
+        var failure = resolution.Failures.Should().ContainSingle().Subject;
+        failure.Parameter.Should().Be("container_name");
+        failure.Reason.Should().Be("invalid_value");
+        failure.Message.Should().Contain("container_name").And.Contain("255");
+    }
+
+    [Fact]
+    public void Resolve_PrefersATemplatesDeclaredPatternOverTheBuiltInResourceNameSyntax()
+    {
+        var plan = RequiredParametersPlan();
+        var plan2 = plan with
+        {
+            Parameters = [plan.Parameters[0] with { Pattern = "^[a-z]{3}$" }, plan.Parameters[1]],
+        };
+
+        var resolution = TemplateInstallParameterResolver.Resolve(
+            plan2,
+            new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["container_name"] = JsonSerializer.SerializeToElement("abc"),
+                ["volume"] = JsonSerializer.SerializeToElement("required-data"),
+            });
+
+        resolution.IsSuccess.Should().BeTrue();
+        resolution.Values["container_name"].Should().Be("abc");
+    }
+
+    [Fact]
+    public void Resolve_RejectsAVolumeNameThatCannotBeBoundToExactlyOneDeclaredVolume()
+    {
+        var resolution = TemplateInstallParameterResolver.Resolve(
+            TwoVolumePlan(),
+            new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["volume"] = JsonSerializer.SerializeToElement("extra-data"),
+            });
+
+        resolution.IsSuccess.Should().BeFalse();
+        var failure = resolution.Failures.Should().ContainSingle().Subject;
+        failure.Parameter.Should().Be("volume");
+        failure.Reason.Should().Be("ambiguous_binding");
+        failure.Message.Should().Contain("2 volumes");
+    }
+
+    private static TemplateInstallPlan TwoVolumePlan() => new(
+        TemplateId: "two-volume",
+        CatalogRevision: CatalogRevision,
+        SchemaVersion: 1,
+        Image: PinnedPostgresImage,
+        Service: new TemplateInstallServicePlan(
+            "db",
+            "two-volume",
+            null,
+            [new TemplateInstallPortPlan(5432, "tcp")],
+            [
+                new TemplateInstallVolumePlan("data", "/var/lib/data"),
+                new TemplateInstallVolumePlan("logs", "/var/log/data"),
+            ]),
+        Parameters:
+        [
+            new TemplateInstallParameterPlan(
+                Name: "volume",
+                Label: "Data volume",
+                Type: "volume_name",
+                Target: "volume_name",
+                Required: true,
+                DefaultValue: string.Empty,
+                MinLength: null,
+                MaxLength: null,
+                Pattern: null,
+                Minimum: null,
+                Maximum: null,
+                ServicePort: null),
+        ],
+        Secrets: [],
+        Readiness: new TemplateInstallReadinessPlan("tcp", 5432, null, null));
+
     private static TemplateInstallPlan RequiredParametersPlan() => new(
         TemplateId: "required",
         CatalogRevision: CatalogRevision,
@@ -523,6 +665,52 @@ public class TemplateInstallPreviewToolTests
         ],
         Secrets: [],
         Readiness: new TemplateInstallReadinessPlan("tcp", 5432, null, null));
+
+    private static TemplateCatalogEntry InstallableDnsEntry() => new()
+    {
+        Name = "DNS",
+        Description = "Recursive resolver",
+        Category = "Networking",
+        Image = PinnedPostgresImage,
+        ContainerName = "dns",
+        Website = "https://example.org",
+        Install = new TemplateInstallDefinition
+        {
+            SchemaVersion = 1,
+            TemplateId = "dns",
+            Image = PinnedPostgresImage,
+            Services =
+            [
+                new TemplateInstallService
+                {
+                    Name = "resolver",
+                    ContainerName = "dns",
+                    Network = "",
+                    Ports =
+                    [
+                        new TemplateInstallPort { Container = 53, Protocol = "tcp" },
+                        new TemplateInstallPort { Container = 53, Protocol = "udp" },
+                    ],
+                    Volumes = [],
+                },
+            ],
+            Parameters =
+            [
+                new TemplateInstallParameter
+                {
+                    Name = "port",
+                    Label = "Host port",
+                    Type = "port",
+                    Target = "host_port",
+                    Required = false,
+                    DefaultValue = "5353",
+                    ServicePort = 53,
+                },
+            ],
+            Secrets = [],
+            Readiness = new TemplateReadinessCheck { Kind = "tcp", Port = 53 },
+        },
+    };
 
     private static TemplateCatalogEntry InstallablePostgresEntry(string? network = null) => new()
     {

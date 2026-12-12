@@ -616,11 +616,12 @@ public static class TemplateInstallValidator
                 break;
 
             case "http":
-                if (readiness.Port is not { } httpPort || !ports.Exists(port => port.Container == httpPort))
+                if (readiness.Port is not { } httpPort
+                    || !ports.Exists(port => port.Container == httpPort && port.Protocol == "tcp"))
                 {
                     return TemplateInstallEvaluation.NotInstallable(
                         "readiness.port",
-                        "must match a declared container port.");
+                        "must match a declared tcp container port.");
                 }
 
                 if (!ContainerPath.IsMatch(readiness.Path))
@@ -677,6 +678,22 @@ public static class TemplateInstallValidator
         return snapshot.Entries.Select(entry => Evaluate(snapshot, entry)).ToArray();
     }
 
+    private static bool PatternMatches(string value, string pattern)
+    {
+        try
+        {
+            return Regex.IsMatch(value, pattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
     private static bool IsNamedVolumeValue(string value) =>
         value.Length > 0
         && !value.Any(char.IsWhiteSpace)
@@ -701,8 +718,7 @@ public static class TemplateInstallValidator
                     return false;
                 }
 
-                if (parameter.Pattern.Length > 0
-                    && !Regex.IsMatch(parameter.DefaultValue, parameter.Pattern, RegexOptions.CultureInvariant))
+                if (parameter.Pattern.Length > 0 && !PatternMatches(parameter.DefaultValue, parameter.Pattern))
                 {
                     return false;
                 }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using WinContainers.Core.Templates;
 
 namespace WinContainers.Service.Mcp;
@@ -150,10 +151,7 @@ public static class TemplateDiscovery
                     .Where(url => !string.IsNullOrWhiteSpace(url))
                     .ToArray()
                     ?? [],
-                enrichment?.SetupNotes
-                    .Where(note => !string.IsNullOrWhiteSpace(note))
-                    .ToArray()
-                    ?? [],
+                SetupNotes(enrichment),
                 BuildAccess(enrichment),
                 BuildVerification(enrichment),
                 BuildInstallability(evaluation),
@@ -181,6 +179,30 @@ public static class TemplateDiscovery
         || Contains(entry.Description, query)
         || Contains(entry.Category, query)
         || Contains(entry.Image, query);
+
+    /// <summary>
+    /// A note that states a credential is withheld rather than echoed. Setup Notes are free
+    /// prose published by third parties, and they routinely spell out a literal demo password;
+    /// discovery is answered over MCP, whose traffic is logged, and the credential they name is
+    /// never the one an installation actually uses. The surrounding note is replaced whole so a
+    /// half-scrubbed sentence cannot leak the value it was scrubbing.
+    /// </summary>
+    private static readonly Regex PublishedCredentialRegex = new(
+        @"\b(?:[a-z0-9_]*password[a-z0-9_]*|passwd|pwd|[a-z0-9_]*secret[a-z0-9_]*|api[ _-]?key|access[ _-]?token|auth[ _-]?token)\b\s*(?:is\b|=|:|\u2192|->)\s*\S",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private const string RedactedSetupNote =
+        "This note was withheld because it documented a credential inline. Any credential an "
+        + "installation needs is supplied as an Install Parameter, not read from a template note.";
+
+    private static string[] SetupNotes(TemplateMetadataEntry? enrichment) =>
+        enrichment is null
+            ? []
+            : enrichment.SetupNotes
+                .Where(note => !string.IsNullOrWhiteSpace(note))
+                .Select(note => PublishedCredentialRegex.IsMatch(note) ? RedactedSetupNote : note)
+                .ToArray();
 
     private static bool Contains(string? value, string query) =>
         value is not null && value.Contains(query, StringComparison.OrdinalIgnoreCase);

@@ -113,6 +113,137 @@ public sealed class TemplateCatalogTests : IDisposable
         snapshot.Revision.Should().Be(serviceSnapshot.Revision);
     }
 
+    private const string RemoteCatalogWithoutInstallDefinitions = """
+        - name: PostgreSQL
+          description: Advanced open-source relational database
+          category: Databases
+          image: postgres:16
+          container_name: postgres
+          website: https://postgresql.org
+          compose: |
+            services:
+              db:
+                image: postgres:16
+        - name: Alpine
+          description: Minimal Linux distribution
+          category: Base
+          image: alpine:3.20
+          container_name: alpine
+          website: https://alpinelinux.org
+        """;
+
+    [Fact]
+    public async Task EntryPublishedWithoutAnInstallDefinition_InheritsTheBundledDefinition()
+    {
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            FetchAsync = (_, _) => Task.FromResult(RemoteCatalogWithoutInstallDefinitions),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        var postgres = snapshot.Entries.Single(entry => entry.Install is not null);
+        postgres.Name.Should().Be("Postgres");
+        postgres.Install!.TemplateId.Should().Be("postgres");
+        postgres.Install.Image.Should().Be(
+            "postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a");
+
+        // The catalog document still supplies the presentation it owns.
+        postgres.Description.Should().Be("Advanced open-source relational database");
+        postgres.Image.Should().Be("postgres:16");
+
+        var evaluation = TemplateInstallValidator.Evaluate(snapshot, postgres);
+        evaluation.IsInstallable.Should().BeTrue(evaluation.Reason);
+
+        snapshot.Entries.Single(entry => entry.Name == "Alpine").Install.Should().BeNull();
+    }
+
+    private const string RemoteCatalogWithPublishedInstallDefinition = """
+        - name: PostgreSQL
+          description: Advanced open-source relational database
+          category: Databases
+          image: postgres:16
+          container_name: postgres
+          website: https://postgresql.org
+          install:
+            schema_version: 1
+            template_id: postgres
+            image: postgres:16-published
+            services:
+              - name: published-db
+                container_name: postgres
+                ports:
+                  - container: 5432
+                    protocol: tcp
+                volumes:
+                  - name: published-postgres-data
+                    container_path: /var/lib/postgresql/data
+            parameters:
+              - name: port
+                label: Published host port
+                type: port
+                target: host_port
+                required: false
+                default: "15432"
+              - name: volume
+                label: Published volume name
+                type: volume_name
+                target: volume_name
+                required: false
+                default: published-postgres-data
+            secrets:
+              - name: POSTGRES_PASSWORD
+                label: Published PostgreSQL password
+            readiness:
+              kind: tcp
+              port: 5432
+        - name: Alpine
+          description: Minimal Linux distribution
+          category: Base
+          image: alpine:3.20
+          container_name: alpine
+          website: https://alpinelinux.org
+        """;
+
+    [Fact]
+    public async Task EntryPublishedWithAnInstallDefinition_KeepsItsOwnDefinitionOverTheBundledSeed()
+    {
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            FetchAsync = (_, _) => Task.FromResult(RemoteCatalogWithPublishedInstallDefinition),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        // The merge only fills in entries that publish no definition: a published definition
+        // always wins, and the entry keeps the name the catalog document gave it.
+        snapshot.Entries.Select(entry => entry.Name).Should().Equal("PostgreSQL", "Alpine");
+        snapshot.Entries.Should().NotContain(entry => entry.Name == "Postgres");
+
+        var postgres = snapshot.Entries[0];
+        postgres.Name.Should().Be("PostgreSQL");
+        postgres.Install.Should().NotBeNull();
+        postgres.Install!.TemplateId.Should().Be("postgres");
+        postgres.Install.Image.Should().Be("postgres:16-published");
+        postgres.Install.Services.Should().ContainSingle();
+        postgres.Install.Services[0].Name.Should().Be("published-db");
+        postgres.Install.Services[0].Volumes.Should().ContainSingle();
+        postgres.Install.Services[0].Volumes[0].Name.Should().Be("published-postgres-data");
+        postgres.Install.Parameters.Should().Contain(parameter =>
+            parameter.Name == "port" && parameter.DefaultValue == "15432");
+        postgres.Install.Secrets.Should().ContainSingle();
+        postgres.Install.Secrets[0].Label.Should().Be("Published PostgreSQL password");
+
+        // The bundled Postgres seed would have supplied a pinned digest and its own volume name.
+        postgres.Install.Image.Should().NotBe(
+            "postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a");
+        postgres.Install.Services[0].Volumes.Should().NotContain(volume => volume.Name == "postgres-data");
+    }
+
     [Fact]
     public async Task RefreshFailure_KeepsTheCurrentCatalogAndRevision()
     {

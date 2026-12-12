@@ -158,8 +158,109 @@ public sealed class TemplateCatalog : ITemplateCatalog
 
     private TemplateCatalogSnapshot SetEntries(IReadOnlyList<TemplateCatalogEntry> entries)
     {
+        entries = MergeBundledInstallDefinitions(entries);
         _snapshot = new TemplateCatalogSnapshot(FirstPartyCatalogId, ComputeRevision(entries), entries);
         return _snapshot;
+    }
+
+    /// <summary>
+    /// Catalog documents publish entry metadata and Install Definitions separately, and the
+    /// remote catalog can lag behind the definitions shipped in this build. An entry that
+    /// publishes no Install Definition inherits the bundled, already-validated definition for
+    /// the same template - matched by published name, declared template ID or container name -
+    /// so a known-installable template never reports itself as non-installable merely because
+    /// the catalog document is older than the binary. An entry that does publish a definition
+    /// always wins.
+    /// </summary>
+    private static IReadOnlyList<TemplateCatalogEntry> MergeBundledInstallDefinitions(
+        IReadOnlyList<TemplateCatalogEntry> entries)
+    {
+        Dictionary<string, (string Name, TemplateInstallDefinition Install)>? bundled = null;
+        HashSet<string>? ambiguous = null;
+
+        void Register(string? key, string name, TemplateInstallDefinition install)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+                return;
+
+            bundled ??= new Dictionary<string, (string, TemplateInstallDefinition)>(StringComparer.OrdinalIgnoreCase);
+            ambiguous ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (ambiguous.Contains(key))
+                return;
+
+            if (bundled.TryGetValue(key, out var existing))
+            {
+                if (!ReferenceEquals(existing.Install, install))
+                {
+                    bundled.Remove(key);
+                    ambiguous.Add(key);
+                }
+
+                return;
+            }
+
+            bundled[key] = (name, install);
+        }
+
+        foreach (var seed in TemplateCatalogSeed.Entries)
+        {
+            if (seed.Install is not { IsEmpty: false } install)
+                continue;
+
+            // A catalog document that publishes no definition identifies its entry only by
+            // presentation, so the bundled name, the declared template ID and the container
+            // name are all treated as identity. A key two definitions disagree on is dropped.
+            Register(TemplateIds.FromName(seed.Name), seed.Name, install);
+            Register(TemplateIds.FromName(install.TemplateId), seed.Name, install);
+            Register(seed.ContainerName, seed.Name, install);
+            Register(install.Services.FirstOrDefault()?.ContainerName, seed.Name, install);
+        }
+
+        if (bundled is null)
+            return entries;
+
+        List<TemplateCatalogEntry>? merged = null;
+
+        for (var index = 0; index < entries.Count; index++)
+        {
+            var entry = entries[index];
+            if (entry.Install is { IsEmpty: false })
+                continue;
+
+            if (!TryFind(entry, out var match))
+                continue;
+
+            merged ??= [.. entries];
+            merged[index] = new TemplateCatalogEntry
+            {
+                // The inherited definition is authored against its own stable identity
+                // (template ID derived from the bundled name), so the merged entry takes that
+                // name. A catalog-only name would leave the definition unable to validate.
+                Name = match.Name,
+                Description = entry.Description,
+                Category = entry.Category,
+                Image = entry.Image,
+                Compose = entry.Compose,
+                ContainerName = entry.ContainerName,
+                Website = entry.Website,
+                Install = match.Install,
+            };
+        }
+
+        return merged ?? entries;
+
+        bool TryFind(TemplateCatalogEntry entry, out (string Name, TemplateInstallDefinition Install) match)
+        {
+            foreach (var key in new[] { TemplateIds.FromName(entry.Name), entry.ContainerName, TemplateIds.For(entry) })
+            {
+                if (!string.IsNullOrWhiteSpace(key) && bundled!.TryGetValue(key, out match))
+                    return true;
+            }
+
+            match = default;
+            return false;
+        }
     }
 
     private async Task RefreshInBackgroundAsync()

@@ -45,11 +45,16 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
         string containersOutput;
         string volumesOutput;
         string? networksOutput = null;
+
+        // Schema v1 never creates networks, so a template that names one - by declaration or by a
+        // resolved network_name Install Parameter - can only run when that network already exists.
+        var networkName = TemplateInstallPreviewFactory.ResolveNetwork(plan, values);
+
         try
         {
             containersOutput = await driver.GetContainersAsync(ct);
             volumesOutput = await driver.GetVolumesAsync(ct);
-            if (plan.Service.Network is not null)
+            if (networkName is not null)
             {
                 networksOutput = await driver.GetNetworksAsync(ct);
             }
@@ -69,7 +74,7 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
         if (!TemplateRuntimeListing.IsParseable(volumesOutput))
             return TemplateInstallConflictProbeResult.Unavailable("The runtime volume listing could not be read.");
 
-        if (plan.Service.Network is not null && !TemplateRuntimeListing.IsParseable(networksOutput))
+        if (networkName is not null && !TemplateRuntimeListing.IsParseable(networksOutput))
             return TemplateInstallConflictProbeResult.Unavailable("The runtime network listing could not be read.");
 
         var containers = WslcContainerParser.ParseContainers(containersOutput);
@@ -93,22 +98,27 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
         var portParameter = ParameterNameFor(plan, values, "host_port");
         foreach (var (containerPort, hostPort) in hostPorts.OrderBy(entry => entry.Key))
         {
-            var protocol = ProtocolFor(plan, containerPort);
-            foreach (var container in containers)
+            // One host_port value binds the host port for every protocol the definition declares
+            // on that container port, so each of them can collide independently: an existing
+            // 53/udp publication is just as much a conflict as 53/tcp.
+            foreach (var protocol in ProtocolsFor(plan, containerPort))
             {
-                var published = PublishedPorts(container.Ports);
-                if (!published.Any(entry =>
-                        entry.HostPort == hostPort &&
-                        string.Equals(entry.Protocol, protocol, StringComparison.OrdinalIgnoreCase)))
+                foreach (var container in containers)
                 {
-                    continue;
-                }
+                    var published = PublishedPorts(container.Ports);
+                    if (!published.Any(entry =>
+                            entry.HostPort == hostPort &&
+                            string.Equals(entry.Protocol, protocol, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
 
-                conflicts.Add(new TemplateInstallPreviewConflict(
-                    "host_port",
-                    $"{hostPort}/{protocol}",
-                    portParameter,
-                    $"Host port {hostPort}/{protocol} is already published by container '{container.Name}' ({container.Id})."));
+                    conflicts.Add(new TemplateInstallPreviewConflict(
+                        "host_port",
+                        $"{hostPort}/{protocol}",
+                        portParameter,
+                        $"Host port {hostPort}/{protocol} is already published by container '{container.Name}' ({container.Id})."));
+                }
             }
         }
 
@@ -127,15 +137,15 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
 
         // Schema v1 never creates networks, so a template that names one can only run when that
         // network already exists - and that is a conflict the preview reports, not one it resolves.
-        if (plan.Service.Network is { } networkName
+        if (networkName is { } existingNetwork
             && WslcResourceParser.ParseNetworks(networksOutput)
-                .Any(existing => string.Equals(existing.Name, networkName, StringComparison.OrdinalIgnoreCase)))
+                .Any(existing => string.Equals(existing.Name, existingNetwork, StringComparison.OrdinalIgnoreCase)))
         {
             conflicts.Add(new TemplateInstallPreviewConflict(
                 "network_name",
-                networkName,
+                existingNetwork,
                 ParameterNameFor(plan, values, "network_name"),
-                $"Network '{networkName}' already exists in the runtime, and schema v1 does not create networks."));
+                $"Network '{existingNetwork}' already exists in the runtime, and schema v1 does not create networks."));
         }
 
         return TemplateInstallConflictProbeResult.Available(conflicts);
@@ -148,8 +158,16 @@ public sealed partial class TemplateInstallConflictProbe(IWslcDriver driver) : I
         => plan.Parameters.FirstOrDefault(parameter =>
             parameter.Target == target && values.ContainsKey(parameter.Name))?.Name ?? target;
 
-    private static string ProtocolFor(TemplateInstallPlan plan, int containerPort)
-        => plan.Service.Ports.FirstOrDefault(port => port.Container == containerPort)?.Protocol ?? "tcp";
+    private static IReadOnlyList<string> ProtocolsFor(TemplateInstallPlan plan, int containerPort)
+    {
+        var protocols = plan.Service.Ports
+            .Where(port => port.Container == containerPort)
+            .Select(port => port.Protocol)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        return protocols.Length == 0 ? ["tcp"] : protocols;
+    }
 
     private static IEnumerable<(int HostPort, string Protocol)> PublishedPorts(string ports)
     {

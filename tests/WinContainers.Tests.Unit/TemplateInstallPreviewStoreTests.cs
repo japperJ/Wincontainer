@@ -72,6 +72,24 @@ public class TemplateInstallPreviewStoreTests
     }
 
     [Fact]
+    public void Create_ForgetsPreviewsThatExpiredWithoutEverBeingConsumed()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-11T12:00:00+00:00"));
+        var store = new TemplateInstallPreviewStore(clock);
+        var abandoned = store.Create(Draft());
+
+        clock.Advance(TemplateInstallPreviewStore.PreviewLifetime + TimeSpan.FromMinutes(1));
+        var live = store.Create(Draft());
+
+        // Consume reports Expired for an abandoned preview it still holds, so NotFound is the
+        // signal that the store had already swept it.
+        store.Consume(abandoned.PreviewId, CatalogRevision).Status
+            .Should().Be(TemplateInstallPreviewConsumeStatus.NotFound);
+        store.Consume(live.PreviewId, CatalogRevision).Status
+            .Should().Be(TemplateInstallPreviewConsumeStatus.Consumed);
+    }
+
+    [Fact]
     public void Consume_ReportsAnUnknownIdAsNotFound()
     {
         var store = new TemplateInstallPreviewStore(new ManualTimeProvider(DateTimeOffset.Parse("2026-12-11T12:00:00+00:00")));
