@@ -2,6 +2,7 @@ using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
+using WinContainers.Core.Templates;
 using WinContainers_App.Services;
 using WinContainers_App.ViewModels;
 using ServiceLogLevel = WinContainers_App.Services.LogLevel;

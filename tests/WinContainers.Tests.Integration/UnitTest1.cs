@@ -1,22 +1,31 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Skills;
 using ModelContextProtocol.Protocol;
+using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 using WinContainers.Service.Host;
 using WinContainers.Service.Mcp;
+using WinContainers.Service.Templates;
 
 namespace WinContainers.Tests.Integration;
 
-public class UnitTest1
+[Collection(ServiceHostCollection.Name)]
+public class UnitTest1 : ServiceHostTestBase
 {
+    private const string ExpectedPostgresDigest =
+        "sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a";
+
     [Fact]
     public async Task ServiceHost_ShouldFailClosedWhenMcpClientDoesNotSupportElicitation()
     {
@@ -271,19 +280,6 @@ public class UnitTest1
         }
     }
 
-    private static Uri CreateLoopbackUri(string address)
-    {
-        var builder = new UriBuilder(address);
-
-        if (IPAddress.TryParse(builder.Host, out var addressValue) &&
-            (addressValue.Equals(IPAddress.Any) || addressValue.Equals(IPAddress.IPv6Any)))
-        {
-            builder.Host = "127.0.0.1";
-        }
-
-        return builder.Uri;
-    }
-
     [Fact]
     public async Task ServiceHost_ShouldExposeRuntimeInfoForAuthorizedRequests()
     {
@@ -432,6 +428,8 @@ public class UnitTest1
             toolNames.Should().Contain("start_image_upload");
             toolNames.Should().Contain("upload_image_chunk");
             toolNames.Should().Contain("finish_image_upload");
+            toolNames.Should().Contain("install_template");
+            toolNames.Should().Contain("get_template_provenance");
 
             var runContainer = document.RootElement.GetProperty("result").GetProperty("tools")
                 .EnumerateArray()
@@ -730,62 +728,6 @@ public class UnitTest1
         }
     }
 
-    private static StringContent CreateMcpToolsListRequest()
-    {
-        return new StringContent(
-            """
-            {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
-            """,
-            Encoding.UTF8,
-            "application/json");
-    }
-
-    private static async Task InitializeMcpAsync(HttpClient client)
-    {
-        using var response = await client.PostAsync(
-            "/mcp",
-            new StringContent(
-                """
-                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"WinContainers.Tests","version":"1.0"}}}
-                """,
-                Encoding.UTF8,
-                "application/json"));
-
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        response.Headers.TryGetValues("Mcp-Session-Id", out var values).Should().BeTrue();
-        client.DefaultRequestHeaders.Add("Mcp-Session-Id", values!.Single());
-    }
-
-    private static StringContent CreateMcpToolCallRequest(string toolName, object arguments)
-    {
-        return new StringContent(
-            JsonSerializer.Serialize(new
-            {
-                jsonrpc = "2.0",
-                id = Guid.NewGuid().ToString("N"),
-                method = "tools/call",
-                @params = new { name = toolName, arguments }
-            }),
-            Encoding.UTF8,
-            "application/json");
-    }
-
-    private static string ExtractMcpText(string body)
-    {
-        var dataLine = body
-            .Split('\n')
-            .Select(line => line.Trim())
-            .First(line => line.StartsWith("data: ", StringComparison.Ordinal));
-        using var document = JsonDocument.Parse(dataLine["data: ".Length..]);
-        return document.RootElement
-            .GetProperty("result")
-            .GetProperty("content")
-            .EnumerateArray()
-            .Single()
-            .GetProperty("text")
-            .GetString()!;
-    }
-
     [Fact(Skip = "WSLC is not available in CI by default")]
     public void WslcRuntime_ShouldBeReachable()
     {
@@ -806,13 +748,45 @@ public class UnitTest1
     }
 }
 
+internal sealed record IntegrationRunContainerInvocation(
+    string Image,
+    string? Name,
+    string[] Ports,
+    string[] Volumes,
+    string[] Env);
+
 internal sealed class IntegrationRecordingDriver : IWslcDriver
 {
+    private readonly List<string> _createdContainers = [];
+
+    private readonly List<string> _createdVolumes = [];
+
     public int RemoveContainerCalls { get; private set; }
+
+    public int PullImageCalls { get; private set; }
+
+    public int RunContainerCalls { get; private set; }
+
+    public int CreateVolumeCalls { get; private set; }
+
+    public List<IntegrationRunContainerInvocation> RunInvocations { get; } = [];
+
+    public List<string> PulledImages { get; } = [];
 
     public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
     public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("integration");
-    public Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult("[]");
+
+    public Task<string> GetContainersAsync(CancellationToken ct)
+        => Task.FromResult(_createdContainers.Count == 0
+            ? "[]"
+            : JsonSerializer.Serialize(_createdContainers.Select(entry => new
+            {
+                ID = entry,
+                Names = entry,
+                Status = "Up",
+                Ports = "127.0.0.1:5544->5432/tcp",
+            })));
+
     public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult($"started {id}");
     public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult($"stopped {id}");
     public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult($"renamed {id}");
@@ -820,19 +794,41 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
     public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
     {
         RemoveContainerCalls++;
+        _createdContainers.Remove(id);
         return Task.FromResult($"removed {id}{(force ? " (force)" : string.Empty)}");
     }
 
     public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult("{}");
     public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct) => Task.FromResult(string.Empty);
     public Task<string> GetImagesAsync(CancellationToken ct) => Task.FromResult("[]");
-    public Task<string> PullImageAsync(string image, CancellationToken ct) => Task.FromResult($"pulled {image}");
+    public Task<string> PullImageAsync(string image, CancellationToken ct)
+    {
+        PullImageCalls++;
+        PulledImages.Add(image);
+        return Task.FromResult($"pulled {image}");
+    }
     public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult(string.Empty);
     public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult($"removed {id}");
     public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
-    public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult("[]");
-    public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult($"created {name}");
-    public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => Task.FromResult($"removed {name}");
+    public Task<string> GetVolumesAsync(CancellationToken ct)
+        => Task.FromResult(_createdVolumes.Count == 0
+            ? "[]"
+            : JsonSerializer.Serialize(_createdVolumes.Select(name => new { Name = name })));
+    public Task<string> CreateVolumeAsync(string name, CancellationToken ct)
+    {
+        CreateVolumeCalls++;
+        if (!_createdVolumes.Contains(name))
+        {
+            _createdVolumes.Add(name);
+        }
+
+        return Task.FromResult($"created {name}");
+    }
+    public Task<string> RemoveVolumeAsync(string name, CancellationToken ct)
+    {
+        _createdVolumes.Remove(name);
+        return Task.FromResult($"removed {name}");
+    }
     public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult("{}");
     public Task<string> GetNetworksAsync(CancellationToken ct) => Task.FromResult("[]");
     public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"created {name}");
@@ -847,7 +843,23 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
         CancellationToken ct = default,
         string? network = null,
         string? entrypoint = null,
-        string? command = null) => Task.FromResult($"ran {image}");
+        string? command = null)
+    {
+        RunContainerCalls++;
+        RunInvocations.Add(new IntegrationRunContainerInvocation(
+            image,
+            name,
+            ports?.ToArray() ?? [],
+            volumes?.ToArray() ?? [],
+            env?.ToArray() ?? []));
+
+        if (name is { Length: > 0 } && !_createdContainers.Contains(name))
+        {
+            _createdContainers.Add(name);
+        }
+
+        return Task.FromResult($"ran {image}");
+    }
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult(string.Empty);
     public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult(string.Empty);
 }

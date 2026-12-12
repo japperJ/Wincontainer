@@ -6,7 +6,9 @@ using Microsoft.AspNetCore.Http.Features;
 using ModelContextProtocol.Extensions.Skills;
 using WinContainers.Core;
 using WinContainers.Core.Models;
+using WinContainers.Core.Templates;
 using WinContainers.Runtime;
+using WinContainers.Service.Templates;
 
 namespace WinContainers.Service.Host;
 
@@ -15,7 +17,9 @@ public static class ServiceHost
     public static WebApplication Build(
         string[] args,
         IApiRequestLogger? requestLogger = null,
-        IWslcDriver? driverOverride = null)
+        IWslcDriver? driverOverride = null,
+        TemplateCatalogOptions? templateCatalogOptions = null,
+        ContainerConfigFileStore? containerConfigStore = null)
     {
         var builder = WebApplication.CreateBuilder(args);
         var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
@@ -56,6 +60,21 @@ public static class ServiceHost
         builder.Services.AddSingleton<IWslcDriver>(_ => driverOverride ?? new WslcDriver());
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
+        builder.Services.AddWincontainerTemplateCatalog(templateCatalogOptions);
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<ITemplateInstallPreviewStore, TemplateInstallPreviewStore>();
+        builder.Services.AddSingleton<ITemplateInstallConflictProbe, TemplateInstallConflictProbe>();
+        builder.Services.AddSingleton<ITemplateReadinessProbe>(provider => new TemplateReadinessProbe(
+            provider.GetRequiredService<IWslcDriver>(),
+            new LoopbackReadinessTransport(),
+            new TaskDelayReadinessScheduler(provider.GetRequiredService<TimeProvider>()),
+            provider.GetRequiredService<TimeProvider>()));
+        builder.Services.AddSingleton(containerConfigStore ?? new ContainerConfigFileStore(
+            ContainerConfigStore.StorageDir,
+            new DpapiContainerConfigProtector()));
+        builder.Services.AddSingleton<ITemplateInstallProvenanceStore>(provider => new TemplateInstallProvenanceStore(
+            provider.GetRequiredService<ContainerConfigFileStore>().StorageDirectory));
+        builder.Services.AddSingleton<TemplateInstallationService>();
 
         builder.Services.Configure<FormOptions>(o =>
         {

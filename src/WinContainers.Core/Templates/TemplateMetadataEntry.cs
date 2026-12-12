@@ -1,7 +1,10 @@
 using System.Text.Json.Serialization;
 
-namespace WinContainers_App.Services;
+namespace WinContainers.Core.Templates;
 
+/// <summary>
+/// Optional enrichment published alongside the catalog document.
+/// </summary>
 public sealed class TemplateMetadataEntry
 {
     [JsonPropertyName("name")] public string Name { get; set; } = "";

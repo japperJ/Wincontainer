@@ -4,6 +4,7 @@ using System.Net.NetworkInformation;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using WinContainers.Core.Models;
+using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 using WinContainers.Runtime.Models;
 using WinContainers_App.Services;
@@ -213,14 +214,8 @@ public partial class QuickActionsViewModel : ViewModelBase
     }
 
     private static List<TemplateCatalogItem> CreateDefaultTemplates() =>
-    [
-        new("Nginx", "Static web server", "Web", "nginx:latest", "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"", "nginx-web", "https://nginx.org"),
-        new("Redis", "Cache and message broker", "Databases", "redis:latest", "services:\n  redis:\n    image: redis:latest\n    ports:\n      - \"6379:6379\"", "redis", "https://redis.io"),
-        new("Postgres", "Relational database", "Databases", "postgres:16", "services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: postgres\n    ports:\n      - \"5432:5432\"", "postgres", "https://postgresql.org"),
-        new("Portainer", "Container management UI", "Management", "portainer/portainer-ce:latest", "services:\n  portainer:\n    image: portainer/portainer-ce:latest\n    ports:\n      - \"9000:9000\"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock", "portainer", "https://portainer.io"),
-        new("Home Assistant", "Home automation", "Home", "ghcr.io/home-assistant/home-assistant:stable", "services:\n  homeassistant:\n    image: ghcr.io/home-assistant/home-assistant:stable\n    ports:\n      - \"8123:8123\"\n    volumes:\n      - ./config:/config", "homeassistant", "https://home-assistant.io"),
-        new("n8n", "Workflow automation", "Automation", "n8n/n8n:latest", "services:\n  n8n:\n    image: n8n/n8n:latest\n    ports:\n      - \"5678:5678\"\n    environment:\n      N8N_HOST: localhost\n      N8N_PORT: 5678\n    volumes:\n      - n8n_data:/home/node/.n8n", "n8n", "https://n8n.io"),
-    ];
+        [.. TemplateCatalogSeed.Entries.Select(e => new TemplateCatalogItem(
+            e.Name, e.Description, e.Category, e.Image, e.Compose, e.ContainerName, e.Website))];
 
     #region Observable Properties
 
@@ -1018,7 +1013,17 @@ public partial class QuickActionsViewModel : ViewModelBase
         ImageSearchText = template.Image;
         ContainerNameText = template.ContainerName;
         ComposeYamlText = template.Compose;
-        await ParseComposeYamlAsync();
+        if (!string.IsNullOrWhiteSpace(template.Compose))
+        {
+            await ParseComposeYamlAsync();
+        }
+        else
+        {
+            // The template has no Compose text, so there is nothing to parse - but whatever a
+            // previous template parsed is still staged, and Apply would launch those services.
+            ClearComposePreview();
+        }
+
         _output.Write($"Applied template '{template.Name}'");
     }
 
