@@ -26,7 +26,9 @@ developers' coding agents. They do not run when you chat with the in-app assista
 
 ## 2. What happens when you send a chat
 
-1. **You type** a message on the AI Assistant page.
+1. **You type** a message on the AI Assistant page. The In-App Assistant is off
+   by default: enable it in **Settings → AI Assistant**, then open it from the
+   sidebar. Enabling it never opens the panel by itself.
 2. **History is loaded.** `AiViewModel.SendAsync` loads the saved chat from disk
    (`%LOCALAPPDATA%\WinContainers\chats`) and adds your message to the screen.
 3. **Agent is created.** `AiChatService.CreateAgent` reads your settings and
