@@ -391,7 +391,15 @@ public sealed partial class MainWindow : Window
         };
 
     public void NavigateToPage(Type pageType, object? parameter = null)
-        => RootFrame.Navigate(pageType, parameter);
+    {
+        if (pageType == typeof(AiPage) && !ResolveAiAssistantDecision().EntryPointAvailable)
+        {
+            NavigateTo("Dashboard");
+            return;
+        }
+
+        RootFrame.Navigate(pageType, parameter);
+    }
 
     public void NavigateToMainContent()
     {

@@ -1327,6 +1327,21 @@ public class RuntimeContractTests
         guardIndex.Should().BeGreaterThanOrEqualTo(0);
         switchIndex.Should().BeGreaterThan(guardIndex);
         source.Substring(guardIndex, switchIndex - guardIndex).Should().Contain("tag = \"Dashboard\";");
+
+        var navigateToPageStart = source.IndexOf(
+            "public void NavigateToPage(Type pageType, object? parameter = null)",
+            StringComparison.Ordinal);
+        navigateToPageStart.Should().BeGreaterThanOrEqualTo(0);
+        var navigateToPageEnd = source.IndexOf("\n    }", navigateToPageStart, StringComparison.Ordinal);
+        navigateToPageEnd.Should().BeGreaterThan(navigateToPageStart);
+
+        var navigateToPageSource = source.Substring(
+            navigateToPageStart,
+            navigateToPageEnd - navigateToPageStart);
+        navigateToPageSource.Should().Contain(
+            "if (pageType == typeof(AiPage) && !ResolveAiAssistantDecision().EntryPointAvailable)");
+        navigateToPageSource.Should().Contain("NavigateTo(\"Dashboard\");");
+        navigateToPageSource.Should().Contain("RootFrame.Navigate(pageType, parameter);");
     }
 
     [Fact]
