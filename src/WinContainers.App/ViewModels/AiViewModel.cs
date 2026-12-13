@@ -23,6 +23,7 @@ public sealed class AiViewModel : ViewModelBase
     private readonly IDialogService _dialogs;
     private readonly IOutputService _output;
     private readonly ChatHistoryStore _history;
+    private readonly AppSettingsService _settings;
     private readonly DispatcherQueue _dispatcher;
 
     public ObservableCollection<object> Messages { get; } = [];
@@ -37,13 +38,34 @@ public sealed class AiViewModel : ViewModelBase
     private string _providerStatus = "Not configured";
     private bool _hasConfiguredProvider;
 
-    public AiViewModel(AiChatService ai, IDialogService dialogs, IOutputService output, ChatHistoryStore history)
+    public AiViewModel(
+        AiChatService ai,
+        IDialogService dialogs,
+        IOutputService output,
+        ChatHistoryStore history,
+        AppSettingsService settings)
     {
         _ai = ai;
         _dialogs = dialogs;
         _output = output;
         _history = history;
+        _settings = settings;
+        _settings.SettingsSaved += OnSettingsSaved;
         _dispatcher = DispatcherQueue.GetForCurrentThread() ?? App.DispatcherQueue;
+    }
+
+    /// <summary>
+    /// Turning the In-App Assistant off stops whichever turn is streaming or
+    /// waiting for a destructive-action confirmation, through the same
+    /// cancellation path as the Cancel button. An in-progress Ollama install
+    /// uses its own token and is deliberately left running.
+    /// </summary>
+    private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)
+    {
+        if (e.Settings.AiEnabled is false)
+        {
+            CancelTurn();
+        }
     }
 
     public bool IsInitialized { get; private set; }
@@ -169,6 +191,11 @@ public sealed class AiViewModel : ViewModelBase
         catch (OperationCanceledException)
         {
             FinishTurn(new AgentTurnResult { Cancelled = true });
+
+            // The agent's history never receives streamed text from an unfinished
+            // reply, so persist the partial transcript from the UI messages. This
+            // keeps what was already generated when the turn is cancelled.
+            SaveHistory(BuildHistory());
         }
         catch (Exception ex)
         {
