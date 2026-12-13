@@ -121,8 +121,12 @@ public partial class App : Application
                     DateTimeOffset.UtcNow - settings.LastUpdateCheckUtc.Value >= TimeSpan.FromHours(24))
                 {
                     await UpdateService.CheckForUpdatesAsync(settings.UpdateChannel);
-                    settings.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
-                    settingsService.Save(settings);
+
+                    // Re-read before saving so this background task cannot write
+                    // back the snapshot it loaded before awaiting the network.
+                    var latest = settingsService.Load();
+                    latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
+                    settingsService.Save(latest);
                 }
             }
             catch (Exception ex)
@@ -210,8 +214,7 @@ public partial class App : Application
             return;
         }
 
-        var provider = AiChatService.ToProviderConfig(settings);
-        var evidence = new AiAssistantEvidence(provider, chatHistory.Load().Count > 0, settings.ShowAiPanel);
+        var evidence = AiChatService.ToEvidence(settings, chatHistory);
 
         var enabled = AiAssistantPolicy.ResolveEnabled(null, evidence);
         settings.AiEnabled = enabled;

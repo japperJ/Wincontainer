@@ -13,6 +13,7 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly AppSettingsService _settingsService;
     private readonly WslcUpdateService _wslcUpdateService;
     private readonly IWslcServiceClient _serviceClient;
+    private readonly ChatHistoryStore _chatHistory;
 
     private bool _isCheckingWslcUpdate;
     public bool IsCheckingWslcUpdate
@@ -250,12 +251,13 @@ public partial class SettingsViewModel : ViewModelBase
         set => SetProperty(ref _aiStatusText, value);
     }
 
-    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient)
+    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient, ChatHistoryStore chatHistory)
     {
         _output = output;
         _settingsService = settingsService;
         _wslcUpdateService = wslcUpdateService;
         _serviceClient = serviceClient;
+        _chatHistory = chatHistory;
     }
 
     private bool _isLoading;
@@ -280,7 +282,9 @@ public partial class SettingsViewModel : ViewModelBase
             AiProviderKind = string.Equals(settings.AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
                 ? "Ollama"
                 : "OpenAiCompatible";
-            AiEnabled = settings.AiEnabled ?? false;
+            AiEnabled = AiAssistantPolicy.ResolveEnabled(
+                settings.AiEnabled,
+                AiChatService.ToEvidence(settings, _chatHistory));
             AiEndpoint = string.IsNullOrWhiteSpace(settings.AiEndpoint) ? AiProviderConfig.DefaultEndpoint : settings.AiEndpoint;
             AiModel = string.IsNullOrWhiteSpace(settings.AiModel) ? AiProviderConfig.DefaultModel : settings.AiModel;
             AiApiKey = settings.AiApiKey;

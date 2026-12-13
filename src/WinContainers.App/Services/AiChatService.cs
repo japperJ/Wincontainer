@@ -57,6 +57,21 @@ public sealed class AiChatService
         };
     }
 
+    /// <summary>
+    /// The one evidence set for the assistant policy: the persisted provider,
+    /// whether chat history exists, and whether the panel was left open.
+    /// </summary>
+    public static AiAssistantEvidence ToEvidence(AppSettings settings, ChatHistoryStore chatHistory)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(chatHistory);
+
+        return new AiAssistantEvidence(
+            ToProviderConfig(settings),
+            chatHistory.Load().Count > 0,
+            settings.ShowAiPanel);
+    }
+
     public void SaveConfig(AiProviderConfig config)
     {
         var settings = _settingsService.Load();

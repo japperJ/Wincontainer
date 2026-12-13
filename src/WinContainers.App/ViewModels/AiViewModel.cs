@@ -37,6 +37,7 @@ public sealed class AiViewModel : ViewModelBase
     private string? _input;
     private string _providerStatus = "Not configured";
     private bool _hasConfiguredProvider;
+    private bool _providerSetupRequired;
     private bool _aiEnabled;
 
     public AiViewModel(
@@ -125,6 +126,13 @@ public sealed class AiViewModel : ViewModelBase
         private set => SetProperty(ref _hasConfiguredProvider, value);
     }
 
+    /// <summary>True when the assistant is enabled but the provider is not usable yet.</summary>
+    public bool ProviderSetupRequired
+    {
+        get => _providerSetupRequired;
+        private set => SetProperty(ref _providerSetupRequired, value);
+    }
+
     public void Initialize()
     {
         if (IsInitialized)
@@ -152,8 +160,12 @@ public sealed class AiViewModel : ViewModelBase
 
     public void RefreshStatus()
     {
-        var config = _ai.LoadConfig();
+        var settings = _settings.Load();
+        var config = AiChatService.ToProviderConfig(settings);
+        var evidence = AiChatService.ToEvidence(settings, _history);
         HasConfiguredProvider = AiAssistantPolicy.IsProviderConfigured(config);
+        ProviderSetupRequired =
+            AiAssistantPolicy.Decide(settings.AiEnabled, evidence).ProviderSetupRequired;
         ProviderStatus = BuildStatusText(config);
     }
 
@@ -358,13 +370,14 @@ public sealed class AiViewModel : ViewModelBase
         }
     }
 
-    internal async Task<bool> ConfirmDestructiveAsync(AgentStep step)
+    internal async Task<bool> ConfirmDestructiveAsync(AgentStep step, CancellationToken ct)
     {
         var result = await _dialogs.ShowConfirmAsync(
             "Confirm destructive action",
             $"The AI assistant wants to run this action. It cannot be undone.\n\n{step.Preview}",
             primaryButtonText: "Allow",
-            closeButtonText: "Deny");
+            closeButtonText: "Deny",
+            cancellationToken: ct);
         return result == ContentDialogResult.Primary;
     }
 
@@ -530,7 +543,7 @@ public sealed class AiViewModel : ViewModelBase
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var registration = ct.Register(() => tcs.TrySetResult(false));
 
-            if (!_dispatcher.TryEnqueue(() => _ = ConfirmAsync(step, tcs)))
+            if (!_dispatcher.TryEnqueue(() => _ = ConfirmAsync(step, tcs, ct)))
             {
                 tcs.TrySetResult(false);
             }
@@ -561,11 +574,11 @@ public sealed class AiViewModel : ViewModelBase
             }
         }
 
-        private async Task ConfirmAsync(AgentStep step, TaskCompletionSource<bool> tcs)
+        private async Task ConfirmAsync(AgentStep step, TaskCompletionSource<bool> tcs, CancellationToken ct)
         {
             try
             {
-                tcs.TrySetResult(await _vm.ConfirmDestructiveAsync(step));
+                tcs.TrySetResult(await _vm.ConfirmDestructiveAsync(step, ct));
             }
             catch
             {

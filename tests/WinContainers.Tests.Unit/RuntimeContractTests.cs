@@ -1276,7 +1276,7 @@ public class RuntimeContractTests
         var source = File.ReadAllText(path);
 
         source.Should().Contain("AiAssistantPolicy.Decide(_settings.AiEnabled, evidence)");
-        source.Should().Contain("AiChatService.ToProviderConfig(_settings)");
+        source.Should().Contain("AiChatService.ToEvidence(_settings, _chatHistory)");
         source.Should().Contain("ToggleAiPanelButton.Visibility = decision.EntryPointAvailable");
         source.Should().Contain("ApplyAiPanelState(decision.ShouldRestorePanel, persist: false)");
         source.Should().Contain("if (!decision.Enabled)");
@@ -1310,6 +1310,9 @@ public class RuntimeContractTests
         gateSource.Should().Contain("_settings.ShowAiPanel = false;");
         gateSource.Should().Contain("_settingsService.Save(_settings);");
         gateSource.Should().Contain("ApplyAiPanelState(false, persist: false);");
+        // The loaded panel page is released so the next enable open runs a fresh
+        // AiPage Loaded check instead of reusing a detached, stale page.
+        gateSource.Should().Contain("AiPanelFrame.Content = null;");
         gateSource.Should().Contain("if (RootFrame.Content is AiPage)");
     }
 
@@ -1545,7 +1548,11 @@ public class RuntimeContractTests
         methodSource.Should().NotContain("AiModel");
         methodSource.Should().NotContain("AiApiKey");
 
-        source.Should().Contain("AiEnabled = settings.AiEnabled ?? false;");
+        source.Should().Contain("ChatHistoryStore chatHistory");
+        source.Should().Contain("_chatHistory = chatHistory;");
+        source.Should().Contain("AiAssistantPolicy.ResolveEnabled(");
+        source.Should().Contain("AiChatService.ToEvidence(settings, _chatHistory)");
+        source.Should().NotContain("AiEnabled = settings.AiEnabled ?? false;");
     }
 
     [Fact]
@@ -1581,7 +1588,31 @@ public class RuntimeContractTests
     }
 
     [Fact]
-    public void AiPage_Loaded_ShouldOpenProviderSetupFromTheConfiguredFlag()
+    public void AiViewModel_ShouldDeriveProviderSetupRequiredFromThePolicy()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("public bool ProviderSetupRequired");
+
+        var refreshStart = source.IndexOf("public void RefreshStatus()", StringComparison.Ordinal);
+        refreshStart.Should().BeGreaterThanOrEqualTo(0);
+        var refreshEnd = source.IndexOf("\n    }", refreshStart, StringComparison.Ordinal);
+        refreshEnd.Should().BeGreaterThan(refreshStart);
+        var refreshSource = source.Substring(refreshStart, refreshEnd - refreshStart);
+
+        refreshSource.Should().Contain("var settings = _settings.Load();");
+        refreshSource.Should().Contain("var evidence = AiChatService.ToEvidence(settings, _history);");
+        refreshSource.Should().Contain(
+            "AiAssistantPolicy.Decide(settings.AiEnabled, evidence).ProviderSetupRequired");
+        // The configured flag stays for the status text.
+        refreshSource.Should().Contain("HasConfiguredProvider = AiAssistantPolicy.IsProviderConfigured(config);");
+    }
+
+    [Fact]
+    public void AiPage_Loaded_ShouldOpenProviderSetupFromThePolicyDecision()
     {
         var path = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
@@ -1595,8 +1626,110 @@ public class RuntimeContractTests
 
         var loadedSource = codeBehind.Substring(loadedStart, loadedEnd - loadedStart);
         loadedSource.Should().Contain("_viewModel.Initialize();");
-        loadedSource.Should().Contain("if (!_viewModel.HasConfiguredProvider)");
+        loadedSource.Should().Contain("if (_viewModel.ProviderSetupRequired)");
         loadedSource.Should().Contain("await ShowSetupDialogAsync();");
+        loadedSource.Should().NotContain("!_viewModel.HasConfiguredProvider");
+    }
+
+    [Fact]
+    public void AiPage_ShouldUnsubscribeFromTheSingletonViewModelOnUnload()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml.cs"));
+        var codeBehind = File.ReadAllText(path);
+
+        // Releasing the panel content must not leave the page rooted through the
+        // singleton view model, and a fresh page must subscribe again.
+        codeBehind.Should().Contain("Unloaded += AiPage_Unloaded;");
+        codeBehind.Should().Contain("_viewModel.Messages.CollectionChanged += OnMessagesCollectionChanged;");
+        codeBehind.Should().Contain("_viewModel.PropertyChanged += OnViewModelPropertyChanged;");
+
+        var unloadStart = codeBehind.IndexOf("private void AiPage_Unloaded", StringComparison.Ordinal);
+        unloadStart.Should().BeGreaterThanOrEqualTo(0);
+        var unloadEnd = codeBehind.IndexOf("\n    }", unloadStart, StringComparison.Ordinal);
+        unloadEnd.Should().BeGreaterThan(unloadStart);
+
+        var unloadSource = codeBehind.Substring(unloadStart, unloadEnd - unloadStart);
+        unloadSource.Should().Contain("_viewModel.Messages.CollectionChanged -= OnMessagesCollectionChanged;");
+        unloadSource.Should().Contain("_viewModel.PropertyChanged -= OnViewModelPropertyChanged;");
+    }
+
+    [Fact]
+    public void AiPage_ShouldProbeOllamaThroughTheSharedViewModel()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml.cs"));
+        var codeBehind = File.ReadAllText(path);
+
+        codeBehind.Should().Contain("private static async Task ProbeOllamaAsync(");
+        codeBehind.Should().Contain("ViewModelLocator.AiViewModel.DetectOllamaAsync()");
+        codeBehind.Should().NotContain("_viewModel.DetectOllamaAsync()");
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldHideTheDestructiveDialogWhenTheTurnIsCancelled()
+    {
+        var viewModelPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var interfacePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/IDialogService.cs"));
+        var servicePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/DialogService.cs"));
+
+        var viewModel = File.ReadAllText(viewModelPath);
+        var dialogInterface = File.ReadAllText(interfacePath);
+        var dialogService = File.ReadAllText(servicePath);
+
+        dialogInterface.Should().Contain("CancellationToken cancellationToken = default");
+        dialogService.Should().Contain("if (cancellationToken.IsCancellationRequested)");
+        dialogService.Should().Contain("using var registration = cancellationToken.Register");
+        dialogService.Should().Contain("dialog.DispatcherQueue.TryEnqueue");
+        dialogService.Should().Contain("dialog.Hide();");
+
+        viewModel.Should().Contain(
+            "internal async Task<bool> ConfirmDestructiveAsync(AgentStep step, CancellationToken ct)");
+        viewModel.Should().Contain("cancellationToken: ct");
+        viewModel.Should().Contain("ConfirmAsync(step, tcs, ct)");
+        viewModel.Should().Contain(
+            "private async Task ConfirmAsync(AgentStep step, TaskCompletionSource<bool> tcs, CancellationToken ct)");
+        viewModel.Should().Contain("await _vm.ConfirmDestructiveAsync(step, ct)");
+        // The immediate tcs cancellation registration stays in place.
+        viewModel.Should().Contain("ct.Register(() => tcs.TrySetResult(false))");
+    }
+
+    [Fact]
+    public void Startup_ShouldReReadSettingsBeforeRecordingTheUpdateCheck()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/App.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        var updateStart = source.IndexOf("_ = Task.Run(async () =>", StringComparison.Ordinal);
+        updateStart.Should().BeGreaterThanOrEqualTo(0);
+        var updateEnd = source.IndexOf(
+            "Automatic update check failed",
+            updateStart,
+            StringComparison.Ordinal);
+        updateEnd.Should().BeGreaterThan(updateStart);
+
+        var updateSource = source.Substring(updateStart, updateEnd - updateStart);
+        updateSource.Should().Contain("await UpdateService.CheckForUpdatesAsync(settings.UpdateChannel);");
+        updateSource.Should().Contain("var latest = settingsService.Load();");
+        updateSource.Should().Contain("latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;");
+        updateSource.Should().Contain("settingsService.Save(latest);");
+        updateSource.Should().NotContain("settingsService.Save(settings);");
+
+        var awaitIndex = updateSource.IndexOf("await UpdateService.CheckForUpdatesAsync", StringComparison.Ordinal);
+        var reloadIndex = updateSource.IndexOf("var latest = settingsService.Load();", StringComparison.Ordinal);
+        var saveIndex = updateSource.IndexOf("settingsService.Save(latest);", StringComparison.Ordinal);
+        reloadIndex.Should().BeGreaterThan(awaitIndex);
+        saveIndex.Should().BeGreaterThan(reloadIndex);
     }
 
     [Fact]
@@ -1638,7 +1771,7 @@ public class RuntimeContractTests
         var migrationSource = appSource.Substring(methodStart, methodEnd - methodStart);
         migrationSource.Should().Contain("if (settings.AiEnabled is not null)");
         migrationSource.Should().Contain("return;");
-        migrationSource.Should().Contain("AiChatService.ToProviderConfig(settings)");
+        migrationSource.Should().Contain("AiChatService.ToEvidence(settings, chatHistory)");
         migrationSource.Should().Contain("AiAssistantPolicy.ResolveEnabled(null, evidence)");
         migrationSource.Should().Contain("settings.AiEnabled = enabled;");
         migrationSource.Should().Contain("settings.ShowAiPanel = false;");

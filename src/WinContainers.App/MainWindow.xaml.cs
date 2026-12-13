@@ -175,6 +175,11 @@ public sealed partial class MainWindow : Window
             }
 
             ApplyAiPanelState(false, persist: false);
+
+            // Release the loaded panel page as well. A fresh AiPage on the next
+            // enable open runs its Loaded setup check and unsubscribes on Unload.
+            AiPanelFrame.Content = null;
+
             if (RootFrame.Content is AiPage)
             {
                 RootNavigation.SelectedItem = RootNavigation.MenuItems.OfType<NavigationViewItem>().First();
@@ -189,8 +194,7 @@ public sealed partial class MainWindow : Window
 
     private AiAssistantDecision ResolveAiAssistantDecision()
     {
-        var provider = AiChatService.ToProviderConfig(_settings);
-        var evidence = new AiAssistantEvidence(provider, _chatHistory.Load().Count > 0, _settings.ShowAiPanel);
+        var evidence = AiChatService.ToEvidence(_settings, _chatHistory);
         return AiAssistantPolicy.Decide(_settings.AiEnabled, evidence);
     }
 

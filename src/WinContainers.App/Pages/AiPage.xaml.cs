@@ -1,3 +1,5 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
@@ -21,21 +23,36 @@ public sealed partial class AiPage : Page
         _viewModel = ViewModelLocator.AiViewModel;
         MessageList.ItemsSource = _viewModel.Messages;
 
-        _viewModel.Messages.CollectionChanged += (_, _) => ScrollToBottom();
-        _viewModel.PropertyChanged += (_, _) => UpdateUiState();
+        _viewModel.Messages.CollectionChanged += OnMessagesCollectionChanged;
+        _viewModel.PropertyChanged += OnViewModelPropertyChanged;
 
         Loaded += AiPage_Loaded;
+        Unloaded += AiPage_Unloaded;
     }
 
     private async void AiPage_Loaded(object sender, RoutedEventArgs e)
     {
         _viewModel.Initialize();
         UpdateUiState();
-        if (!_viewModel.HasConfiguredProvider)
+        if (_viewModel.ProviderSetupRequired)
         {
             await ShowSetupDialogAsync();
         }
     }
+
+    private void AiPage_Unloaded(object sender, RoutedEventArgs e)
+    {
+        // The view model is a singleton; the page must not stay rooted through it
+        // once the shell releases the panel content.
+        _viewModel.Messages.CollectionChanged -= OnMessagesCollectionChanged;
+        _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+    }
+
+    private void OnMessagesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => ScrollToBottom();
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        => UpdateUiState();
 
     private void UpdateUiState()
     {
@@ -315,11 +332,11 @@ public sealed partial class AiPage : Page
         UpdateUiState();
     }
 
-    private async Task ProbeOllamaAsync(TextBlock status, Button detectButton, Button installButton)
+    private static async Task ProbeOllamaAsync(TextBlock status, Button detectButton, Button installButton)
     {
         detectButton.IsEnabled = false;
         status.Text = "Checking for a local Ollama server...";
-        var running = await _viewModel.DetectOllamaAsync();
+        var running = await ViewModelLocator.AiViewModel.DetectOllamaAsync();
         installButton.IsEnabled = !running;
         status.Text = running
             ? "Local Ollama server found. The assistant will use qwen2.5:3b."
