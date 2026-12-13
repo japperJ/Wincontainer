@@ -19,6 +19,8 @@ to expect.
 4. In the setup dialog choose **Local Ollama**, then click **Install Ollama container**.
    Wait for the status text: *"Ollama installed. You can now chat with the local model."*
    The first install pulls `ollama/ollama` and `qwen2.5:3b`, which can take a few minutes.
+   If the dialog does not appear because a provider is already configured, click
+   **Configure** to open it.
 
 > Tip: If Ollama is already installed on the machine, click **Detect local Ollama**
 > instead — it will find the server and skip installation.
