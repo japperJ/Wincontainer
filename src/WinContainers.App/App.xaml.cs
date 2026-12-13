@@ -107,11 +107,15 @@ public partial class App : Application
     {
         DispatcherQueue = DispatcherQueue.GetForCurrentThread();
 
+        // Resolve the off-by-default In-App Assistant setting before MainWindow loads
+        // settings and before any background save can race the migration write.
+        var settingsService = Services.GetRequiredService<AppSettingsService>();
+        MigrateAiEnabledSetting(settingsService, Services.GetRequiredService<ChatHistoryStore>());
+
         _ = Task.Run(async () =>
         {
             try
             {
-                var settingsService = Services.GetRequiredService<AppSettingsService>();
                 var settings = settingsService.Load();
                 if (settings.LastUpdateCheckUtc is null ||
                     DateTimeOffset.UtcNow - settings.LastUpdateCheckUtc.Value >= TimeSpan.FromHours(24))
@@ -131,7 +135,6 @@ public partial class App : Application
         {
             try
             {
-                var settingsService = Services.GetRequiredService<AppSettingsService>();
                 var settings = settingsService.Load();
 
                 OutputService.Instance.ApiLoggingEnabled = settings.ApiLoggingEnabled;
@@ -189,6 +192,44 @@ public partial class App : Application
             _window.Activate();
         }
 
+    }
+
+    /// <summary>
+    /// One-time upgrade migration for the In-App Assistant. An absent AiEnabled is
+    /// resolved from evidence of prior use; an explicit true or false is never changed.
+    /// The resolved value is written immediately, and a disabled assistant also clears
+    /// a stale panel-open flag so it cannot spring back when enabled later.
+    /// </summary>
+    private static void MigrateAiEnabledSetting(
+        AppSettingsService settingsService,
+        ChatHistoryStore chatHistory)
+    {
+        var settings = settingsService.Load();
+        if (settings.AiEnabled is not null)
+        {
+            return;
+        }
+
+        var provider = new AiProviderConfig
+        {
+            Kind = string.Equals(settings.AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
+                ? AiProviderKind.Ollama
+                : AiProviderKind.OpenAiCompatible,
+            Endpoint = settings.AiEndpoint,
+            Model = settings.AiModel,
+            ApiKey = settings.AiApiKey,
+            ConfirmDestructiveActions = settings.AiConfirmDestructiveActions,
+        };
+        var evidence = new AiAssistantEvidence(provider, chatHistory.Load().Count > 0, settings.ShowAiPanel);
+
+        var enabled = AiAssistantPolicy.ResolveEnabled(null, evidence);
+        settings.AiEnabled = enabled;
+        if (!enabled)
+        {
+            settings.ShowAiPanel = false;
+        }
+
+        settingsService.Save(settings);
     }
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

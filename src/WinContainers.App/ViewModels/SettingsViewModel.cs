@@ -199,6 +199,14 @@ public partial class SettingsViewModel : ViewModelBase
         set => SetProperty(ref _aiProviderKind, value);
     }
 
+    private bool _aiEnabled;
+    /// <summary>Whether the In-App Assistant is available outside Settings.</summary>
+    public bool AiEnabled
+    {
+        get => _aiEnabled;
+        set => SetProperty(ref _aiEnabled, value);
+    }
+
     private string _aiEndpoint = "https://api.openai.com/v1";
     public string AiEndpoint
     {
@@ -271,6 +279,7 @@ public partial class SettingsViewModel : ViewModelBase
             AiProviderKind = string.Equals(settings.AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
                 ? "Ollama"
                 : "OpenAiCompatible";
+            AiEnabled = settings.AiEnabled ?? false;
             AiEndpoint = string.IsNullOrWhiteSpace(settings.AiEndpoint) ? "https://api.openai.com/v1" : settings.AiEndpoint;
             AiModel = string.IsNullOrWhiteSpace(settings.AiModel) ? "gpt-4o-mini" : settings.AiModel;
             AiApiKey = settings.AiApiKey;
@@ -326,6 +335,17 @@ public partial class SettingsViewModel : ViewModelBase
         settings.AllowRemoteApiAccess = _output.AllowRemoteApiAccess;
         settings.McpDestructiveConfirmationEnabled = McpDestructiveConfirmationEnabled;
         WinContainers.Service.Mcp.McpDestructiveConfirmationPolicy.SetEnabled(McpDestructiveConfirmationEnabled);
+        _settingsService.Save(settings);
+    }
+
+    /// <summary>
+    /// Saves only the Enable AI assistant choice. Provider fields are read from disk
+    /// and written back untouched, so toggling off never discards configuration.
+    /// </summary>
+    public void SaveAiEnabled()
+    {
+        var settings = _settingsService.Load();
+        settings.AiEnabled = AiEnabled;
         _settingsService.Save(settings);
     }
 

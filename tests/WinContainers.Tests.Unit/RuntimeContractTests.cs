@@ -1263,8 +1263,170 @@ public class RuntimeContractTests
         // Re-reading a saved snapshot must only apply shell state; saving again would loop.
         var applySource = source.Substring(applyStart, applyEnd - applyStart);
         applySource.Should().Contain("_settings = _settingsService.Load();");
-        applySource.Should().Contain("ApplyAiPanelState(_settings.ShowAiPanel, persist: false)");
+        applySource.Should().Contain("ApplyAiAssistantGate();");
         applySource.Should().NotContain("_settingsService.Save(");
+    }
+
+    [Fact]
+    public void MainWindow_ShouldGateEveryAiSurfaceFromThePolicyDecision()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("AiAssistantPolicy.Decide(_settings.AiEnabled, evidence)");
+        source.Should().Contain("ToggleAiPanelButton.Visibility = decision.EntryPointAvailable");
+        source.Should().Contain("ApplyAiPanelState(decision.ShouldRestorePanel, persist: false)");
+        source.Should().Contain("if (!decision.Enabled)");
+        source.Should().Contain("ApplyAiPanelState(false, persist: false)");
+        source.Should().Contain("EnsureAiPanelLoaded()");
+
+        // The panel must only load through ApplyAiPanelState when a decision opens it.
+        var gateStart = source.IndexOf("private void ApplyAiAssistantGate()", StringComparison.Ordinal);
+        var gateEnd = source.IndexOf("\n    }", gateStart, StringComparison.Ordinal);
+        gateStart.Should().BeGreaterThanOrEqualTo(0);
+        gateEnd.Should().BeGreaterThan(gateStart);
+        source.Substring(gateStart, gateEnd - gateStart)
+            .Should().NotContain("EnsureAiPanelLoaded()");
+    }
+
+    [Fact]
+    public void MainWindow_ShouldClearTheSavedOpenStateAndCloseThePanelWhenDisabled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        var gateStart = source.IndexOf("private void ApplyAiAssistantGate()", StringComparison.Ordinal);
+        gateStart.Should().BeGreaterThanOrEqualTo(0);
+        var gateEnd = source.IndexOf("\n    }", gateStart, StringComparison.Ordinal);
+        gateEnd.Should().BeGreaterThan(gateStart);
+
+        var gateSource = source.Substring(gateStart, gateEnd - gateStart);
+        gateSource.Should().Contain("if (!decision.Enabled)");
+        gateSource.Should().Contain("_settings.ShowAiPanel = false;");
+        gateSource.Should().Contain("_settingsService.Save(_settings);");
+        gateSource.Should().Contain("ApplyAiPanelState(false, persist: false);");
+        gateSource.Should().Contain("if (RootFrame.Content is AiPage)");
+    }
+
+    [Fact]
+    public void MainWindow_ShouldBlockNavigationToTheAiPageWhenDisabled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        var guardIndex = source.IndexOf(
+            "if (tag == \"AI\" && !ResolveAiAssistantDecision().EntryPointAvailable)",
+            StringComparison.Ordinal);
+        var switchIndex = source.IndexOf("Type pageType = tag switch", StringComparison.Ordinal);
+        guardIndex.Should().BeGreaterThanOrEqualTo(0);
+        switchIndex.Should().BeGreaterThan(guardIndex);
+        source.Substring(guardIndex, switchIndex - guardIndex).Should().Contain("tag = \"Dashboard\";");
+    }
+
+    [Fact]
+    public void SettingsPage_ShouldShowTheAiEnableToggleAndCollapseProviderConfiguration()
+    {
+        var xamlPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/SettingsPage.xaml"));
+        var codeBehindPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/SettingsPage.xaml.cs"));
+        var xaml = File.ReadAllText(xamlPath);
+        var codeBehind = File.ReadAllText(codeBehindPath);
+
+        xaml.Should().Contain("x:Name=\"AiEnabledToggle\"");
+        xaml.Should().Contain("Header=\"Enable AI assistant\"");
+        xaml.Should().Contain("x:Name=\"AiConfigPanel\"");
+        xaml.Should().Contain("Visibility=\"Collapsed\"");
+        xaml.Should().Contain("appears in the sidebar");
+        xaml.Should().Contain("stay on this machine");
+
+        var toggleIndex = xaml.IndexOf("x:Name=\"AiEnabledToggle\"", StringComparison.Ordinal);
+        var configPanelIndex = xaml.IndexOf("x:Name=\"AiConfigPanel\"", StringComparison.Ordinal);
+        var providerIndex = xaml.IndexOf("x:Name=\"AiProviderBox\"", StringComparison.Ordinal);
+        var saveIndex = xaml.IndexOf("Click=\"SaveAiSettingsButton_Click\"", StringComparison.Ordinal);
+        toggleIndex.Should().BeGreaterThanOrEqualTo(0);
+        configPanelIndex.Should().BeGreaterThan(toggleIndex);
+        providerIndex.Should().BeGreaterThan(configPanelIndex);
+        saveIndex.Should().BeGreaterThan(configPanelIndex);
+
+        codeBehind.Should().Contain("private void AiEnabledToggle_Toggled");
+        codeBehind.Should().Contain("_viewModel.AiEnabled = AiEnabledToggle.IsOn;");
+        codeBehind.Should().Contain("_viewModel.SaveAiEnabled();");
+        codeBehind.Should().Contain(
+            "AiConfigPanel.Visibility = _viewModel.AiEnabled ? Visibility.Visible : Visibility.Collapsed;");
+    }
+
+    [Fact]
+    public void SettingsViewModel_AiEnableToggleShouldSaveImmediatelyWithoutProviderFields()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/SettingsViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        var methodStart = source.IndexOf("public void SaveAiEnabled()", StringComparison.Ordinal);
+        methodStart.Should().BeGreaterThanOrEqualTo(0);
+        var methodEnd = source.IndexOf("\n    }", methodStart, StringComparison.Ordinal);
+        methodEnd.Should().BeGreaterThan(methodStart);
+
+        var methodSource = source.Substring(methodStart, methodEnd - methodStart);
+        methodSource.Should().Contain("var settings = _settingsService.Load();");
+        methodSource.Should().Contain("settings.AiEnabled = AiEnabled;");
+        methodSource.Should().Contain("_settingsService.Save(settings);");
+        methodSource.Should().NotContain("AiProviderKind");
+        methodSource.Should().NotContain("AiEndpoint");
+        methodSource.Should().NotContain("AiModel");
+        methodSource.Should().NotContain("AiApiKey");
+
+        source.Should().Contain("AiEnabled = settings.AiEnabled ?? false;");
+    }
+
+    [Fact]
+    public void Startup_ShouldMigrateAiEnabledOnlyWhenItIsAbsent()
+    {
+        var settingsPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/AppSettings.cs"));
+        var appPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/App.xaml.cs"));
+        var settingsSource = File.ReadAllText(settingsPath);
+        var appSource = File.ReadAllText(appPath);
+
+        settingsSource.Should().Contain("public bool? AiEnabled { get; set; }");
+
+        var methodStart = appSource.IndexOf("private static void MigrateAiEnabledSetting", StringComparison.Ordinal);
+        methodStart.Should().BeGreaterThanOrEqualTo(0);
+        var methodEnd = appSource.IndexOf("\n    }", methodStart, StringComparison.Ordinal);
+        methodEnd.Should().BeGreaterThan(methodStart);
+
+        var migrationSource = appSource.Substring(methodStart, methodEnd - methodStart);
+        migrationSource.Should().Contain("if (settings.AiEnabled is not null)");
+        migrationSource.Should().Contain("return;");
+        migrationSource.Should().Contain("AiAssistantPolicy.ResolveEnabled(null, evidence)");
+        migrationSource.Should().Contain("settings.AiEnabled = enabled;");
+        migrationSource.Should().Contain("settings.ShowAiPanel = false;");
+        migrationSource.Should().Contain("settingsService.Save(settings);");
+
+        var onLaunchStart = appSource.IndexOf("protected override void OnLaunched", StringComparison.Ordinal);
+        onLaunchStart.Should().BeGreaterThanOrEqualTo(0);
+        var onLaunchEnd = appSource.IndexOf("\n    }", onLaunchStart, StringComparison.Ordinal);
+        onLaunchEnd.Should().BeGreaterThan(onLaunchStart);
+
+        var onLaunchSource = appSource.Substring(onLaunchStart, onLaunchEnd - onLaunchStart);
+        var migrationCall = onLaunchSource.IndexOf(
+            "MigrateAiEnabledSetting(settingsService,", StringComparison.Ordinal);
+        var windowIndex = onLaunchSource.IndexOf("_window = new MainWindow();", StringComparison.Ordinal);
+        migrationCall.Should().BeGreaterThanOrEqualTo(0);
+        windowIndex.Should().BeGreaterThan(migrationCall);
     }
 
     [Fact]

@@ -546,7 +546,11 @@ WinContainers includes a built-in AI assistant that manages containers, images, 
 
 ### First Run
 
-Open the **AI Assistant** page from the left navigation. On first use, a setup dialog asks you to pick a provider. Choose OpenAI-compatible to enter an endpoint, model, and API key, or choose Local Ollama to detect or install it with one click. You can change these settings later on the **Settings** page.
+The assistant is off by default and has no entry point outside Settings. Open **Settings → AI Assistant**, turn on **Enable AI assistant**, then open the **AI Assistant** page from the sidebar. Turning it on adds the sidebar button; it does not open the panel.
+
+The first time you open the enabled assistant without a configured provider, a setup dialog asks you to pick one. Choose OpenAI-compatible to enter an endpoint, model, and API key, or choose Local Ollama to detect or install it with one click. You can change these settings later on the **Settings** page.
+
+Turning the assistant off closes the panel, removes the sidebar button, and keeps your provider settings and chat history so they return when you enable it again.
 
 ### Privacy
 

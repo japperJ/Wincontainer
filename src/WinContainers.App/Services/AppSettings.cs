@@ -23,6 +23,12 @@ public sealed class AppSettings
 
     public string? DeferredUpdateVersion { get; set; }
 
+    /// <summary>
+    /// When true, the In-App Assistant is available. Null means the setting has never
+    /// been written; the effective default is off. An explicit false is never migrated.
+    /// </summary>
+    public bool? AiEnabled { get; set; }
+
     /// <summary>AI assistant provider kind, one of AiProviderKind names.</summary>
     public string AiProviderKind { get; set; } = "OpenAiCompatible";
 
