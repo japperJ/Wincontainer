@@ -1222,6 +1222,52 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void AppSettingsService_ShouldNotifyListenersAfterASuccessfulSave()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/AppSettingsService.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("public event EventHandler<SettingsSavedEventArgs>? SettingsSaved");
+        source.Should().Contain("saved = true;");
+        source.Should().Contain("if (saved)");
+        source.Should().Contain("SettingsSaved?.Invoke(this, new SettingsSavedEventArgs(settings))");
+
+        var writeIndex = source.IndexOf("File.WriteAllText(_settingsPath, json)", StringComparison.Ordinal);
+        var invokeIndex = source.IndexOf(
+            "SettingsSaved?.Invoke(this, new SettingsSavedEventArgs(settings))",
+            StringComparison.Ordinal);
+        writeIndex.Should().BeGreaterThanOrEqualTo(0);
+        invokeIndex.Should().BeGreaterThan(writeIndex);
+    }
+
+    [Fact]
+    public void MainWindow_ShouldRefreshShellSettingsWhenSettingsAreSaved()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("_settingsService.SettingsSaved += OnSettingsSaved");
+        source.Should().Contain("private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)");
+        source.Should().Contain("TryEnqueue(ApplySavedSettings)");
+        source.Should().Contain("_settings = _settingsService.Load();");
+
+        var applyStart = source.IndexOf("private void ApplySavedSettings()", StringComparison.Ordinal);
+        applyStart.Should().BeGreaterThanOrEqualTo(0);
+        var applyEnd = source.IndexOf("\n    }", applyStart, StringComparison.Ordinal);
+        applyEnd.Should().BeGreaterThan(applyStart);
+
+        // Re-reading a saved snapshot must only apply shell state; saving again would loop.
+        var applySource = source.Substring(applyStart, applyEnd - applyStart);
+        applySource.Should().Contain("_settings = _settingsService.Load();");
+        applySource.Should().Contain("ApplyAiPanelState(_settings.ShowAiPanel, persist: false)");
+        applySource.Should().NotContain("_settingsService.Save(");
+    }
+
+    [Fact]
     public void TerminalNavigation_ShouldClearTheRootSelectionBeforeNavigating()
     {
         var codeBehindPath = Path.GetFullPath(Path.Combine(

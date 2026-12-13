@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace WinContainers_App.Services;
 
+public sealed record SettingsSavedEventArgs(AppSettings Settings);
+
 public sealed class AppSettingsService
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -14,6 +16,9 @@ public sealed class AppSettingsService
 
     private readonly string _settingsPath;
     private readonly object _lock = new();
+
+    /// <summary>Raised after settings are successfully written, with the saved values.</summary>
+    public event EventHandler<SettingsSavedEventArgs>? SettingsSaved;
 
     public AppSettingsService()
     {
@@ -50,6 +55,8 @@ public sealed class AppSettingsService
 
     public void Save(AppSettings settings)
     {
+        var saved = false;
+
         lock (_lock)
         {
             try
@@ -62,6 +69,7 @@ public sealed class AppSettingsService
                 {
                     var json = JsonSerializer.Serialize(settings, JsonOptions);
                     File.WriteAllText(_settingsPath, json);
+                    saved = true;
                 }
                 finally
                 {
@@ -73,6 +81,12 @@ public sealed class AppSettingsService
             {
                 System.Diagnostics.Debug.WriteLine($"[AppSettingsService] Save failed: {ex}");
             }
+        }
+
+        // Notify outside the lock so listeners can re-read the file without contending.
+        if (saved)
+        {
+            SettingsSaved?.Invoke(this, new SettingsSavedEventArgs(settings));
         }
     }
 

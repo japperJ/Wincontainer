@@ -34,7 +34,7 @@ public sealed partial class MainWindow : Window
     private readonly INavigationService _navigation;
     private readonly IOutputService _output;
     private readonly AppSettingsService _settingsService;
-    private readonly AppSettings _settings;
+    private AppSettings _settings;
     private nint _mainHwnd;
 
     public bool IsRunningAsAdmin { get; }
@@ -53,6 +53,7 @@ public sealed partial class MainWindow : Window
 
         _settingsService = App.Services.GetRequiredService<AppSettingsService>();
         _settings = _settingsService.Load();
+        _settingsService.SettingsSaved += OnSettingsSaved;
 
         System.Diagnostics.Debug.WriteLine($"[MainWindow] IsRunningAsAdmin={IsRunningAsAdmin}");
 
@@ -125,6 +126,26 @@ public sealed partial class MainWindow : Window
             OutputTabText.Text = $"Last output: {DateTime.Now:HH:mm:ss}";
             OutputScrollViewer.ChangeView(null, OutputScrollViewer.ScrollableHeight, null);
         });
+    }
+
+    private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)
+    {
+        // Saves can originate from background work (for example the startup update
+        // check), so always apply the reloaded snapshot on the window's thread.
+        var dispatcherQueue = DispatcherQueue;
+        if (dispatcherQueue is null)
+        {
+            return;
+        }
+
+        dispatcherQueue.TryEnqueue(ApplySavedSettings);
+    }
+
+    private void ApplySavedSettings()
+    {
+        _settings = _settingsService.Load();
+        _settings.AiPanelWidth = NormalizeAiPanelWidth(_settings.AiPanelWidth);
+        ApplyAiPanelState(_settings.ShowAiPanel, persist: false);
     }
 
     private void LogLevelFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
