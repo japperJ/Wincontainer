@@ -62,6 +62,60 @@ public sealed class ContainerAccessServiceTests
         calls.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task SetAccessAsync_ShouldRecreateFromProtectedConfigAndKeepEnvironmentProtected()
+    {
+        var directory = Path.Combine(
+            AppContext.BaseDirectory,
+            "container-config-tests",
+            Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            var store = new ContainerConfigFileStore(directory, new DpapiContainerConfigProtector());
+            store.Save("web", new ContainerRunConfig
+            {
+                Image = "nginx",
+                Ports = ["8080:80/tcp"],
+                Volumes = ["data:/data"],
+                Env = ["MODE=dev", "DB_PASSWORD=s3cret"],
+                Network = "frontend"
+            });
+
+            var calls = new List<string>();
+            var driver = new FakeDriver(calls);
+            var service = new ContainerAccessService(driver, store.Load, store.Save);
+
+            var enabled = await service.SetAccessAsync("container-id", true, "web");
+
+            enabled.Success.Should().BeTrue();
+            enabled.Ports.Should().Equal("0.0.0.0:8080:80/tcp");
+            driver.RunEnv.Should().Equal("MODE=dev", "DB_PASSWORD=s3cret");
+
+            var persisted = File.ReadAllText(store.GetFilePath("web"));
+            persisted.Should().NotContain("s3cret");
+            var saved = store.Load("web");
+            saved.Should().NotBeNull();
+            saved!.Env.Should().Equal("MODE=dev", "DB_PASSWORD=s3cret");
+            saved.Ports.Should().Equal("0.0.0.0:8080:80/tcp");
+            saved.AllowLocalNetworkAccess.Should().BeTrue();
+            saved.Volumes.Should().Equal("data:/data");
+            saved.Network.Should().Be("frontend");
+
+            var disabled = await service.SetAccessAsync("container-id", false, "web");
+
+            disabled.Success.Should().BeTrue();
+            disabled.Ports.Should().Equal("127.0.0.1:8080:80/tcp");
+            driver.RunEnv.Should().Equal("MODE=dev", "DB_PASSWORD=s3cret");
+            store.Load("web")!.Ports.Should().Equal("127.0.0.1:8080:80/tcp");
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("stop")]
     [InlineData("remove")]
@@ -86,6 +140,7 @@ public sealed class ContainerAccessServiceTests
     {
         public string? FailingOperation { get; init; }
         public (string Image, string Name, string Port, string Volume, string Env, string Network)? RunArguments { get; private set; }
+        public IReadOnlyList<string> RunEnv { get; private set; } = Array.Empty<string>();
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("ok");
@@ -131,12 +186,13 @@ public sealed class ContainerAccessServiceTests
             string? command = null)
         {
             calls.Add($"run:{name}");
+            RunEnv = env?.ToList() ?? [];
             RunArguments = (
                 image,
                 name ?? "",
                 ports?.Single() ?? "",
                 volumes?.SingleOrDefault() ?? "",
-                env?.SingleOrDefault() ?? "",
+                env?.FirstOrDefault() ?? "",
                 network ?? "");
             return Task.FromResult(FailingOperation == "run" ? "wslc error (1): run failed" : "ok");
         }

@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace WinContainers.Runtime;
 
 /// <summary>
@@ -9,56 +7,26 @@ namespace WinContainers.Runtime;
 /// </summary>
 public static class ContainerConfigStore
 {
-    private static readonly string StorageDir;
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = false
-    };
+    private static readonly ContainerConfigFileStore DefaultStore = CreateDefaultStore();
 
-    static ContainerConfigStore()
+    private static ContainerConfigFileStore CreateDefaultStore()
     {
         var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        StorageDir = Path.Combine(baseDir, "WinContainers", "container-configs");
-        Directory.CreateDirectory(StorageDir);
+        var storageDir = Path.Combine(baseDir, "WinContainers", "container-configs");
+        Directory.CreateDirectory(storageDir);
+        return new ContainerConfigFileStore(storageDir, new DpapiContainerConfigProtector());
     }
 
-    private static string GetFilePath(string containerName)
-    {
-        // Sanitize the name so it's safe as a file name
-        var safe = string.Join("_", containerName.Split(Path.GetInvalidFileNameChars()));
-        return Path.Combine(StorageDir, $"{safe}.json");
-    }
+    public static string StorageDir => DefaultStore.StorageDirectory;
 
-    public static void SaveConfig(string containerName, ContainerRunConfig config)
-    {
-        var path = GetFilePath(containerName);
-        var json = JsonSerializer.Serialize(config, JsonOptions);
-        File.WriteAllText(path, json);
-    }
+    public static void SaveConfig(string containerName, ContainerRunConfig config) =>
+        DefaultStore.Save(containerName, config);
 
-    public static ContainerRunConfig? LoadConfig(string containerName)
-    {
-        var path = GetFilePath(containerName);
-        if (!File.Exists(path))
-            return null;
+    public static ContainerRunConfig? LoadConfig(string containerName) =>
+        DefaultStore.Load(containerName);
 
-        try
-        {
-            var json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<ContainerRunConfig>(json, JsonOptions);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    public static void DeleteConfig(string containerName)
-    {
-        var path = GetFilePath(containerName);
-        if (File.Exists(path))
-            File.Delete(path);
-    }
+    public static void DeleteConfig(string containerName) =>
+        DefaultStore.Delete(containerName);
 }
 
 public sealed record ContainerRunConfig

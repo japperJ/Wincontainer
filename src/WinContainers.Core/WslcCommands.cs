@@ -27,8 +27,7 @@ public static class WslcCommands
     public static string ContainerExecCommand(string id, string command) => $"container exec {Quote(id)} {command}";
     public static string ContainerExecShell(string id, string shellCommand, string shell = "sh")
     {
-        var escaped = shellCommand.Replace("\"", "\\\"");
-        return $"container exec {Quote(id)} {Quote(shell)} -c \"{escaped}\"";
+        return $"container exec {Quote(id)} {Quote(shell)} -c {Quote(shellCommand)}";
     }
 
     public static string ImageLs() => "image ls --format json";
@@ -90,8 +89,44 @@ public static class WslcCommands
         return sb.ToString();
     }
 
-    private static string Quote(string value) =>
-        value.Contains(' ') ? $"\"{value.Replace("\"", "\\\"")}\"" : value;
+    /// <summary>
+    /// Renders one argv token for the single command line wslc is started with. Anything a
+    /// command-line parser could read as a separator - whitespace, a literal quote, a trailing
+    /// backslash - has to be quoted the way the Windows argument parser expects, or a value
+    /// like <c>ab"cd</c> silently changes the arguments that follow it. Backslashes are only
+    /// special immediately before a closing quote, so they are doubled there and nowhere else.
+    /// </summary>
+    private static string Quote(string value)
+    {
+        if (value.Length > 0 && value.IndexOfAny([' ', '\t', '"', '\\', '\n', '\v', '\r']) < 0)
+            return value;
+
+        var sb = new System.Text.StringBuilder(value.Length + 2);
+        sb.Append('"');
+        var pendingBackslashes = 0;
+
+        foreach (var character in value)
+        {
+            switch (character)
+            {
+                case '\\':
+                    pendingBackslashes++;
+                    break;
+                case '"':
+                    sb.Append('\\', (pendingBackslashes * 2) + 1).Append('"');
+                    pendingBackslashes = 0;
+                    break;
+                default:
+                    sb.Append('\\', pendingBackslashes).Append(character);
+                    pendingBackslashes = 0;
+                    break;
+            }
+        }
+
+        sb.Append('\\', pendingBackslashes * 2);
+        sb.Append('"');
+        return sb.ToString();
+    }
 
     public static string ShellQuote(string value) =>
         $"'{value.Replace("'", "'\\''", StringComparison.Ordinal)}'";

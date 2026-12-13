@@ -4,7 +4,9 @@ using System.Text.Json.Nodes;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using WinContainers.Core.Templates;
 using WinContainers.Runtime;
+using WinContainers.Service.Templates;
 
 namespace WinContainers.Service.Mcp;
 
@@ -797,6 +799,460 @@ public class WincontainerTools
     {
         RequireNonEmpty(name, "network name");
         return await driver.InspectNetworkAsync(name, ct);
+    }
+
+    // ── Template Discovery ───────────────────────────────────────────
+
+    [McpServerTool, Description("Search the first-party Template Catalog. Read-only: reports stable IDs, categories, verification, and installability from the shared catalog without calling the container runtime and without returning Compose, environment maps, or secret values.")]
+    public static async Task<string> SearchTemplates(
+        ITemplateCatalog catalog,
+        CancellationToken ct,
+        [Description("Optional free-text query matched case-insensitively against template name, description, and category. Omit or leave empty to list every template.")] string? query = null,
+        [Description("Optional category filter matched case-insensitively, for example \"Databases\".")] string? category = null)
+    {
+        var snapshot = await catalog.GetCatalogAsync(ct);
+        var metadata = await catalog.GetMetadataAsync(ct);
+        var view = TemplateDiscovery.Search(snapshot, metadata, query, category);
+        return Wrap("search_templates", true, TemplateDiscovery.Serialize(view));
+    }
+
+    [McpServerTool, Description("Get one Template from the first-party catalog by its stable ID. Read-only: returns the normalized public entry without calling the container runtime and without returning Compose, environment maps, or secret values. Includes the entry's setup notes, documentation URLs and a safe access summary (URLs and published ports). For an Installable Template it also returns the declared Install Parameter metadata, the requested network, required secret names, and the Readiness Check kind.")]
+    public static async Task<string> GetTemplate(
+        ITemplateCatalog catalog,
+        [Description("Stable template ID returned by search_templates, for example \"home-assistant\".")] string templateId,
+        CancellationToken ct)
+    {
+        RequireNonEmpty(templateId, "template id");
+
+        var snapshot = await catalog.GetCatalogAsync(ct);
+        var metadata = await catalog.GetMetadataAsync(ct);
+        var view = TemplateDiscovery.Find(snapshot, metadata, templateId);
+        if (view is null)
+        {
+            return Wrap(
+                "get_template",
+                false,
+                guidance: "Use search_templates to list the stable IDs in the current catalog.",
+                failure: new { reason = "template_not_found", templateId });
+        }
+
+        return Wrap("get_template", true, TemplateDiscovery.Serialize(view));
+    }
+
+    [McpServerTool, Description("Produce an immutable, single-use Install Preview for an Installable Template without changing the runtime. Resolves declared Install Parameter values, reports the exact image, ports, volumes, requested network, required secret names and Readiness Check, and fails closed on every container-name, host-port, named-volume or network conflict — conflicts are reported, never resolved, and an existing network is a conflict because installation never creates one. The preview expires after ten minutes and is invalidated if the catalog revision changes. Secret values are never accepted, echoed or stored; pass them only when the installation is approved.")]
+    public static async Task<string> PreviewTemplateInstall(
+        ITemplateCatalog catalog,
+        ITemplateInstallPreviewStore previewStore,
+        ITemplateInstallConflictProbe conflictProbe,
+        [Description("Stable template ID returned by search_templates, for example \"postgres\".")] string templateId,
+        CancellationToken ct,
+        [Description("Optional object mapping declared Install Parameter names to values, for example {\"port\": \"5433\"}. Only declared non-secret parameters are accepted; unknown names, wrong types and out-of-range values are rejected.")] Dictionary<string, JsonElement>? parameters = null)
+    {
+        RequireNonEmpty(templateId, "template id");
+
+        var snapshot = await catalog.GetCatalogAsync(ct);
+        var entry = snapshot.Entries.FirstOrDefault(candidate =>
+            string.Equals(TemplateIds.For(candidate), templateId.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        if (entry is null)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "Use search_templates to list the stable IDs in the current catalog.",
+                failure: new { reason = "template_not_found", templateId });
+        }
+
+        var evaluation = TemplateInstallValidator.Evaluate(snapshot, entry);
+        if (evaluation.Plan is not { } plan)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "This template has no validated install definition, so it cannot be installed. Use get_template for its declared metadata.",
+                failure: new
+                {
+                    reason = "not_installable",
+                    templateId = TemplateIds.For(entry),
+                    status = evaluation.Status,
+                    installReason = evaluation.Reason,
+                    field = evaluation.Field,
+                });
+        }
+
+        var resolution = TemplateInstallParameterResolver.Resolve(plan, parameters);
+        if (!resolution.IsSuccess)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "Retry with only the declared Install Parameter names and values inside their declared bounds. An ambiguous_binding failure means a volume_name value cannot be bound to exactly one declared volume; supply a name that matches one declared volume, or omit it so the template default applies.",
+                failure: new { reason = "invalid_parameters", templateId = plan.TemplateId, parameters = resolution.Failures });
+        }
+
+        var probe = await conflictProbe.ProbeAsync(plan, resolution.Values, ct);
+        if (!probe.RuntimeAvailable)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "The preview fails closed when the runtime cannot be inspected. Confirm the runtime is reachable with health_check, then retry. Nothing was installed or changed.",
+                failure: new { reason = "runtime_unavailable", templateId = plan.TemplateId, message = probe.Reason });
+        }
+
+        if (probe.Conflicts.Count > 0)
+        {
+            return Wrap(
+                "preview_template_install",
+                false,
+                guidance: "Choose different Install Parameter values that do not collide with existing runtime resources, then preview again. Nothing was installed or changed.",
+                failure: new { reason = "install_conflict", templateId = plan.TemplateId, conflicts = probe.Conflicts });
+        }
+
+        var draft = TemplateInstallPreviewFactory.Create(
+            plan,
+            resolution.Values,
+            new TemplateInstallPreviewCatalog(snapshot.CatalogId, snapshot.Revision),
+            []);
+
+        var preview = previewStore.Create(draft);
+        return Wrap("preview_template_install", true, JsonSerializer.Serialize(preview, JsonOptions));
+    }
+
+    [McpServerTool, Description("Install an Installable Template from a valid, unconsumed Install Preview. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation, and any required secret must be supplied by the human in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration through protected local storage, and records non-secret Template Provenance. Every refusal (denied, cancelled, unsupported, missing secret, expired or drifted preview, runtime conflict) creates nothing and consumes the preview so it cannot be replayed. After the container starts, the declared Readiness Check (stable-running, tcp or http) is probed within a bounded timeout, retrying until the deadline, and reported as passed, failed or unavailable with a reason. A later failure never rolls back: created resources stay in place and are listed in createdResources together with the final inspect state, recent logs, the last completed step and safe guidance. success is true only when creation completed, the container was observed stably running, and the Readiness Check did not fail.")]
+    public static async Task<string> InstallTemplate(
+        TemplateInstallationService installService,
+        McpServer server,
+        [Description("Install Preview ID returned by preview_template_install. A preview is single-use and expires after ten minutes.")] string previewId,
+        CancellationToken ct)
+    {
+        RequireNonEmpty(previewId, "preview id");
+
+        var outcome = await installService.InstallAsync(
+            previewId,
+            (request, token) => RequestTemplateInstallApprovalAsync(server, request, token),
+            ct);
+
+        if (outcome is { Success: false, Failure: { } failure })
+        {
+            return Wrap(
+                "install_template",
+                false,
+                guidance: InstallFailureGuidance(failure.Reason),
+                failure: new
+                {
+                    reason = failure.Reason,
+                    message = failure.Message,
+                    detail = failure.Detail,
+                    previewId = outcome.PreviewId,
+                    templateId = outcome.TemplateId,
+                    containerName = outcome.ContainerName,
+                    conflicts = failure.Conflicts,
+                    missingSecrets = failure.MissingSecrets,
+                    parameterFailures = failure.ParameterFailures,
+                    lastCompletedStep = outcome.LastCompletedStep,
+                    createdResources = outcome.CreatedResources,
+                    state = ParseJsonOrString(outcome.ContainerState),
+                    logs = outcome.Logs,
+                    readiness = outcome.Readiness is { } failedReadiness
+                        ? new
+                        {
+                            kind = failedReadiness.Kind,
+                            port = failedReadiness.Port,
+                            hostPort = failedReadiness.HostPort,
+                            path = failedReadiness.Path,
+                            expectedStatus = failedReadiness.ExpectedStatus,
+                            observedStatus = failedReadiness.ObservedStatus,
+                            outcome = failedReadiness.Outcome,
+                            ready = failedReadiness.Ready,
+                            reason = failedReadiness.Reason,
+                            detail = failedReadiness.Detail,
+                            containerStableRunning = failedReadiness.ContainerStableRunning,
+                            executed = true,
+                        }
+                        : null,
+                    warnings = outcome.Warnings,
+                });
+        }
+
+        var payload = new
+        {
+            containerName = outcome.ContainerName,
+            templateId = outcome.TemplateId,
+            image = outcome.Image,
+            imageDigest = outcome.ImageDigest,
+            state = ParseJsonOrString(outcome.ContainerState),
+            logs = outcome.Logs,
+            readiness = outcome.Readiness is { } readiness
+                ? new
+                {
+                    kind = readiness.Kind,
+                    port = readiness.Port,
+                    hostPort = readiness.HostPort,
+                    path = readiness.Path,
+                    expectedStatus = readiness.ExpectedStatus,
+                    observedStatus = readiness.ObservedStatus,
+                    outcome = readiness.Outcome,
+                    ready = readiness.Ready,
+                    reason = readiness.Reason,
+                    detail = readiness.Detail,
+                    containerStableRunning = readiness.ContainerStableRunning,
+                    executed = true,
+                }
+                : null,
+            lastCompletedStep = outcome.LastCompletedStep,
+            provenance = outcome.Provenance,
+            provenanceRecorded = outcome.ProvenanceRecorded,
+            warnings = outcome.Warnings,
+        };
+
+        return Wrap(
+            "install_template",
+            true,
+            JsonSerializer.Serialize(payload, JsonOptions),
+            guidance: InstallReadinessGuidance(outcome));
+    }
+
+    private static string? InstallReadinessGuidance(TemplateInstallResult outcome)
+    {
+        var readiness = outcome.Readiness?.Outcome switch
+        {
+            TemplateReadinessOutcomes.Failed =>
+                "The container is installed but its Readiness Check failed. Inspect the returned container state and recent logs, fix the cause, then retry or remove the container; a started container is never rolled back.",
+            TemplateReadinessOutcomes.Unavailable =>
+                "The container is installed but its Readiness Check could not obtain evidence, so it is not known to be ready. Confirm the declared port mapping and that the runtime is reachable, then run the check again.",
+            _ => null,
+        };
+
+        if (readiness is not null)
+        {
+            return readiness;
+        }
+
+        return outcome.ProvenanceRecorded
+            ? null
+            : "The container is installed, but Template Provenance could not be recorded. Use get_template_provenance to confirm.";
+    }
+
+    [McpServerTool, Description("Read Template Provenance: which template, catalog revision, schema version, image digest and Install Preview produced a container, and whether that installation succeeded. Read-only and non-secret: it never returns secret values. Omit containerName to list every recorded installation.")]
+    public static string GetTemplateProvenance(
+        ITemplateInstallProvenanceStore provenanceStore,
+        [Description("Optional container name. When omitted, every recorded installation is listed.")] string? containerName = null)
+    {
+        if (string.IsNullOrWhiteSpace(containerName))
+        {
+            return Wrap(
+                "get_template_provenance",
+                true,
+                JsonSerializer.Serialize(new { records = provenanceStore.List() }, JsonOptions));
+        }
+
+        var record = provenanceStore.Find(containerName);
+        if (record is null)
+        {
+            return Wrap(
+                "get_template_provenance",
+                false,
+                guidance: "Pass the container name returned by install_template, or omit it to list every recorded installation.",
+                failure: new { reason = "provenance_not_found", containerName });
+        }
+
+        return Wrap("get_template_provenance", true, JsonSerializer.Serialize(record, JsonOptions));
+    }
+
+    private static string? InstallFailureGuidance(string reason) => reason switch
+    {
+        "invalid_preview" or "preview_expired" =>
+            "Create a new Install Preview with preview_template_install and approve that one. Nothing was installed.",
+        "catalog_revision_changed" or "repreview_required" =>
+            "The catalog or resolved plan changed. Create a new Install Preview and approve that one. Nothing was installed.",
+        "install_conflict" =>
+            "Choose different names, host ports or named volumes and create a new Install Preview. Nothing was installed.",
+        "runtime_unavailable" =>
+            "Confirm the runtime is reachable with health_check, then create a new Install Preview. Nothing was installed.",
+        "human_approval_denied" =>
+            "Re-run and choose Allow only if you intend to install this template. Nothing was installed.",
+        "missing_secret" =>
+            "Re-run and supply every required secret in the approval form. A secret is never generated or reused. Nothing was installed.",
+        "elicitation_unsupported" or "elicitation_unavailable" =>
+            "Run this from an MCP client that supports in-request elicitation. Nothing was installed.",
+        "image_not_pinned" =>
+            "The Install Preview did not pin an image digest. Create a new Install Preview from a catalog that pins digests. Nothing was installed.",
+        "image_pull_failed" =>
+            "Confirm the digest-pinned image is reachable from the runtime, then create a new Install Preview. Nothing was installed.",
+        "catalog_unavailable" =>
+            "The Template Catalog could not be read, so the preview cannot be resolved. Confirm the catalog is reachable by calling search_templates, then create a new Install Preview. Nothing was installed.",
+        "volume_create_failed" or "run_failed" or "invalid_ports" =>
+            "Check the runtime errors. Anything this attempt already created is kept in place and listed in createdResources; remove it manually before retrying with a new Install Preview.",
+        "config_persist_failed" =>
+            "Protected container configuration could not be written. The container and volumes that were created are kept in place and listed in createdResources. Check protected-storage availability, then remove what was created or retry with a new Install Preview.",
+        "readiness_failed" =>
+            "The container was created but did not become ready as the template declared. It is kept in place: use the returned inspect state, recent logs, readiness outcome and createdResources to diagnose it, then retry or remove what was created. Nothing is deleted automatically.",
+        _ => "Inspect the failure reason and createdResources before retrying.",
+    };
+
+    private static object? ParseJsonOrString(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(value);
+            return document.RootElement.Clone();
+        }
+        catch
+        {
+            return value;
+        }
+    }
+
+    /// <summary>
+    /// The only approval prompt that also collects secrets. It always elicits, even when the
+    /// destructive-confirmation kill switch is off, because a secret can only come from the human.
+    /// A secret value is read from the response and handed straight to the installation; it is
+    /// never placed in the prompt, a log, a response or provenance.
+    /// </summary>
+    private static async Task<TemplateInstallApproval> RequestTemplateInstallApprovalAsync(
+        McpServer? server,
+        TemplateInstallApprovalRequest request,
+        CancellationToken ct)
+    {
+        if (server?.ClientCapabilities?.Elicitation?.Form is null)
+        {
+            return TemplateInstallApproval.Deny(
+                "elicitation_unsupported",
+                "Installation is blocked because the MCP client does not support elicitation. Nothing was installed.");
+        }
+
+        try
+        {
+            var schema = new ElicitRequestParams.RequestSchema
+            {
+                Properties =
+                {
+                    ["Allow"] = new ElicitRequestParams.UntitledSingleSelectEnumSchema
+                    {
+                        Enum = ["allow", "deny"]
+                    }
+                },
+                Required = ["Allow"]
+            };
+
+            foreach (var secret in request.Secrets)
+            {
+                schema.Properties[secret.Name] = new ElicitRequestParams.StringSchema
+                {
+                    Title = secret.Label,
+                    Description = $"Required secret '{secret.Name}'. It is passed to the container as an environment variable and stored only in protected local configuration.",
+                    MinLength = 1,
+                };
+                schema.Required.Add(secret.Name);
+            }
+
+            var message = BuildInstallApprovalMessage(request);
+            var result = await server.ElicitAsync(
+                new ElicitRequestParams
+                {
+                    Message = message,
+                    RequestedSchema = schema,
+                },
+                ct);
+            ct.ThrowIfCancellationRequested();
+
+            if (!string.Equals(result.Action, "accept", StringComparison.Ordinal)
+                || result.Content is null
+                || !result.Content.TryGetValue("Allow", out var allowValue)
+                || allowValue.ValueKind != JsonValueKind.String
+                || !string.Equals(allowValue.GetString(), "allow", StringComparison.Ordinal))
+            {
+                return TemplateInstallApproval.Deny(
+                    "human_approval_denied",
+                    "The installation was not approved. Nothing was installed.");
+            }
+
+            var secrets = new Dictionary<string, string>(StringComparer.Ordinal);
+            var missing = new List<string>();
+            foreach (var secret in request.Secrets)
+            {
+                if (!result.Content.TryGetValue(secret.Name, out var value)
+                    || value.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(value.GetString()))
+                {
+                    missing.Add(secret.Name);
+                    continue;
+                }
+
+                secrets[secret.Name] = value.GetString()!;
+            }
+
+            if (missing.Count > 0)
+            {
+                return TemplateInstallApproval.Deny(
+                    "missing_secret",
+                    $"A required secret was not supplied: {string.Join(", ", missing)}. Nothing was installed.");
+            }
+
+            return TemplateInstallApproval.Allow(secrets);
+        }
+        catch (InvalidOperationException) when (!ct.IsCancellationRequested)
+        {
+            return TemplateInstallApproval.Deny(
+                "elicitation_unavailable",
+                "Installation is blocked because human elicitation failed. Nothing was installed.");
+        }
+        catch (McpException) when (!ct.IsCancellationRequested)
+        {
+            return TemplateInstallApproval.Deny(
+                "elicitation_unavailable",
+                "Installation is blocked because human elicitation failed. Nothing was installed.");
+        }
+    }
+
+    private static string BuildInstallApprovalMessage(TemplateInstallApprovalRequest request)
+    {
+        var session = BuildSessionContext();
+        var ports = request.Ports.Count == 0
+            ? "none"
+            : string.Join(", ", request.Ports.Select(port =>
+                port.HostPort is { } hostPort ? $"{hostPort}:{port.Container}/{port.Protocol}" : $"{port.Container}/{port.Protocol}"));
+        var volumes = request.Volumes.Count == 0
+            ? "none"
+            : string.Join(", ", request.Volumes.Select(volume => $"{volume.Name}:{volume.ContainerPath}"));
+        var parameters = request.Parameters.Count == 0
+            ? "none"
+            : string.Join(", ", request.Parameters.Select(parameter => $"{parameter.Name}={SafeDisplayValue(parameter.Value)}"));
+        var warnings = request.Warnings.Count == 0
+            ? "none"
+            : string.Join("; ", request.Warnings.Select(warning => $"{warning.Code}: {warning.Message}"));
+        var secrets = request.Secrets.Count == 0
+            ? "none"
+            : string.Join(", ", request.Secrets.Select(secret => $"{secret.Name} ({secret.Label})"));
+
+        var message =
+            $"Install template '{SafeDisplayValue(request.TemplateId)}' as container " +
+            $"'{SafeDisplayValue(request.ContainerName)}' from catalog revision " +
+            $"'{SafeDisplayValue(request.CatalogRevision)}'.\n" +
+            $"Image (exact digest): {SafeDisplayValue(request.Image)}\n" +
+            $"Ports: {ports}\n" +
+            $"Volumes: {volumes}\n" +
+            $"Parameters: {parameters}\n" +
+            $"Readiness Check after start: {request.Readiness.Kind}" +
+            (request.Readiness.Port is { } readinessPort ? $":{readinessPort}" : string.Empty) + "\n" +
+            $"Warnings: {warnings}\n" +
+            $"Secrets required (never echoed): {secrets}\n\n" +
+            $"Session: {session.SessionName} ({(session.VisibleInUi ? "visible" : "hidden")}, " +
+            $"{(session.AdminSession ? "administrator" : "non-administrator")})\n" +
+            $"Session ID: {session.SessionId}";
+
+        if (!string.IsNullOrWhiteSpace(session.Warning))
+        {
+            message += $"\n\n{session.Warning}";
+        }
+
+        return message;
     }
 
     // ── System ───────────────────────────────────────────────────────

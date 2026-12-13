@@ -16,6 +16,7 @@
 
 - `src/WinContainers.App` is the only executable. It starts `WinContainers.Service.Host.ServiceHost` in-process and hosts the WinUI UI and Kestrel API in the same process.
 - `src/WinContainers.Core` contains shared commands/models; `src/WinContainers.Runtime` owns WSLC execution, parsing, and runtime models; `src/WinContainers.Service` owns the REST endpoint definitions.
+- The Template Catalog lives in `src/WinContainers.Core/Templates` (`ITemplateCatalog`, `TemplateCatalog`). The desktop app and the MCP service host both resolve that one implementation, so identity, revision, bundled seeds, and the cache/refresh path are shared; the App's `TemplateCatalogService` is only an adapter and the Service registers the catalog with `AddWincontainerTemplateCatalog()`.
 - Container operations are WSLC-only and run `wslc.exe` through `WinContainers.Runtime.WslcDriver`; do not add PowerShell, nerdctl, LXC, or a second runtime abstraction.
 - `WslcDriver` resolves `wslc` from PATH and starts a WSL keep-alive process. Runtime changes should preserve its temp working directory and process cleanup behavior.
 

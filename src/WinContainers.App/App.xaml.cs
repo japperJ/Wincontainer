@@ -7,6 +7,7 @@ using WinContainers_App.Services;
 using WinContainers_App.ViewModels;
 using WinContainers.Core;
 using WinContainers.Core.Models;
+using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 using WinContainers.Service.Host;
 using WinContainers.AI;
@@ -58,7 +59,19 @@ public partial class App : Application
             var httpClient = factory.CreateClient("WslcApi");
             return new WslcServiceClient(httpClient, ServiceEndpointResolver.Resolve(), sp.GetRequiredService<IOutputService>());
         });
-        services.AddSingleton<TemplateCatalogService>();
+        services.AddSingleton<TemplateCatalogService>(sp =>
+        {
+            var output = sp.GetRequiredService<IOutputService>();
+            return new TemplateCatalogService(new TemplateCatalog(new TemplateCatalogOptions
+            {
+                Log = (message, level) => output.Write(message, level switch
+                {
+                    TemplateCatalogLogLevel.Warning => WinContainers_App.Services.LogLevel.Warning,
+                    TemplateCatalogLogLevel.Error => WinContainers_App.Services.LogLevel.Error,
+                    _ => WinContainers_App.Services.LogLevel.Info,
+                }),
+            }));
+        });
         services.AddSingleton<WslcUpdateService>(sp =>
         {
             var factory = sp.GetRequiredService<IHttpClientFactory>();

@@ -959,7 +959,7 @@ public class RuntimeContractTests
         WslcCommands.ContainerStop("abc").Should().Be("container stop abc");
         WslcCommands.ImageLs().Should().Be("image ls --format json");
         WslcCommands.ImagePull("nginx").Should().Be("image pull nginx");
-        WslcCommands.ImageLoad(@"C:\images\app.tar").Should().Be(@"image load --input C:\images\app.tar");
+        WslcCommands.ImageLoad(@"C:\images\app.tar").Should().Be(@"image load --input ""C:\images\app.tar""");
         WslcCommands.ImageLoad(@"C:\Users\me\my image.tar").Should().Be(@"image load --input ""C:\Users\me\my image.tar""");
         WslcCommands.VolumeLs().Should().Be("volume ls --format json");
         WslcCommands.NetworkLs().Should().Be("network ls --format json");
@@ -983,6 +983,118 @@ public class RuntimeContractTests
     {
         WslcCommands.ContainerStart("my container").Should().Contain("\"my container\"");
         WslcCommands.ImagePull("my image:v2").Should().Be("image pull \"my image:v2\"");
+    }
+
+    [Fact]
+    public void WslcCommands_ShouldRoundTripAwkwardArgumentsThroughWindowsCommandLineParsing()
+    {
+        // Every value a caller passes is one argv token: whatever CommandLineToArgvW recovers
+        // from the rendered command line has to be exactly the value that went in.
+        string[] awkwardArguments =
+        [
+            "plain",
+            " ",
+            "",
+            "ab\"cd",
+            "tab\there",
+            "line1\r\nline2",
+            @"C:\dir\",
+            @"C:\dir with space\",
+            @"C:\dir\""quoted""",
+            @"two\\""quotes""",
+            @"\\server\share\\",
+        ];
+
+        foreach (var argument in awkwardArguments)
+        {
+            var commandLine = WslcCommands.ImagePull(argument);
+
+            ParseWindowsCommandLine(commandLine).Should().Equal(
+                ["image", "pull", argument],
+                because: $"'{argument}' has to survive the command line unchanged");
+        }
+    }
+
+    /// <summary>
+    /// The documented CommandLineToArgvW rules: 2n backslashes before a quote become n
+    /// backslashes and the quote delimits or escapes, 2n+1 become n backslashes and a literal
+    /// quote, and backslashes anywhere else are literal.
+    /// </summary>
+    private static IReadOnlyList<string> ParseWindowsCommandLine(string commandLine)
+    {
+        var arguments = new List<string>();
+        var index = 0;
+
+        while (index < commandLine.Length)
+        {
+            while (index < commandLine.Length && (commandLine[index] == ' ' || commandLine[index] == '\t'))
+            {
+                index++;
+            }
+
+            if (index >= commandLine.Length)
+            {
+                break;
+            }
+
+            var argument = new StringBuilder();
+            var inQuotes = false;
+
+            while (index < commandLine.Length)
+            {
+                var current = commandLine[index];
+
+                if (current == '\\')
+                {
+                    var backslashes = 0;
+                    while (index < commandLine.Length && commandLine[index] == '\\')
+                    {
+                        backslashes++;
+                        index++;
+                    }
+
+                    if (index < commandLine.Length && commandLine[index] == '"')
+                    {
+                        argument.Append('\\', backslashes / 2);
+                        if (backslashes % 2 == 1)
+                        {
+                            argument.Append('"');
+                            index++;
+                        }
+                    }
+                    else
+                    {
+                        argument.Append('\\', backslashes);
+                    }
+                }
+                else if (current == '"')
+                {
+                    if (inQuotes && index + 1 < commandLine.Length && commandLine[index + 1] == '"')
+                    {
+                        argument.Append('"');
+                        index += 2;
+                    }
+                    else
+                    {
+                        inQuotes = !inQuotes;
+                        index++;
+                    }
+                }
+                else if (!inQuotes && (current == ' ' || current == '\t'))
+                {
+                    break;
+                }
+                else
+                {
+                    argument.Append(current);
+                    index++;
+                }
+            }
+
+            arguments.Add(argument.ToString());
+        }
+
+        return arguments;
     }
 
     [Fact]
@@ -1023,7 +1135,7 @@ public class RuntimeContractTests
     {
         var command = WslcCommands.Run("alpine:latest", command: "sh -c \"echo hi\"");
 
-        command.Should().Be("run --detach alpine:latest sh -c \"echo hi\"");
+        command.Should().Be("run --detach alpine:latest sh -c \"\\\"echo\" \"hi\\\"\"");
     }
 
     [Fact]
@@ -1287,6 +1399,17 @@ public class RuntimeContractTests
             .Should().Be("container exec abc sh -c \"printf 'hello'\"");
         WslcCommands.ContainerExecShell("abc", "echo ok", "bash")
             .Should().Be("container exec abc bash -c \"echo ok\"");
+    }
+
+    [Fact]
+    public void ContainerExecShell_ShouldQuoteAShellCommandThatEndsInABackslashOrHoldsAQuote()
+    {
+        // A hand-rolled "\"{command}\"" leaves the closing quote escaped when the command ends in
+        // a backslash, so the shell receives a truncated command. The argv quoter must render it.
+        WslcCommands.ContainerExecShell("abc", @"echo C:\")
+            .Should().Be(@"container exec abc sh -c ""echo C:\\""");
+        WslcCommands.ContainerExecShell("abc", "printf \"x\"")
+            .Should().Be(@"container exec abc sh -c ""printf \""x\""""");
     }
 
     [Fact]
