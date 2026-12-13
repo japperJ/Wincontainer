@@ -15,8 +15,8 @@ deliberately not discoverable during onboarding or anywhere else in the app: a
 meaningful group of users do not want AI in the app at all, and hiding it is cheaper
 for them than ignoring a button they never use. The cost is discoverability,
 accepted because container management does not depend on the assistant. The first
-time a user enables it, the existing provider setup dialog opens so that opting in
-lands somewhere usable.
+time a user opens the enabled assistant without a configured provider, the existing
+provider setup dialog opens; enabling the setting alone never interrupts the user.
 
 ## Considered options
 
@@ -35,5 +35,5 @@ lands somewhere usable.
   the app stay silent.
 - Existing users with no evidence of use start off.
 - README and demo documentation must describe enabling the assistant in Settings
-  before use, and the first-use setup dialog becomes reachable again.
+  before use, and the provider setup dialog on first open becomes reachable again.
 - The MCP on/off switch remains independent and unchanged.
