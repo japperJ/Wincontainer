@@ -32,3 +32,17 @@
 
 - Test projects are under `tests/`: Unit, Integration, Playwright, and Ui. The currently implemented focused tests are in Unit and Integration; target a project rather than running the whole solution when iterating.
 - Do not overwrite unrelated working-tree changes. Generated outputs under `bin/`, `obj/`, `publish/`, and `release/` are ignored.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for `japperJ/Wincontainer`; use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical triage labels are used as-is. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

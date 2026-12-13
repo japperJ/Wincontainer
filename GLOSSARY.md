@@ -31,6 +31,12 @@ Wincontainer's tool-calling agent for conversational container management inside
 the application. It does not activate **MCP-Served Skills** or **Repository Skills**.
 _Avoid_: MCP client, skill host
 
+**AI**:
+In Wincontainer, "AI" without qualification means the **In-App Assistant** (the UI
+calls it the **AI Assistant**). The **MCP server** is an integration surface for
+external agents, not the **In-App Assistant**.
+_Avoid_: using "AI" for MCP or the MCP Skill Catalog
+
 ## Template Catalog terms
 
 **Template Catalog**:
