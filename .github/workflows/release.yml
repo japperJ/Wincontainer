@@ -11,16 +11,18 @@ jobs:
   build-release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
       - name: Build and test
         run: |
           dotnet build WinContainers.slnx -c Release --nologo -v q
-          dotnet test tests/WinContainers.Tests.Unit/WinContainers.Tests.Unit.csproj -c Release --nologo -v q
+          dotnet test tests/WinContainers.Tests.Unit/WinContainers.Tests.Unit.csproj -c Release --no-build --nologo -v q
+          dotnet test tests/WinContainers.Tests.Integration/WinContainers.Tests.Integration.csproj -c Release --no-build --nologo -v q
+          dotnet test tests/WinContainers.Tests.Playwright/WinContainers.Tests.Playwright.csproj -c Release --no-build --nologo -v q
       - name: Build release artifacts
         shell: pwsh
         run: |
