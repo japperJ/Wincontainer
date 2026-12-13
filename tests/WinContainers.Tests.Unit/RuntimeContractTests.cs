@@ -1626,9 +1626,18 @@ public class RuntimeContractTests
 
         var loadedSource = codeBehind.Substring(loadedStart, loadedEnd - loadedStart);
         loadedSource.Should().Contain("_viewModel.Initialize();");
+        loadedSource.Should().Contain("_viewModel.RefreshStatus();");
         loadedSource.Should().Contain("if (_viewModel.ProviderSetupRequired)");
         loadedSource.Should().Contain("await ShowSetupDialogAsync();");
         loadedSource.Should().NotContain("!_viewModel.HasConfiguredProvider");
+
+        // A released-and-recreated page must recompute the setup decision from
+        // current settings, because Initialize no-ops after the first load.
+        var initializeIndex = loadedSource.IndexOf("_viewModel.Initialize();", StringComparison.Ordinal);
+        var refreshIndex = loadedSource.IndexOf("_viewModel.RefreshStatus();", StringComparison.Ordinal);
+        var setupIndex = loadedSource.IndexOf("if (_viewModel.ProviderSetupRequired)", StringComparison.Ordinal);
+        refreshIndex.Should().BeGreaterThan(initializeIndex);
+        setupIndex.Should().BeGreaterThan(refreshIndex);
     }
 
     [Fact]

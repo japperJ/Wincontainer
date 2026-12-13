@@ -33,6 +33,9 @@ public sealed partial class AiPage : Page
     private async void AiPage_Loaded(object sender, RoutedEventArgs e)
     {
         _viewModel.Initialize();
+        // The view model is a singleton and Initialize is a no-op after the first
+        // load, so refresh the policy-derived status on every fresh page load.
+        _viewModel.RefreshStatus();
         UpdateUiState();
         if (_viewModel.ProviderSetupRequired)
         {
