@@ -1313,6 +1313,118 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void AiViewModel_ShouldCancelTheActiveTurnWhenTheSavedAssistantIsDisabled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("AppSettingsService settings");
+        source.Should().Contain("_settings.SettingsSaved += OnSettingsSaved;");
+        source.Should().Contain(
+            "private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)");
+
+        var handlerStart = source.IndexOf(
+            "private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)",
+            StringComparison.Ordinal);
+        handlerStart.Should().BeGreaterThanOrEqualTo(0);
+        var handlerEnd = source.IndexOf("\n    }", handlerStart, StringComparison.Ordinal);
+        handlerEnd.Should().BeGreaterThan(handlerStart);
+
+        var handlerSource = source.Substring(handlerStart, handlerEnd - handlerStart);
+        var guardIndex = handlerSource.IndexOf("if (e.Settings.AiEnabled is false)", StringComparison.Ordinal);
+        var cancelIndex = handlerSource.IndexOf("CancelTurn();", StringComparison.Ordinal);
+        guardIndex.Should().BeGreaterThanOrEqualTo(0);
+        cancelIndex.Should().BeGreaterThan(guardIndex);
+
+        // Disabling must reuse the Cancel button's cancellation path instead of
+        // creating a second token source or reaching into the token directly.
+        handlerSource.Should().NotContain("_cts");
+        handlerSource.Should().NotContain("CancellationTokenSource");
+        Regex.Matches(handlerSource, @"\bCancelTurn\(\)", RegexOptions.None).Count.Should().Be(1);
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldCancelWithoutPromptingOrAbortingAnOllamaInstall()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        var handlerStart = source.IndexOf(
+            "private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)",
+            StringComparison.Ordinal);
+        handlerStart.Should().BeGreaterThanOrEqualTo(0);
+        var handlerEnd = source.IndexOf("\n    }", handlerStart, StringComparison.Ordinal);
+        handlerEnd.Should().BeGreaterThan(handlerStart);
+        var handlerSource = source.Substring(handlerStart, handlerEnd - handlerStart);
+
+        // Disabling is a toggle, not a confirmed operation: no dialog, no save
+        // recursion, and nothing that touches the separate install flow.
+        handlerSource.Should().NotContain("ShowConfirmAsync");
+        handlerSource.Should().NotContain("ShowMessageAsync");
+        handlerSource.Should().NotContain("ShowYesNoCancelAsync");
+        handlerSource.Should().NotContain("ContentDialog");
+        handlerSource.Should().NotContain("_settings.Save(");
+        handlerSource.Should().NotContain("InstallOllama");
+
+        var cancelStart = source.IndexOf("public void CancelTurn()", StringComparison.Ordinal);
+        cancelStart.Should().BeGreaterThanOrEqualTo(0);
+        var cancelEnd = source.IndexOf("\n", cancelStart, StringComparison.Ordinal);
+        var cancelSource = source.Substring(cancelStart, cancelEnd - cancelStart);
+        cancelSource.Should().Contain("_cts?.Cancel()");
+
+        // The install keeps using its own caller token; the chat turn token is
+        // not part of the install path.
+        var installStart = source.IndexOf(
+            "public Task<string> InstallOllamaAsync(CancellationToken ct)",
+            StringComparison.Ordinal);
+        installStart.Should().BeGreaterThanOrEqualTo(0);
+        var installEnd = source.IndexOf("\n", installStart, StringComparison.Ordinal);
+        var installSource = source.Substring(installStart, installEnd - installStart);
+        installSource.Should().Contain("_ai.InstallOllamaAsync(ct)");
+        installSource.Should().NotContain("_cts");
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldPersistThePartialTranscriptWhenATurnIsCancelled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        var sendStart = source.IndexOf("public async Task SendAsync()", StringComparison.Ordinal);
+        sendStart.Should().BeGreaterThanOrEqualTo(0);
+        var sendEnd = source.IndexOf("\n    }", sendStart, StringComparison.Ordinal);
+        sendEnd.Should().BeGreaterThan(sendStart);
+        var sendSource = source.Substring(sendStart, sendEnd - sendStart);
+
+        // The success path keeps saving the agent's completed history.
+        sendSource.Should().Contain("FinishTurn(result);");
+        sendSource.Should().Contain("SaveHistory(history);");
+
+        var cancelStart = sendSource.IndexOf("catch (OperationCanceledException)", StringComparison.Ordinal);
+        cancelStart.Should().BeGreaterThanOrEqualTo(0);
+        var cancelEnd = sendSource.IndexOf("catch (Exception ex)", cancelStart, StringComparison.Ordinal);
+        cancelEnd.Should().BeGreaterThan(cancelStart);
+        var cancelSource = sendSource.Substring(cancelStart, cancelEnd - cancelStart);
+
+        // The agent's history does not contain streamed text from an unfinished
+        // reply, so the partial transcript must come from the UI messages.
+        cancelSource.Should().Contain("FinishTurn(new AgentTurnResult { Cancelled = true });");
+        cancelSource.Should().Contain("SaveHistory(BuildHistory());");
+        cancelSource.Should().NotContain("SaveHistory(history);");
+
+        var finishIndex = cancelSource.IndexOf("FinishTurn(", StringComparison.Ordinal);
+        var saveIndex = cancelSource.IndexOf("SaveHistory(BuildHistory());", StringComparison.Ordinal);
+        finishIndex.Should().BeGreaterThanOrEqualTo(0);
+        saveIndex.Should().BeGreaterThan(finishIndex);
+    }
+
+    [Fact]
     public void MainWindow_ShouldBlockNavigationToTheAiPageWhenDisabled()
     {
         var path = Path.GetFullPath(Path.Combine(

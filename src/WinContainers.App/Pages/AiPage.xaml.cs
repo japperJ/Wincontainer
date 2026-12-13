@@ -315,11 +315,11 @@ public sealed partial class AiPage : Page
         UpdateUiState();
     }
 
-    private static async Task ProbeOllamaAsync(TextBlock status, Button detectButton, Button installButton)
+    private async Task ProbeOllamaAsync(TextBlock status, Button detectButton, Button installButton)
     {
         detectButton.IsEnabled = false;
         status.Text = "Checking for a local Ollama server...";
-        var running = await ViewModelLocator.AiViewModel.DetectOllamaAsync();
+        var running = await _viewModel.DetectOllamaAsync();
         installButton.IsEnabled = !running;
         status.Text = running
             ? "Local Ollama server found. The assistant will use qwen2.5:3b."
