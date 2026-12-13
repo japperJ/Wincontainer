@@ -40,7 +40,14 @@ public sealed class DialogService : IDialogService
         };
 
         using var registration = cancellationToken.Register(() =>
-            dialog.DispatcherQueue.TryEnqueue(() =>
+        {
+            var dispatcherQueue = dialog.DispatcherQueue;
+            if (dispatcherQueue is null)
+            {
+                return;
+            }
+
+            dispatcherQueue.TryEnqueue(() =>
             {
                 try
                 {
@@ -49,7 +56,8 @@ public sealed class DialogService : IDialogService
                 catch
                 {
                 }
-            }));
+            });
+        });
 
         return await dialog.ShowAsync();
     }

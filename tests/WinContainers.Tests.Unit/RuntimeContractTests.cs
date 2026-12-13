@@ -1697,7 +1697,8 @@ public class RuntimeContractTests
         dialogInterface.Should().Contain("CancellationToken cancellationToken = default");
         dialogService.Should().Contain("if (cancellationToken.IsCancellationRequested)");
         dialogService.Should().Contain("using var registration = cancellationToken.Register");
-        dialogService.Should().Contain("dialog.DispatcherQueue.TryEnqueue");
+        dialogService.Should().Contain("var dispatcherQueue = dialog.DispatcherQueue;");
+        dialogService.Should().Contain("dispatcherQueue.TryEnqueue");
         dialogService.Should().Contain("dialog.Hide();");
 
         viewModel.Should().Contain(
