@@ -1333,10 +1333,10 @@ public class RuntimeContractTests
         handlerEnd.Should().BeGreaterThan(handlerStart);
 
         var handlerSource = source.Substring(handlerStart, handlerEnd - handlerStart);
-        var guardIndex = handlerSource.IndexOf("if (e.Settings.AiEnabled is false)", StringComparison.Ordinal);
-        var cancelIndex = handlerSource.IndexOf("CancelTurn();", StringComparison.Ordinal);
-        guardIndex.Should().BeGreaterThanOrEqualTo(0);
-        cancelIndex.Should().BeGreaterThan(guardIndex);
+        // The cancel call must be inside the explicit-false guard, so enabling
+        // (true) or an absent value (null) never cancels a running turn.
+        Regex.IsMatch(handlerSource, @"if \(e\.Settings\.AiEnabled is false\)\s*\{\s*CancelTurn\(\);")
+            .Should().BeTrue();
 
         // Disabling must reuse the Cancel button's cancellation path instead of
         // creating a second token source or reaching into the token directly.
