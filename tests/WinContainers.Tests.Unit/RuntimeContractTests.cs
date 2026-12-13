@@ -1517,6 +1517,74 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void AiViewModel_ShouldUseTheAiAssistantPolicyForProviderStatus()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("HasConfiguredProvider = AiAssistantPolicy.IsProviderConfigured(config);");
+        source.Should().NotContain("AiChatService.IsConfigured");
+
+        var statusStart = source.IndexOf("private static string BuildStatusText", StringComparison.Ordinal);
+        statusStart.Should().BeGreaterThanOrEqualTo(0);
+        var statusEnd = source.IndexOf("\n    }", statusStart, StringComparison.Ordinal);
+        statusEnd.Should().BeGreaterThan(statusStart);
+
+        var statusSource = source.Substring(statusStart, statusEnd - statusStart);
+        statusSource.Should().Contain("if (!AiAssistantPolicy.IsProviderConfigured(config))");
+        statusSource.Should().NotContain("AiChatService.IsConfigured");
+    }
+
+    [Fact]
+    public void AiChatService_ShouldNotKeepASeparateProviderConfiguredCheck()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/AiChatService.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().NotContain("IsConfigured");
+    }
+
+    [Fact]
+    public void AiPage_Loaded_ShouldOpenProviderSetupFromTheConfiguredFlag()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml.cs"));
+        var codeBehind = File.ReadAllText(path);
+
+        var loadedStart = codeBehind.IndexOf("private async void AiPage_Loaded", StringComparison.Ordinal);
+        loadedStart.Should().BeGreaterThanOrEqualTo(0);
+        var loadedEnd = codeBehind.IndexOf("\n    }", loadedStart, StringComparison.Ordinal);
+        loadedEnd.Should().BeGreaterThan(loadedStart);
+
+        var loadedSource = codeBehind.Substring(loadedStart, loadedEnd - loadedStart);
+        loadedSource.Should().Contain("_viewModel.Initialize();");
+        loadedSource.Should().Contain("if (!_viewModel.HasConfiguredProvider)");
+        loadedSource.Should().Contain("await ShowSetupDialogAsync();");
+    }
+
+    [Fact]
+    public void AiPage_ConfigureButton_ShouldAlwaysOpenProviderSetup()
+    {
+        var pagePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml"));
+        var codeBehindPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml.cs"));
+        var xaml = File.ReadAllText(pagePath);
+        var codeBehind = File.ReadAllText(codeBehindPath);
+
+        xaml.Should().Contain("x:Name=\"SettingsButton\" Content=\"Configure\" Click=\"SettingsButton_Click\"");
+        codeBehind.Should().Contain(
+            "private async void SettingsButton_Click(object sender, RoutedEventArgs e) => await ShowSetupDialogAsync();");
+    }
+
+    [Fact]
     public void Startup_ShouldMigrateAiEnabledOnlyWhenItIsAbsent()
     {
         var settingsPath = Path.GetFullPath(Path.Combine(

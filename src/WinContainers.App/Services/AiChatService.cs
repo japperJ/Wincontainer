@@ -60,9 +60,6 @@ public sealed class AiChatService
         _settingsService.Save(settings);
     }
 
-    public static bool IsConfigured(AiProviderConfig config) =>
-        !string.IsNullOrWhiteSpace(config.Endpoint) && !string.IsNullOrWhiteSpace(config.Model);
-
     public ContainerAgent CreateAgent(IAgentObserver observer)
     {
         ArgumentNullException.ThrowIfNull(observer);

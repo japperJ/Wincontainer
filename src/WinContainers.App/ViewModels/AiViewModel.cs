@@ -141,7 +141,7 @@ public sealed class AiViewModel : ViewModelBase
     public void RefreshStatus()
     {
         var config = _ai.LoadConfig();
-        HasConfiguredProvider = AiChatService.IsConfigured(config);
+        HasConfiguredProvider = AiAssistantPolicy.IsProviderConfigured(config);
         ProviderStatus = BuildStatusText(config);
     }
 
@@ -479,7 +479,7 @@ public sealed class AiViewModel : ViewModelBase
 
     private static string BuildStatusText(AiProviderConfig config)
     {
-        if (!AiChatService.IsConfigured(config))
+        if (!AiAssistantPolicy.IsProviderConfigured(config))
         {
             return "Not configured";
         }
