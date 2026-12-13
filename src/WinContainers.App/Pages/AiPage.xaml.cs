@@ -194,11 +194,11 @@ public sealed partial class AiPage : Page
         var endpointBox = new TextBox
         {
             Header = "Endpoint",
-            Text = "https://api.openai.com/v1",
+            Text = AiProviderConfig.DefaultEndpoint,
             PlaceholderText = "https://.../v1",
             Width = 320
         };
-        var modelBox = new TextBox { Header = "Model", Text = "gpt-4o-mini", Width = 320 };
+        var modelBox = new TextBox { Header = "Model", Text = AiProviderConfig.DefaultModel, Width = 320 };
         var keyBox = new PasswordBox
         {
             Header = "API key",
@@ -306,8 +306,8 @@ public sealed partial class AiPage : Page
             : new AiProviderConfig
             {
                 Kind = AiProviderKind.OpenAiCompatible,
-                Endpoint = string.IsNullOrWhiteSpace(endpointBox.Text) ? "https://api.openai.com/v1" : endpointBox.Text.Trim(),
-                Model = string.IsNullOrWhiteSpace(modelBox.Text) ? "gpt-4o-mini" : modelBox.Text.Trim(),
+                Endpoint = string.IsNullOrWhiteSpace(endpointBox.Text) ? AiProviderConfig.DefaultEndpoint : endpointBox.Text.Trim(),
+                Model = string.IsNullOrWhiteSpace(modelBox.Text) ? AiProviderConfig.DefaultModel : modelBox.Text.Trim(),
                 ApiKey = string.IsNullOrWhiteSpace(keyBox.Password) ? null : keyBox.Password,
             };
 

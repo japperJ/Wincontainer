@@ -37,6 +37,7 @@ public sealed class AiViewModel : ViewModelBase
     private string? _input;
     private string _providerStatus = "Not configured";
     private bool _hasConfiguredProvider;
+    private bool _aiEnabled;
 
     public AiViewModel(
         AiChatService ai,
@@ -50,6 +51,7 @@ public sealed class AiViewModel : ViewModelBase
         _output = output;
         _history = history;
         _settings = settings;
+        _aiEnabled = settings.Load().AiEnabled ?? false;
         _settings.SettingsSaved += OnSettingsSaved;
         _dispatcher = DispatcherQueue.GetForCurrentThread() ?? App.DispatcherQueue;
     }
@@ -58,11 +60,21 @@ public sealed class AiViewModel : ViewModelBase
     /// Turning the In-App Assistant off stops whichever turn is streaming or
     /// waiting for a destructive-action confirmation, through the same
     /// cancellation path as the Cancel button. An in-progress Ollama install
-    /// uses its own token and is deliberately left running.
+    /// uses its own token and is deliberately left running. Only an explicit
+    /// true-to-false transition cancels; a save that merely clears the panel
+    /// flag, or any save while the assistant is already off, is ignored.
     /// </summary>
     private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)
     {
-        if (e.Settings.AiEnabled is false)
+        if (e.Settings.AiEnabled is not bool enabled)
+        {
+            return;
+        }
+
+        var wasEnabled = _aiEnabled;
+        _aiEnabled = enabled;
+
+        if (wasEnabled && !enabled)
         {
             CancelTurn();
         }
@@ -186,7 +198,7 @@ public sealed class AiViewModel : ViewModelBase
         {
             var result = await Task.Run(() => agent.RunTurnAsync(history, text, _cts.Token));
             FinishTurn(result);
-            SaveHistory(history);
+            SaveHistory(BuildHistory());
         }
         catch (OperationCanceledException)
         {

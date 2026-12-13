@@ -1276,6 +1276,7 @@ public class RuntimeContractTests
         var source = File.ReadAllText(path);
 
         source.Should().Contain("AiAssistantPolicy.Decide(_settings.AiEnabled, evidence)");
+        source.Should().Contain("AiChatService.ToProviderConfig(_settings)");
         source.Should().Contain("ToggleAiPanelButton.Visibility = decision.EntryPointAvailable");
         source.Should().Contain("ApplyAiPanelState(decision.ShouldRestorePanel, persist: false)");
         source.Should().Contain("if (!decision.Enabled)");
@@ -1333,16 +1334,36 @@ public class RuntimeContractTests
         handlerEnd.Should().BeGreaterThan(handlerStart);
 
         var handlerSource = source.Substring(handlerStart, handlerEnd - handlerStart);
-        // The cancel call must be inside the explicit-false guard, so enabling
-        // (true) or an absent value (null) never cancels a running turn.
-        Regex.IsMatch(handlerSource, @"if \(e\.Settings\.AiEnabled is false\)\s*\{\s*CancelTurn\(\);")
+        // The cancel call must sit behind the true-to-false transition guard: an
+        // absent value (null) returns early and enabling (true) never cancels.
+        handlerSource.Should().Contain("if (e.Settings.AiEnabled is not bool enabled)");
+        handlerSource.Should().Contain("_aiEnabled = enabled;");
+        Regex.IsMatch(handlerSource, @"if \(wasEnabled && !enabled\)\s*\{\s*CancelTurn\(\);")
             .Should().BeTrue();
+
+        // The last known value starts from the persisted setting, so the first
+        // disable after launch is still recognised as a transition.
+        source.Should().Contain("_aiEnabled = settings.Load().AiEnabled ?? false;");
 
         // Disabling must reuse the Cancel button's cancellation path instead of
         // creating a second token source or reaching into the token directly.
         handlerSource.Should().NotContain("_cts");
         handlerSource.Should().NotContain("CancellationTokenSource");
         Regex.Matches(handlerSource, @"\bCancelTurn\(\)", RegexOptions.None).Count.Should().Be(1);
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldBeRegisteredAsASingleton()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/App.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        // The view model subscribes to the app-lifetime settings event, so one
+        // instance must live for the app lifetime instead of leaking per resolve.
+        source.Should().Contain("services.AddSingleton<AiViewModel>();");
+        source.Should().NotContain("AddTransient<AiViewModel>");
     }
 
     [Fact]
@@ -1402,9 +1423,20 @@ public class RuntimeContractTests
         sendEnd.Should().BeGreaterThan(sendStart);
         var sendSource = source.Substring(sendStart, sendEnd - sendStart);
 
-        // The success path keeps saving the agent's completed history.
+        // The success path persists the visible conversation after the final
+        // assistant text has been placed in the message list. The pre-turn
+        // agent history does not contain that reply, so saving it would lose it.
         sendSource.Should().Contain("FinishTurn(result);");
-        sendSource.Should().Contain("SaveHistory(history);");
+        sendSource.Should().Contain("SaveHistory(BuildHistory());");
+        sendSource.Should().NotContain("SaveHistory(history);");
+
+        var successEnd = sendSource.IndexOf("catch (OperationCanceledException)", StringComparison.Ordinal);
+        successEnd.Should().BeGreaterThan(0);
+        var successSource = sendSource[..successEnd];
+        var successFinishIndex = successSource.IndexOf("FinishTurn(result);", StringComparison.Ordinal);
+        var successSaveIndex = successSource.IndexOf("SaveHistory(BuildHistory());", StringComparison.Ordinal);
+        successFinishIndex.Should().BeGreaterThanOrEqualTo(0);
+        successSaveIndex.Should().BeGreaterThan(successFinishIndex);
 
         var cancelStart = sendSource.IndexOf("catch (OperationCanceledException)", StringComparison.Ordinal);
         cancelStart.Should().BeGreaterThanOrEqualTo(0);
@@ -1606,6 +1638,7 @@ public class RuntimeContractTests
         var migrationSource = appSource.Substring(methodStart, methodEnd - methodStart);
         migrationSource.Should().Contain("if (settings.AiEnabled is not null)");
         migrationSource.Should().Contain("return;");
+        migrationSource.Should().Contain("AiChatService.ToProviderConfig(settings)");
         migrationSource.Should().Contain("AiAssistantPolicy.ResolveEnabled(null, evidence)");
         migrationSource.Should().Contain("settings.AiEnabled = enabled;");
         migrationSource.Should().Contain("settings.ShowAiPanel = false;");

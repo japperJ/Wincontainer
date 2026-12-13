@@ -17,14 +17,20 @@ public enum AiProviderKind
 /// </summary>
 public sealed class AiProviderConfig
 {
+    /// <summary>The shipped default endpoint used when no endpoint is configured.</summary>
+    public const string DefaultEndpoint = "https://api.openai.com/v1";
+
+    /// <summary>The shipped default model used when no model is configured.</summary>
+    public const string DefaultModel = "gpt-4o-mini";
+
     /// <summary>Which backend kind this configuration represents.</summary>
     public AiProviderKind Kind { get; set; } = AiProviderKind.OpenAiCompatible;
 
     /// <summary>Base endpoint including the /v1 path, e.g. https://api.openai.com/v1 or http://localhost:11434/v1.</summary>
-    public string Endpoint { get; set; } = "https://api.openai.com/v1";
+    public string Endpoint { get; set; } = DefaultEndpoint;
 
     /// <summary>Model identifier, e.g. gpt-4o-mini or qwen2.5:3b.</summary>
-    public string Model { get; set; } = "gpt-4o-mini";
+    public string Model { get; set; } = DefaultModel;
 
     /// <summary>Optional API key. Not needed for local Ollama.</summary>
     public string? ApiKey { get; set; }

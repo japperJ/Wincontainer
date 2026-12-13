@@ -30,19 +30,27 @@ public sealed class AiChatService
     public string ComposeDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WinContainers", "compose");
 
-    public AiProviderConfig LoadConfig()
+    public AiProviderConfig LoadConfig() => ToProviderConfig(_settingsService.Load());
+
+    /// <summary>
+    /// The one mapping from persisted settings to a provider configuration. Startup
+    /// migration and the shell's policy decision use it too, so blank values and
+    /// provider-kind parsing behave the same everywhere.
+    /// </summary>
+    public static AiProviderConfig ToProviderConfig(AppSettings settings)
     {
-        var settings = _settingsService.Load();
+        ArgumentNullException.ThrowIfNull(settings);
+
         return new AiProviderConfig
         {
             Kind = Enum.TryParse<AiProviderKind>(settings.AiProviderKind, ignoreCase: true, out var kind)
                 ? kind
                 : AiProviderKind.OpenAiCompatible,
             Endpoint = string.IsNullOrWhiteSpace(settings.AiEndpoint)
-                ? "https://api.openai.com/v1"
+                ? AiProviderConfig.DefaultEndpoint
                 : settings.AiEndpoint,
             Model = string.IsNullOrWhiteSpace(settings.AiModel)
-                ? "gpt-4o-mini"
+                ? AiProviderConfig.DefaultModel
                 : settings.AiModel,
             ApiKey = settings.AiApiKey,
             ConfirmDestructiveActions = settings.AiConfirmDestructiveActions,

@@ -1,3 +1,4 @@
+using WinContainers.AI;
 using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers_App.Services;
@@ -207,14 +208,14 @@ public partial class SettingsViewModel : ViewModelBase
         set => SetProperty(ref _aiEnabled, value);
     }
 
-    private string _aiEndpoint = "https://api.openai.com/v1";
+    private string _aiEndpoint = AiProviderConfig.DefaultEndpoint;
     public string AiEndpoint
     {
         get => _aiEndpoint;
         set => SetProperty(ref _aiEndpoint, value);
     }
 
-    private string _aiModel = "gpt-4o-mini";
+    private string _aiModel = AiProviderConfig.DefaultModel;
     public string AiModel
     {
         get => _aiModel;
@@ -280,8 +281,8 @@ public partial class SettingsViewModel : ViewModelBase
                 ? "Ollama"
                 : "OpenAiCompatible";
             AiEnabled = settings.AiEnabled ?? false;
-            AiEndpoint = string.IsNullOrWhiteSpace(settings.AiEndpoint) ? "https://api.openai.com/v1" : settings.AiEndpoint;
-            AiModel = string.IsNullOrWhiteSpace(settings.AiModel) ? "gpt-4o-mini" : settings.AiModel;
+            AiEndpoint = string.IsNullOrWhiteSpace(settings.AiEndpoint) ? AiProviderConfig.DefaultEndpoint : settings.AiEndpoint;
+            AiModel = string.IsNullOrWhiteSpace(settings.AiModel) ? AiProviderConfig.DefaultModel : settings.AiModel;
             AiApiKey = settings.AiApiKey;
             AiConfirmDestructiveActions = settings.AiConfirmDestructiveActions;
             McpDestructiveConfirmationEnabled = settings.McpDestructiveConfirmationEnabled;
@@ -355,8 +356,8 @@ public partial class SettingsViewModel : ViewModelBase
         settings.AiProviderKind = string.Equals(AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
             ? "Ollama"
             : "OpenAiCompatible";
-        settings.AiEndpoint = string.IsNullOrWhiteSpace(AiEndpoint) ? "https://api.openai.com/v1" : AiEndpoint.Trim();
-        settings.AiModel = string.IsNullOrWhiteSpace(AiModel) ? "gpt-4o-mini" : AiModel.Trim();
+        settings.AiEndpoint = string.IsNullOrWhiteSpace(AiEndpoint) ? AiProviderConfig.DefaultEndpoint : AiEndpoint.Trim();
+        settings.AiModel = string.IsNullOrWhiteSpace(AiModel) ? AiProviderConfig.DefaultModel : AiModel.Trim();
         settings.AiApiKey = AiApiKey;
         settings.AiConfirmDestructiveActions = AiConfirmDestructiveActions;
         settings.McpDestructiveConfirmationEnabled = McpDestructiveConfirmationEnabled;

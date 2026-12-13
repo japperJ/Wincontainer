@@ -24,8 +24,11 @@ public sealed record AiAssistantDecision(
 /// </summary>
 public static class AiAssistantPolicy
 {
-    public const string DefaultEndpoint = "https://api.openai.com/v1";
-    public const string DefaultModel = "gpt-4o-mini";
+    /// <summary>Alias of the canonical provider default, kept for policy callers and tests.</summary>
+    public const string DefaultEndpoint = AiProviderConfig.DefaultEndpoint;
+
+    /// <summary>Alias of the canonical provider default, kept for policy callers and tests.</summary>
+    public const string DefaultModel = AiProviderConfig.DefaultModel;
 
     /// <summary>
     /// True when the user has evidence of prior use: a configured provider,

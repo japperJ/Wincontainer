@@ -93,7 +93,7 @@ public partial class App : Application
         services.AddTransient<ImagesViewModel>();
         services.AddTransient<SettingsViewModel>();
         services.AddTransient<TerminalViewModel>();
-        services.AddTransient<AiViewModel>();
+        services.AddSingleton<AiViewModel>();
         services.AddSingleton<QuickActionsViewModel>();
         services.AddTransient<OverviewViewModel>();
         services.AddTransient<OnboardingViewModel>();
@@ -210,16 +210,7 @@ public partial class App : Application
             return;
         }
 
-        var provider = new AiProviderConfig
-        {
-            Kind = string.Equals(settings.AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
-                ? AiProviderKind.Ollama
-                : AiProviderKind.OpenAiCompatible,
-            Endpoint = settings.AiEndpoint,
-            Model = settings.AiModel,
-            ApiKey = settings.AiApiKey,
-            ConfirmDestructiveActions = settings.AiConfirmDestructiveActions,
-        };
+        var provider = AiChatService.ToProviderConfig(settings);
         var evidence = new AiAssistantEvidence(provider, chatHistory.Load().Count > 0, settings.ShowAiPanel);
 
         var enabled = AiAssistantPolicy.ResolveEnabled(null, evidence);

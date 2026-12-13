@@ -189,16 +189,7 @@ public sealed partial class MainWindow : Window
 
     private AiAssistantDecision ResolveAiAssistantDecision()
     {
-        var provider = new AiProviderConfig
-        {
-            Kind = string.Equals(_settings.AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
-                ? AiProviderKind.Ollama
-                : AiProviderKind.OpenAiCompatible,
-            Endpoint = _settings.AiEndpoint,
-            Model = _settings.AiModel,
-            ApiKey = _settings.AiApiKey,
-            ConfirmDestructiveActions = _settings.AiConfirmDestructiveActions,
-        };
+        var provider = AiChatService.ToProviderConfig(_settings);
         var evidence = new AiAssistantEvidence(provider, _chatHistory.Load().Count > 0, _settings.ShowAiPanel);
         return AiAssistantPolicy.Decide(_settings.AiEnabled, evidence);
     }
