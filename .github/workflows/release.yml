@@ -11,23 +11,31 @@ jobs:
   build-release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Build and test
-        run: |
-          dotnet build WinContainers.slnx -c Release --nologo -v q
-          dotnet test tests/WinContainers.Tests.Unit/WinContainers.Tests.Unit.csproj -c Release --nologo -v q
+      # Each command needs its own step: pwsh reports only the last command's
+      # exit code, so grouping them would let earlier failures pass the job.
+      - name: Build solution (Release)
+        run: dotnet build WinContainers.slnx -c Release --nologo -v q
+      - name: Run unit tests
+        run: dotnet test tests/WinContainers.Tests.Unit/WinContainers.Tests.Unit.csproj -c Release --no-build --nologo -v q
+      - name: Run integration tests
+        run: dotnet test tests/WinContainers.Tests.Integration/WinContainers.Tests.Integration.csproj -c Release --no-build --nologo -v q
+      - name: Run Playwright tests
+        run: dotnet test tests/WinContainers.Tests.Playwright/WinContainers.Tests.Playwright.csproj -c Release --no-build --nologo -v q
       - name: Build release artifacts
         shell: pwsh
         run: |
           $tag = '${{ github.ref_name }}'
           $channel = if ($tag -match '-') { 'Beta' } else { 'Stable' }
           ./tools/build-release.ps1 -Version $tag.Substring(1) -Channel $channel
-          ./tools/test-release-contracts.ps1 -PolicyPath ./update-policy.json
+      - name: Test release contracts
+        shell: pwsh
+        run: ./tools/test-release-contracts.ps1 -PolicyPath ./update-policy.json
       - uses: actions/upload-artifact@v4
         with:
           name: WinContainers-${{ github.ref_name }}
