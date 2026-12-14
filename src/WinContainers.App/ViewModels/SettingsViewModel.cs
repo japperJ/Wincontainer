@@ -376,13 +376,17 @@ public partial class SettingsViewModel : ViewModelBase
         _availableAppUpdate = null;
         try
         {
-            var settings = _settingsService.Load();
             var update = await UpdateService.CheckForUpdatesAsync(UpdateChannel);
-            settings.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
-            _settingsService.Save(settings);
+
+            // Re-read after the network wait so an assistant opt-out (or any other
+            // setting change) made during the check is not overwritten by a stale
+            // snapshot.
+            var latest = _settingsService.Load();
+            latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
+            _settingsService.Save(latest);
             _availableAppUpdate = update;
             AppUpdateAvailable = update is not null && !string.Equals(
-                settings.DeferredUpdateVersion, update.TargetFullRelease.Version.ToString(), StringComparison.OrdinalIgnoreCase);
+                latest.DeferredUpdateVersion, update.TargetFullRelease.Version.ToString(), StringComparison.OrdinalIgnoreCase);
             AppUpdateStatus = AppUpdateAvailable
                 ? $"WinContainers {update!.TargetFullRelease.Version} is available."
                 : $"WinContainers is up to date ({AppVersion}).";

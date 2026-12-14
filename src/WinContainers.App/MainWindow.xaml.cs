@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Navigation;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -186,10 +187,31 @@ public sealed partial class MainWindow : Window
                 NavigateTo("Dashboard");
             }
 
+            // GoBack/GoForward bypass the route guards, so an earlier AI entry
+            // left in either stack could reopen the assistant after opt-out.
+            RemoveAiPagesFromNavigationHistory();
+
             return;
         }
 
         ApplyAiPanelState(decision.ShouldRestorePanel, persist: false);
+    }
+
+    private void RemoveAiPagesFromNavigationHistory()
+    {
+        RemoveAiPages(RootFrame.BackStack);
+        RemoveAiPages(RootFrame.ForwardStack);
+
+        static void RemoveAiPages(IList<PageStackEntry> stack)
+        {
+            for (var i = stack.Count - 1; i >= 0; i--)
+            {
+                if (stack[i].SourcePageType == typeof(AiPage))
+                {
+                    stack.RemoveAt(i);
+                }
+            }
+        }
     }
 
     private AiAssistantDecision ResolveAiAssistantDecision()

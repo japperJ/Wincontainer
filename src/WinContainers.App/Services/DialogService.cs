@@ -22,7 +22,7 @@ public sealed class DialogService : IDialogService
         return await dialog.ShowAsync();
     }
 
-    public async Task<ContentDialogResult> ShowConfirmAsync(string title, string content, string primaryButtonText = "Confirm", string closeButtonText = "Cancel", CancellationToken cancellationToken = default)
+    public async Task<ContentDialogResult> ShowConfirmAsync(string title, string content, string primaryButtonText = "Confirm", string closeButtonText = "Cancel", string? secondaryButtonText = null, CancellationToken cancellationToken = default)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -38,6 +38,11 @@ public sealed class DialogService : IDialogService
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = _xamlRootProvider()
         };
+
+        if (!string.IsNullOrWhiteSpace(secondaryButtonText))
+        {
+            dialog.SecondaryButtonText = secondaryButtonText;
+        }
 
         using var registration = cancellationToken.Register(() =>
         {

@@ -377,8 +377,24 @@ public sealed class AiViewModel : ViewModelBase
             $"The AI assistant wants to run this action. It cannot be undone.\n\n{step.Preview}",
             primaryButtonText: "Allow",
             closeButtonText: "Deny",
+            secondaryButtonText: "Disable AI assistant",
             cancellationToken: ct);
+
+        if (result == ContentDialogResult.Secondary)
+        {
+            DisableAssistant();
+            return false;
+        }
+
         return result == ContentDialogResult.Primary;
+    }
+
+    private void DisableAssistant()
+    {
+        var settings = _settings.Load();
+        settings.AiEnabled = false;
+        settings.ShowAiPanel = false;
+        _settings.Save(settings);
     }
 
     private void FinishTurn(AgentTurnResult result)

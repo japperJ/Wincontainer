@@ -1314,6 +1314,33 @@ public class RuntimeContractTests
         // AiPage Loaded check instead of reusing a detached, stale page.
         gateSource.Should().Contain("AiPanelFrame.Content = null;");
         gateSource.Should().Contain("if (RootFrame.Content is AiPage)");
+        gateSource.Should().Contain("RemoveAiPagesFromNavigationHistory();");
+    }
+
+    [Fact]
+    public void MainWindow_ShouldRemoveAiPageEntriesFromBothNavigationStacksWhenDisabled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("RemoveAiPages(RootFrame.BackStack);");
+        source.Should().Contain("RemoveAiPages(RootFrame.ForwardStack);");
+
+        var helperStart = source.IndexOf(
+            "private void RemoveAiPagesFromNavigationHistory()",
+            StringComparison.Ordinal);
+        helperStart.Should().BeGreaterThanOrEqualTo(0);
+        var helperEnd = source.IndexOf("\n    }", helperStart, StringComparison.Ordinal);
+        helperEnd.Should().BeGreaterThan(helperStart);
+        var helperSource = source.Substring(helperStart, helperEnd - helperStart);
+
+        // GoBack/GoForward bypass the navigate methods, so AI entries must be
+        // purged from both stacks after the current page is redirected.
+        helperSource.Should().Contain("stack[i].SourcePageType == typeof(AiPage)");
+        helperSource.Should().Contain("stack.RemoveAt(i);");
+        helperSource.Should().Contain("for (var i = stack.Count - 1; i >= 0; i--)");
     }
 
     [Fact]
@@ -1694,22 +1721,95 @@ public class RuntimeContractTests
         var dialogInterface = File.ReadAllText(interfacePath);
         var dialogService = File.ReadAllText(servicePath);
 
+        dialogInterface.Should().Contain("string? secondaryButtonText = null");
         dialogInterface.Should().Contain("CancellationToken cancellationToken = default");
         dialogService.Should().Contain("if (cancellationToken.IsCancellationRequested)");
         dialogService.Should().Contain("using var registration = cancellationToken.Register");
         dialogService.Should().Contain("var dispatcherQueue = dialog.DispatcherQueue;");
         dialogService.Should().Contain("dispatcherQueue.TryEnqueue");
         dialogService.Should().Contain("dialog.Hide();");
+        dialogService.Should().Contain("dialog.SecondaryButtonText = secondaryButtonText;");
 
         viewModel.Should().Contain(
             "internal async Task<bool> ConfirmDestructiveAsync(AgentStep step, CancellationToken ct)");
         viewModel.Should().Contain("cancellationToken: ct");
+        viewModel.Should().Contain("secondaryButtonText: \"Disable AI assistant\"");
+        viewModel.Should().Contain("if (result == ContentDialogResult.Secondary)");
         viewModel.Should().Contain("ConfirmAsync(step, tcs, ct)");
         viewModel.Should().Contain(
             "private async Task ConfirmAsync(AgentStep step, TaskCompletionSource<bool> tcs, CancellationToken ct)");
         viewModel.Should().Contain("await _vm.ConfirmDestructiveAsync(step, ct)");
         // The immediate tcs cancellation registration stays in place.
         viewModel.Should().Contain("ct.Register(() => tcs.TrySetResult(false))");
+
+        // The confirmation dialog itself must offer the accessible opt-out, and
+        // choosing it persists the disabled choice so the existing disable path runs.
+        var disableStart = viewModel.IndexOf(
+            "private void DisableAssistant()",
+            StringComparison.Ordinal);
+        disableStart.Should().BeGreaterThanOrEqualTo(0);
+        var disableEnd = viewModel.IndexOf("\n    }", disableStart, StringComparison.Ordinal);
+        disableEnd.Should().BeGreaterThan(disableStart);
+        var disableSource = viewModel.Substring(disableStart, disableEnd - disableStart);
+        disableSource.Should().Contain("settings.AiEnabled = false;");
+        disableSource.Should().Contain("settings.ShowAiPanel = false;");
+        disableSource.Should().Contain("_settings.Save(settings);");
+    }
+
+    [Fact]
+    public void AiChatService_ShouldOnlyReadHistoryWhenTheEnabledValueIsAbsent()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/AiChatService.cs"));
+        var source = File.ReadAllText(path);
+
+        var start = source.IndexOf(
+            "public static AiAssistantEvidence ToEvidence",
+            StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0);
+        var end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start);
+        var evidenceSource = source.Substring(start, end - start);
+
+        // Explicit true/false wins in the policy, so the conversation file must
+        // not be deserialized for every shell save or navigation guard.
+        evidenceSource.Should().Contain(
+            "var hasChatHistory = settings.AiEnabled is null && chatHistory.Load().Count > 0;");
+        evidenceSource.Should().Contain("hasChatHistory,");
+    }
+
+    [Fact]
+    public void SettingsViewModel_CheckAppUpdate_ShouldReReadSettingsAfterTheAwait()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/SettingsViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        var start = source.IndexOf(
+            "public async Task CheckAppUpdateAsync()",
+            StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0);
+        var end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start);
+        var checkSource = source.Substring(start, end - start);
+
+        var awaitIndex = checkSource.IndexOf(
+            "await UpdateService.CheckForUpdatesAsync(UpdateChannel);",
+            StringComparison.Ordinal);
+        var reloadIndex = checkSource.IndexOf(
+            "var latest = _settingsService.Load();",
+            StringComparison.Ordinal);
+        var saveIndex = checkSource.IndexOf(
+            "_settingsService.Save(latest);",
+            StringComparison.Ordinal);
+        awaitIndex.Should().BeGreaterThanOrEqualTo(0);
+        reloadIndex.Should().BeGreaterThan(awaitIndex);
+        saveIndex.Should().BeGreaterThan(reloadIndex);
+        checkSource.Should().Contain("latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;");
+        checkSource.Should().Contain("latest.DeferredUpdateVersion");
+        checkSource.Should().NotContain("_settingsService.Save(settings);");
     }
 
     [Fact]

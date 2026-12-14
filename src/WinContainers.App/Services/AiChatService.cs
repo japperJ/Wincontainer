@@ -66,9 +66,14 @@ public sealed class AiChatService
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(chatHistory);
 
+        // History is only evidence when the stored value is absent. An explicit
+        // true or false wins, so avoid reading and deserializing a potentially
+        // large conversation on every shell settings notification or navigation.
+        var hasChatHistory = settings.AiEnabled is null && chatHistory.Load().Count > 0;
+
         return new AiAssistantEvidence(
             ToProviderConfig(settings),
-            chatHistory.Load().Count > 0,
+            hasChatHistory,
             settings.ShowAiPanel);
     }
 
