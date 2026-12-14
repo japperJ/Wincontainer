@@ -5,10 +5,12 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Navigation;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Windows.Graphics;
+using WinContainers.AI;
 using WinContainers.Core;
 using WinContainers_App.Pages;
 using WinContainers_App.Services;
@@ -34,7 +36,8 @@ public sealed partial class MainWindow : Window
     private readonly INavigationService _navigation;
     private readonly IOutputService _output;
     private readonly AppSettingsService _settingsService;
-    private readonly AppSettings _settings;
+    private readonly ChatHistoryStore _chatHistory;
+    private AppSettings _settings;
     private nint _mainHwnd;
 
     public bool IsRunningAsAdmin { get; }
@@ -53,6 +56,8 @@ public sealed partial class MainWindow : Window
 
         _settingsService = App.Services.GetRequiredService<AppSettingsService>();
         _settings = _settingsService.Load();
+        _chatHistory = App.Services.GetRequiredService<ChatHistoryStore>();
+        _settingsService.SettingsSaved += OnSettingsSaved;
 
         System.Diagnostics.Debug.WriteLine($"[MainWindow] IsRunningAsAdmin={IsRunningAsAdmin}");
 
@@ -80,7 +85,7 @@ public sealed partial class MainWindow : Window
 
         RootNavigation.SelectedItem = RootNavigation.MenuItems.OfType<NavigationViewItem>().First();
         NavigateTo("Dashboard");
-        ApplyAiPanelState(_settings.ShowAiPanel, persist: false);
+        ApplyAiAssistantGate();
 
         _mainHwnd = hwnd;
 
@@ -127,6 +132,111 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)
+    {
+        // Saves can originate from background work (for example the startup update
+        // check), so always apply the reloaded snapshot on the window's thread.
+        var dispatcherQueue = DispatcherQueue;
+        if (dispatcherQueue is null)
+        {
+            return;
+        }
+
+        if (dispatcherQueue.HasThreadAccess)
+        {
+            // UI-thread saves must apply immediately; the queued path can be
+            // deferred while a modal dialog's message loop is unwinding.
+            ApplySavedSettings();
+            return;
+        }
+
+        dispatcherQueue.TryEnqueue(ApplySavedSettings);
+    }
+
+    private void ApplySavedSettings()
+    {
+        _settings = _settingsService.Load();
+        _settings.AiPanelWidth = NormalizeAiPanelWidth(_settings.AiPanelWidth);
+        ApplyAiAssistantGate();
+    }
+
+    /// <summary>
+    /// The one decision path for every In-App Assistant surface in the shell. It hides
+    /// or shows the sidebar entry point, restores the panel only when the policy allows
+    /// it, and clears stale state while the assistant is off.
+    /// </summary>
+    private void ApplyAiAssistantGate()
+    {
+        var decision = ResolveAiAssistantDecision();
+
+        ToggleAiPanelButton.Visibility = decision.EntryPointAvailable
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if (!decision.Enabled)
+        {
+            if (_settings.ShowAiPanel)
+            {
+                // Clear the saved open state in the same pass so a stale panel cannot
+                // spring back the next time the assistant is enabled.
+                _settings.ShowAiPanel = false;
+                _settingsService.Save(_settings);
+            }
+
+            ApplyAiPanelState(false, persist: false);
+
+            // Release the loaded panel page as well. A fresh AiPage on the next
+            // enable open runs its Loaded setup check and unsubscribes on Unload.
+            AiPanelFrame.Content = null;
+
+            if (RootFrame.Content is AiPage)
+            {
+                RootNavigation.SelectedItem = RootNavigation.MenuItems.OfType<NavigationViewItem>().First();
+                NavigateTo("Dashboard");
+            }
+
+            // GoBack/GoForward bypass the route guards, so an earlier AI entry
+            // left in either stack could reopen the assistant after opt-out.
+            RemoveAiPagesFromNavigationHistory();
+            SyncAiSettingsPage();
+            return;
+        }
+
+        ApplyAiPanelState(decision.ShouldRestorePanel, persist: false);
+        SyncAiSettingsPage();
+    }
+
+    private void SyncAiSettingsPage()
+    {
+        if (RootFrame.Content is SettingsPage settingsPage)
+        {
+            settingsPage.RefreshAiState();
+        }
+    }
+
+    private void RemoveAiPagesFromNavigationHistory()
+    {
+        RemoveAiPages(RootFrame.BackStack);
+        RemoveAiPages(RootFrame.ForwardStack);
+
+        static void RemoveAiPages(IList<PageStackEntry> stack)
+        {
+            for (var i = stack.Count - 1; i >= 0; i--)
+            {
+                if (stack[i].SourcePageType == typeof(AiPage))
+                {
+                    stack.RemoveAt(i);
+                }
+            }
+        }
+    }
+
+    private AiAssistantDecision ResolveAiAssistantDecision()
+    {
+        var evidence = AiChatService.ToEvidence(_settings, _chatHistory);
+        return AiAssistantPolicy.Decide(_settings.AiEnabled, evidence);
+    }
+
     private void LogLevelFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         _minLogLevel = (LogLevelFilter.SelectedItem as string) switch
@@ -153,6 +263,11 @@ public sealed partial class MainWindow : Window
 
     private void ToggleAiPanelButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!ResolveAiAssistantDecision().EntryPointAvailable)
+        {
+            return;
+        }
+
         SetAiPanelOpen(!_settings.ShowAiPanel);
     }
 
@@ -250,6 +365,12 @@ public sealed partial class MainWindow : Window
 
     private void NavigateTo(string tag)
     {
+        if (tag == "AI" && !ResolveAiAssistantDecision().EntryPointAvailable)
+        {
+            // The In-App Assistant has no internal route while it is disabled.
+            tag = "Dashboard";
+        }
+
         Type pageType = tag switch
         {
             "Dashboard" or "Overview" or "Containers" or "Images" or "CreateContainer" or "TemplateCatalog" or "Compose" or "Volumes" or "Networks" => typeof(DashboardPage),
@@ -304,7 +425,15 @@ public sealed partial class MainWindow : Window
         };
 
     public void NavigateToPage(Type pageType, object? parameter = null)
-        => RootFrame.Navigate(pageType, parameter);
+    {
+        if (pageType == typeof(AiPage) && !ResolveAiAssistantDecision().EntryPointAvailable)
+        {
+            NavigateTo("Dashboard");
+            return;
+        }
+
+        RootFrame.Navigate(pageType, parameter);
+    }
 
     public void NavigateToMainContent()
     {

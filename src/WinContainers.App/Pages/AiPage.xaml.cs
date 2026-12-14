@@ -1,3 +1,5 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
@@ -21,21 +23,39 @@ public sealed partial class AiPage : Page
         _viewModel = ViewModelLocator.AiViewModel;
         MessageList.ItemsSource = _viewModel.Messages;
 
-        _viewModel.Messages.CollectionChanged += (_, _) => ScrollToBottom();
-        _viewModel.PropertyChanged += (_, _) => UpdateUiState();
+        _viewModel.Messages.CollectionChanged += OnMessagesCollectionChanged;
+        _viewModel.PropertyChanged += OnViewModelPropertyChanged;
 
         Loaded += AiPage_Loaded;
+        Unloaded += AiPage_Unloaded;
     }
 
     private async void AiPage_Loaded(object sender, RoutedEventArgs e)
     {
         _viewModel.Initialize();
+        // The view model is a singleton and Initialize is a no-op after the first
+        // load, so refresh the policy-derived status on every fresh page load.
+        _viewModel.RefreshStatus();
         UpdateUiState();
-        if (!_viewModel.HasConfiguredProvider)
+        if (_viewModel.ProviderSetupRequired)
         {
             await ShowSetupDialogAsync();
         }
     }
+
+    private void AiPage_Unloaded(object sender, RoutedEventArgs e)
+    {
+        // The view model is a singleton; the page must not stay rooted through it
+        // once the shell releases the panel content.
+        _viewModel.Messages.CollectionChanged -= OnMessagesCollectionChanged;
+        _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+    }
+
+    private void OnMessagesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => ScrollToBottom();
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        => UpdateUiState();
 
     private void UpdateUiState()
     {
@@ -194,11 +214,11 @@ public sealed partial class AiPage : Page
         var endpointBox = new TextBox
         {
             Header = "Endpoint",
-            Text = "https://api.openai.com/v1",
+            Text = AiProviderConfig.DefaultEndpoint,
             PlaceholderText = "https://.../v1",
             Width = 320
         };
-        var modelBox = new TextBox { Header = "Model", Text = "gpt-4o-mini", Width = 320 };
+        var modelBox = new TextBox { Header = "Model", Text = AiProviderConfig.DefaultModel, Width = 320 };
         var keyBox = new PasswordBox
         {
             Header = "API key",
@@ -306,8 +326,8 @@ public sealed partial class AiPage : Page
             : new AiProviderConfig
             {
                 Kind = AiProviderKind.OpenAiCompatible,
-                Endpoint = string.IsNullOrWhiteSpace(endpointBox.Text) ? "https://api.openai.com/v1" : endpointBox.Text.Trim(),
-                Model = string.IsNullOrWhiteSpace(modelBox.Text) ? "gpt-4o-mini" : modelBox.Text.Trim(),
+                Endpoint = string.IsNullOrWhiteSpace(endpointBox.Text) ? AiProviderConfig.DefaultEndpoint : endpointBox.Text.Trim(),
+                Model = string.IsNullOrWhiteSpace(modelBox.Text) ? AiProviderConfig.DefaultModel : modelBox.Text.Trim(),
                 ApiKey = string.IsNullOrWhiteSpace(keyBox.Password) ? null : keyBox.Password,
             };
 

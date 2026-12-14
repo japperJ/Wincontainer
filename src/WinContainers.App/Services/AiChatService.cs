@@ -30,23 +30,51 @@ public sealed class AiChatService
     public string ComposeDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WinContainers", "compose");
 
-    public AiProviderConfig LoadConfig()
+    public AiProviderConfig LoadConfig() => ToProviderConfig(_settingsService.Load());
+
+    /// <summary>
+    /// The one mapping from persisted settings to a provider configuration. Startup
+    /// migration and the shell's policy decision use it too, so blank values and
+    /// provider-kind parsing behave the same everywhere.
+    /// </summary>
+    public static AiProviderConfig ToProviderConfig(AppSettings settings)
     {
-        var settings = _settingsService.Load();
+        ArgumentNullException.ThrowIfNull(settings);
+
         return new AiProviderConfig
         {
             Kind = Enum.TryParse<AiProviderKind>(settings.AiProviderKind, ignoreCase: true, out var kind)
                 ? kind
                 : AiProviderKind.OpenAiCompatible,
             Endpoint = string.IsNullOrWhiteSpace(settings.AiEndpoint)
-                ? "https://api.openai.com/v1"
+                ? AiProviderConfig.DefaultEndpoint
                 : settings.AiEndpoint,
             Model = string.IsNullOrWhiteSpace(settings.AiModel)
-                ? "gpt-4o-mini"
+                ? AiProviderConfig.DefaultModel
                 : settings.AiModel,
             ApiKey = settings.AiApiKey,
             ConfirmDestructiveActions = settings.AiConfirmDestructiveActions,
         };
+    }
+
+    /// <summary>
+    /// The one evidence set for the assistant policy: the persisted provider,
+    /// whether chat history exists, and whether the panel was left open.
+    /// </summary>
+    public static AiAssistantEvidence ToEvidence(AppSettings settings, ChatHistoryStore chatHistory)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(chatHistory);
+
+        // History is only evidence when the stored value is absent. An explicit
+        // true or false wins, so avoid reading and deserializing a potentially
+        // large conversation on every shell settings notification or navigation.
+        var hasChatHistory = settings.AiEnabled is null && chatHistory.Load().Count > 0;
+
+        return new AiAssistantEvidence(
+            ToProviderConfig(settings),
+            hasChatHistory,
+            settings.ShowAiPanel);
     }
 
     public void SaveConfig(AiProviderConfig config)
@@ -59,9 +87,6 @@ public sealed class AiChatService
         settings.AiConfirmDestructiveActions = config.ConfirmDestructiveActions;
         _settingsService.Save(settings);
     }
-
-    public static bool IsConfigured(AiProviderConfig config) =>
-        !string.IsNullOrWhiteSpace(config.Endpoint) && !string.IsNullOrWhiteSpace(config.Model);
 
     public ContainerAgent CreateAgent(IAgentObserver observer)
     {

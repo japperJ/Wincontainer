@@ -23,6 +23,7 @@ public sealed class AiViewModel : ViewModelBase
     private readonly IDialogService _dialogs;
     private readonly IOutputService _output;
     private readonly ChatHistoryStore _history;
+    private readonly AppSettingsService _settings;
     private readonly DispatcherQueue _dispatcher;
 
     public ObservableCollection<object> Messages { get; } = [];
@@ -36,14 +37,48 @@ public sealed class AiViewModel : ViewModelBase
     private string? _input;
     private string _providerStatus = "Not configured";
     private bool _hasConfiguredProvider;
+    private bool _providerSetupRequired;
+    private bool _aiEnabled;
 
-    public AiViewModel(AiChatService ai, IDialogService dialogs, IOutputService output, ChatHistoryStore history)
+    public AiViewModel(
+        AiChatService ai,
+        IDialogService dialogs,
+        IOutputService output,
+        ChatHistoryStore history,
+        AppSettingsService settings)
     {
         _ai = ai;
         _dialogs = dialogs;
         _output = output;
         _history = history;
+        _settings = settings;
+        _aiEnabled = settings.Load().AiEnabled ?? false;
+        _settings.SettingsSaved += OnSettingsSaved;
         _dispatcher = DispatcherQueue.GetForCurrentThread() ?? App.DispatcherQueue;
+    }
+
+    /// <summary>
+    /// Turning the In-App Assistant off stops whichever turn is streaming or
+    /// waiting for a destructive-action confirmation, through the same
+    /// cancellation path as the Cancel button. An in-progress Ollama install
+    /// uses its own token and is deliberately left running. Only an explicit
+    /// true-to-false transition cancels; a save that merely clears the panel
+    /// flag, or any save while the assistant is already off, is ignored.
+    /// </summary>
+    private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)
+    {
+        if (e.Settings.AiEnabled is not bool enabled)
+        {
+            return;
+        }
+
+        var wasEnabled = _aiEnabled;
+        _aiEnabled = enabled;
+
+        if (wasEnabled && !enabled)
+        {
+            CancelTurn();
+        }
     }
 
     public bool IsInitialized { get; private set; }
@@ -91,6 +126,13 @@ public sealed class AiViewModel : ViewModelBase
         private set => SetProperty(ref _hasConfiguredProvider, value);
     }
 
+    /// <summary>True when the assistant is enabled but the provider is not usable yet.</summary>
+    public bool ProviderSetupRequired
+    {
+        get => _providerSetupRequired;
+        private set => SetProperty(ref _providerSetupRequired, value);
+    }
+
     public void Initialize()
     {
         if (IsInitialized)
@@ -118,8 +160,12 @@ public sealed class AiViewModel : ViewModelBase
 
     public void RefreshStatus()
     {
-        var config = _ai.LoadConfig();
-        HasConfiguredProvider = AiChatService.IsConfigured(config);
+        var settings = _settings.Load();
+        var config = AiChatService.ToProviderConfig(settings);
+        var evidence = AiChatService.ToEvidence(settings, _history);
+        HasConfiguredProvider = AiAssistantPolicy.IsProviderConfigured(config);
+        ProviderSetupRequired =
+            AiAssistantPolicy.Decide(settings.AiEnabled, evidence).ProviderSetupRequired;
         ProviderStatus = BuildStatusText(config);
     }
 
@@ -164,11 +210,16 @@ public sealed class AiViewModel : ViewModelBase
         {
             var result = await Task.Run(() => agent.RunTurnAsync(history, text, _cts.Token));
             FinishTurn(result);
-            SaveHistory(history);
+            SaveHistory(BuildHistory());
         }
         catch (OperationCanceledException)
         {
             FinishTurn(new AgentTurnResult { Cancelled = true });
+
+            // The agent's history never receives streamed text from an unfinished
+            // reply, so persist the partial transcript from the UI messages. This
+            // keeps what was already generated when the turn is cancelled.
+            SaveHistory(BuildHistory());
         }
         catch (Exception ex)
         {
@@ -319,14 +370,31 @@ public sealed class AiViewModel : ViewModelBase
         }
     }
 
-    internal async Task<bool> ConfirmDestructiveAsync(AgentStep step)
+    internal async Task<bool> ConfirmDestructiveAsync(AgentStep step, CancellationToken ct)
     {
         var result = await _dialogs.ShowConfirmAsync(
             "Confirm destructive action",
             $"The AI assistant wants to run this action. It cannot be undone.\n\n{step.Preview}",
             primaryButtonText: "Allow",
-            closeButtonText: "Deny");
+            closeButtonText: "Deny",
+            secondaryButtonText: "Disable AI assistant",
+            cancellationToken: ct);
+
+        if (result == ContentDialogResult.Secondary)
+        {
+            DisableAssistant();
+            return false;
+        }
+
         return result == ContentDialogResult.Primary;
+    }
+
+    private void DisableAssistant()
+    {
+        var settings = _settings.Load();
+        settings.AiEnabled = false;
+        settings.ShowAiPanel = false;
+        _settings.Save(settings);
     }
 
     private void FinishTurn(AgentTurnResult result)
@@ -452,7 +520,7 @@ public sealed class AiViewModel : ViewModelBase
 
     private static string BuildStatusText(AiProviderConfig config)
     {
-        if (!AiChatService.IsConfigured(config))
+        if (!AiAssistantPolicy.IsProviderConfigured(config))
         {
             return "Not configured";
         }
@@ -491,7 +559,7 @@ public sealed class AiViewModel : ViewModelBase
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var registration = ct.Register(() => tcs.TrySetResult(false));
 
-            if (!_dispatcher.TryEnqueue(() => _ = ConfirmAsync(step, tcs)))
+            if (!_dispatcher.TryEnqueue(() => _ = ConfirmAsync(step, tcs, ct)))
             {
                 tcs.TrySetResult(false);
             }
@@ -522,11 +590,11 @@ public sealed class AiViewModel : ViewModelBase
             }
         }
 
-        private async Task ConfirmAsync(AgentStep step, TaskCompletionSource<bool> tcs)
+        private async Task ConfirmAsync(AgentStep step, TaskCompletionSource<bool> tcs, CancellationToken ct)
         {
             try
             {
-                tcs.TrySetResult(await _vm.ConfirmDestructiveAsync(step));
+                tcs.TrySetResult(await _vm.ConfirmDestructiveAsync(step, ct));
             }
             catch
             {

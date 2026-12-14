@@ -93,7 +93,7 @@ public partial class App : Application
         services.AddTransient<ImagesViewModel>();
         services.AddTransient<SettingsViewModel>();
         services.AddTransient<TerminalViewModel>();
-        services.AddTransient<AiViewModel>();
+        services.AddSingleton<AiViewModel>();
         services.AddSingleton<QuickActionsViewModel>();
         services.AddTransient<OverviewViewModel>();
         services.AddTransient<OnboardingViewModel>();
@@ -107,18 +107,26 @@ public partial class App : Application
     {
         DispatcherQueue = DispatcherQueue.GetForCurrentThread();
 
+        // Resolve the off-by-default In-App Assistant setting before MainWindow loads
+        // settings and before any background save can race the migration write.
+        var settingsService = Services.GetRequiredService<AppSettingsService>();
+        MigrateAiEnabledSetting(settingsService, Services.GetRequiredService<ChatHistoryStore>());
+
         _ = Task.Run(async () =>
         {
             try
             {
-                var settingsService = Services.GetRequiredService<AppSettingsService>();
                 var settings = settingsService.Load();
                 if (settings.LastUpdateCheckUtc is null ||
                     DateTimeOffset.UtcNow - settings.LastUpdateCheckUtc.Value >= TimeSpan.FromHours(24))
                 {
                     await UpdateService.CheckForUpdatesAsync(settings.UpdateChannel);
-                    settings.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
-                    settingsService.Save(settings);
+
+                    // Re-read before saving so this background task cannot write
+                    // back the snapshot it loaded before awaiting the network.
+                    var latest = settingsService.Load();
+                    latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
+                    settingsService.Save(latest);
                 }
             }
             catch (Exception ex)
@@ -131,7 +139,6 @@ public partial class App : Application
         {
             try
             {
-                var settingsService = Services.GetRequiredService<AppSettingsService>();
                 var settings = settingsService.Load();
 
                 OutputService.Instance.ApiLoggingEnabled = settings.ApiLoggingEnabled;
@@ -189,6 +196,34 @@ public partial class App : Application
             _window.Activate();
         }
 
+    }
+
+    /// <summary>
+    /// One-time upgrade migration for the In-App Assistant. An absent AiEnabled is
+    /// resolved from evidence of prior use; an explicit true or false is never changed.
+    /// The resolved value is written immediately, and a disabled assistant also clears
+    /// a stale panel-open flag so it cannot spring back when enabled later.
+    /// </summary>
+    private static void MigrateAiEnabledSetting(
+        AppSettingsService settingsService,
+        ChatHistoryStore chatHistory)
+    {
+        var settings = settingsService.Load();
+        if (settings.AiEnabled is not null)
+        {
+            return;
+        }
+
+        var evidence = AiChatService.ToEvidence(settings, chatHistory);
+
+        var enabled = AiAssistantPolicy.ResolveEnabled(null, evidence);
+        settings.AiEnabled = enabled;
+        if (!enabled)
+        {
+            settings.ShowAiPanel = false;
+        }
+
+        settingsService.Save(settings);
     }
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)

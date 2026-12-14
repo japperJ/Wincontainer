@@ -1,3 +1,5 @@
+using WinContainers.AI;
+
 namespace WinContainers_App.Services;
 
 public sealed class AppSettings
@@ -23,14 +25,20 @@ public sealed class AppSettings
 
     public string? DeferredUpdateVersion { get; set; }
 
+    /// <summary>
+    /// When true, the In-App Assistant is available. Null means the setting has never
+    /// been written; the effective default is off. An explicit false is never migrated.
+    /// </summary>
+    public bool? AiEnabled { get; set; }
+
     /// <summary>AI assistant provider kind, one of AiProviderKind names.</summary>
     public string AiProviderKind { get; set; } = "OpenAiCompatible";
 
     /// <summary>AI assistant endpoint, e.g. https://api.openai.com/v1 or http://localhost:11434/v1.</summary>
-    public string AiEndpoint { get; set; } = "https://api.openai.com/v1";
+    public string AiEndpoint { get; set; } = AiProviderConfig.DefaultEndpoint;
 
     /// <summary>AI assistant model identifier, e.g. gpt-4o-mini or qwen2.5:3b.</summary>
-    public string AiModel { get; set; } = "gpt-4o-mini";
+    public string AiModel { get; set; } = AiProviderConfig.DefaultModel;
 
     /// <summary>AI API key, stored DPAPI-protected like ApiToken.</summary>
     public string? AiApiKey { get; set; }

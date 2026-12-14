@@ -11,6 +11,7 @@ public sealed partial class SettingsPage : Page
 {
     private readonly SettingsViewModel _viewModel;
     private bool _isLoading;
+    private bool _isSyncingAiState;
 
     public SettingsPage()
     {
@@ -18,6 +19,21 @@ public sealed partial class SettingsPage : Page
 
         _viewModel = ViewModelLocator.SettingsViewModel;
         Loaded += SettingsPage_Loaded;
+    }
+
+    internal void RefreshAiState()
+    {
+        _viewModel.ReloadAiEnabled();
+        _isSyncingAiState = true;
+        try
+        {
+            AiEnabledToggle.IsOn = _viewModel.AiEnabled;
+            UpdateAiConfigVisibility();
+        }
+        finally
+        {
+            _isSyncingAiState = false;
+        }
     }
 
     private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
@@ -37,6 +53,8 @@ public sealed partial class SettingsPage : Page
             AppVersionText.Text = _viewModel.AppVersion;
             UpdateChannelBox.SelectedValue = _viewModel.UpdateChannel;
             AiProviderBox.SelectedValue = _viewModel.AiProviderKind;
+            AiEnabledToggle.IsOn = _viewModel.AiEnabled;
+            UpdateAiConfigVisibility();
             AiEndpointBox.Text = _viewModel.AiEndpoint;
             AiModelBox.Text = _viewModel.AiModel;
             AiKeyBox.Password = _viewModel.AiApiKey ?? string.Empty;
@@ -119,6 +137,19 @@ public sealed partial class SettingsPage : Page
         if (_isLoading) return;
         _viewModel.McpDestructiveConfirmationEnabled = McpDestructiveConfirmationToggle.IsOn;
         _viewModel.SaveLoggingSettings();
+    }
+
+    private void AiEnabledToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading || _isSyncingAiState) return;
+        _viewModel.AiEnabled = AiEnabledToggle.IsOn;
+        _viewModel.SaveAiEnabled();
+        UpdateAiConfigVisibility();
+    }
+
+    private void UpdateAiConfigVisibility()
+    {
+        AiConfigPanel.Visibility = _viewModel.AiEnabled ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void CheckWslcUpdateButton_Click(object sender, RoutedEventArgs e)

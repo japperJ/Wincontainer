@@ -1222,6 +1222,698 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void AppSettingsService_ShouldNotifyListenersAfterASuccessfulSave()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/AppSettingsService.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("public event EventHandler<SettingsSavedEventArgs>? SettingsSaved");
+        source.Should().Contain("saved = true;");
+        source.Should().Contain("if (saved)");
+        source.Should().Contain("SettingsSaved?.Invoke(this, new SettingsSavedEventArgs(settings))");
+
+        var writeIndex = source.IndexOf("File.WriteAllText(_settingsPath, json)", StringComparison.Ordinal);
+        var invokeIndex = source.IndexOf(
+            "SettingsSaved?.Invoke(this, new SettingsSavedEventArgs(settings))",
+            StringComparison.Ordinal);
+        writeIndex.Should().BeGreaterThanOrEqualTo(0);
+        invokeIndex.Should().BeGreaterThan(writeIndex);
+    }
+
+    [Fact]
+    public void MainWindow_ShouldRefreshShellSettingsWhenSettingsAreSaved()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("_settingsService.SettingsSaved += OnSettingsSaved");
+        source.Should().Contain("private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)");
+        source.Should().Contain("dispatcherQueue.HasThreadAccess");
+        source.Should().Contain("ApplySavedSettings();");
+        source.Should().Contain("TryEnqueue(ApplySavedSettings)");
+        source.Should().Contain("_settings = _settingsService.Load();");
+
+        var applyStart = source.IndexOf("private void ApplySavedSettings()", StringComparison.Ordinal);
+        applyStart.Should().BeGreaterThanOrEqualTo(0);
+        var applyEnd = source.IndexOf("\n    }", applyStart, StringComparison.Ordinal);
+        applyEnd.Should().BeGreaterThan(applyStart);
+
+        // Re-reading a saved snapshot must only apply shell state; saving again would loop.
+        var applySource = source.Substring(applyStart, applyEnd - applyStart);
+        applySource.Should().Contain("_settings = _settingsService.Load();");
+        applySource.Should().Contain("ApplyAiAssistantGate();");
+        applySource.Should().NotContain("_settingsService.Save(");
+    }
+
+    [Fact]
+    public void MainWindow_ShouldGateEveryAiSurfaceFromThePolicyDecision()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("AiAssistantPolicy.Decide(_settings.AiEnabled, evidence)");
+        source.Should().Contain("AiChatService.ToEvidence(_settings, _chatHistory)");
+        source.Should().Contain("ToggleAiPanelButton.Visibility = decision.EntryPointAvailable");
+        source.Should().Contain("ApplyAiPanelState(decision.ShouldRestorePanel, persist: false)");
+        source.Should().Contain("if (!decision.Enabled)");
+        source.Should().Contain("ApplyAiPanelState(false, persist: false)");
+        source.Should().Contain("EnsureAiPanelLoaded()");
+
+        // The panel must only load through ApplyAiPanelState when a decision opens it.
+        var gateStart = source.IndexOf("private void ApplyAiAssistantGate()", StringComparison.Ordinal);
+        var gateEnd = source.IndexOf("\n    }", gateStart, StringComparison.Ordinal);
+        gateStart.Should().BeGreaterThanOrEqualTo(0);
+        gateEnd.Should().BeGreaterThan(gateStart);
+        source.Substring(gateStart, gateEnd - gateStart)
+            .Should().NotContain("EnsureAiPanelLoaded()");
+    }
+
+    [Fact]
+    public void MainWindow_ShouldClearTheSavedOpenStateAndCloseThePanelWhenDisabled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        var gateStart = source.IndexOf("private void ApplyAiAssistantGate()", StringComparison.Ordinal);
+        gateStart.Should().BeGreaterThanOrEqualTo(0);
+        var gateEnd = source.IndexOf("\n    }", gateStart, StringComparison.Ordinal);
+        gateEnd.Should().BeGreaterThan(gateStart);
+
+        var gateSource = source.Substring(gateStart, gateEnd - gateStart);
+        gateSource.Should().Contain("if (!decision.Enabled)");
+        gateSource.Should().Contain("_settings.ShowAiPanel = false;");
+        gateSource.Should().Contain("_settingsService.Save(_settings);");
+        gateSource.Should().Contain("ApplyAiPanelState(false, persist: false);");
+        // The loaded panel page is released so the next enable open runs a fresh
+        // AiPage Loaded check instead of reusing a detached, stale page.
+        gateSource.Should().Contain("AiPanelFrame.Content = null;");
+        gateSource.Should().Contain("if (RootFrame.Content is AiPage)");
+        gateSource.Should().Contain("RemoveAiPagesFromNavigationHistory();");
+        gateSource.Should().Contain("SyncAiSettingsPage();");
+        source.Should().Contain("if (RootFrame.Content is SettingsPage settingsPage)");
+        source.Should().Contain("settingsPage.RefreshAiState();");
+    }
+
+    [Fact]
+    public void MainWindow_ShouldRemoveAiPageEntriesFromBothNavigationStacksWhenDisabled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("RemoveAiPages(RootFrame.BackStack);");
+        source.Should().Contain("RemoveAiPages(RootFrame.ForwardStack);");
+
+        var helperStart = source.IndexOf(
+            "private void RemoveAiPagesFromNavigationHistory()",
+            StringComparison.Ordinal);
+        helperStart.Should().BeGreaterThanOrEqualTo(0);
+        var helperEnd = source.IndexOf("\n    }", helperStart, StringComparison.Ordinal);
+        helperEnd.Should().BeGreaterThan(helperStart);
+        var helperSource = source.Substring(helperStart, helperEnd - helperStart);
+
+        // GoBack/GoForward bypass the navigate methods, so AI entries must be
+        // purged from both stacks after the current page is redirected.
+        helperSource.Should().Contain("stack[i].SourcePageType == typeof(AiPage)");
+        helperSource.Should().Contain("stack.RemoveAt(i);");
+        helperSource.Should().Contain("for (var i = stack.Count - 1; i >= 0; i--)");
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldCancelTheActiveTurnWhenTheSavedAssistantIsDisabled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("AppSettingsService settings");
+        source.Should().Contain("_settings.SettingsSaved += OnSettingsSaved;");
+        source.Should().Contain(
+            "private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)");
+
+        var handlerStart = source.IndexOf(
+            "private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)",
+            StringComparison.Ordinal);
+        handlerStart.Should().BeGreaterThanOrEqualTo(0);
+        var handlerEnd = source.IndexOf("\n    }", handlerStart, StringComparison.Ordinal);
+        handlerEnd.Should().BeGreaterThan(handlerStart);
+
+        var handlerSource = source.Substring(handlerStart, handlerEnd - handlerStart);
+        // The cancel call must sit behind the true-to-false transition guard: an
+        // absent value (null) returns early and enabling (true) never cancels.
+        handlerSource.Should().Contain("if (e.Settings.AiEnabled is not bool enabled)");
+        handlerSource.Should().Contain("_aiEnabled = enabled;");
+        Regex.IsMatch(handlerSource, @"if \(wasEnabled && !enabled\)\s*\{\s*CancelTurn\(\);")
+            .Should().BeTrue();
+
+        // The last known value starts from the persisted setting, so the first
+        // disable after launch is still recognised as a transition.
+        source.Should().Contain("_aiEnabled = settings.Load().AiEnabled ?? false;");
+
+        // Disabling must reuse the Cancel button's cancellation path instead of
+        // creating a second token source or reaching into the token directly.
+        handlerSource.Should().NotContain("_cts");
+        handlerSource.Should().NotContain("CancellationTokenSource");
+        Regex.Matches(handlerSource, @"\bCancelTurn\(\)", RegexOptions.None).Count.Should().Be(1);
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldBeRegisteredAsASingleton()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/App.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        // The view model subscribes to the app-lifetime settings event, so one
+        // instance must live for the app lifetime instead of leaking per resolve.
+        source.Should().Contain("services.AddSingleton<AiViewModel>();");
+        source.Should().NotContain("AddTransient<AiViewModel>");
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldCancelWithoutPromptingOrAbortingAnOllamaInstall()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        var handlerStart = source.IndexOf(
+            "private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)",
+            StringComparison.Ordinal);
+        handlerStart.Should().BeGreaterThanOrEqualTo(0);
+        var handlerEnd = source.IndexOf("\n    }", handlerStart, StringComparison.Ordinal);
+        handlerEnd.Should().BeGreaterThan(handlerStart);
+        var handlerSource = source.Substring(handlerStart, handlerEnd - handlerStart);
+
+        // Disabling is a toggle, not a confirmed operation: no dialog, no save
+        // recursion, and nothing that touches the separate install flow.
+        handlerSource.Should().NotContain("ShowConfirmAsync");
+        handlerSource.Should().NotContain("ShowMessageAsync");
+        handlerSource.Should().NotContain("ShowYesNoCancelAsync");
+        handlerSource.Should().NotContain("ContentDialog");
+        handlerSource.Should().NotContain("_settings.Save(");
+        handlerSource.Should().NotContain("InstallOllama");
+
+        var cancelStart = source.IndexOf("public void CancelTurn()", StringComparison.Ordinal);
+        cancelStart.Should().BeGreaterThanOrEqualTo(0);
+        var cancelEnd = source.IndexOf("\n", cancelStart, StringComparison.Ordinal);
+        var cancelSource = source.Substring(cancelStart, cancelEnd - cancelStart);
+        cancelSource.Should().Contain("_cts?.Cancel()");
+
+        // The install keeps using its own caller token; the chat turn token is
+        // not part of the install path.
+        var installStart = source.IndexOf(
+            "public Task<string> InstallOllamaAsync(CancellationToken ct)",
+            StringComparison.Ordinal);
+        installStart.Should().BeGreaterThanOrEqualTo(0);
+        var installEnd = source.IndexOf("\n", installStart, StringComparison.Ordinal);
+        var installSource = source.Substring(installStart, installEnd - installStart);
+        installSource.Should().Contain("_ai.InstallOllamaAsync(ct)");
+        installSource.Should().NotContain("_cts");
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldPersistThePartialTranscriptWhenATurnIsCancelled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        var sendStart = source.IndexOf("public async Task SendAsync()", StringComparison.Ordinal);
+        sendStart.Should().BeGreaterThanOrEqualTo(0);
+        var sendEnd = source.IndexOf("\n    }", sendStart, StringComparison.Ordinal);
+        sendEnd.Should().BeGreaterThan(sendStart);
+        var sendSource = source.Substring(sendStart, sendEnd - sendStart);
+
+        // The success path persists the visible conversation after the final
+        // assistant text has been placed in the message list. The pre-turn
+        // agent history does not contain that reply, so saving it would lose it.
+        sendSource.Should().Contain("FinishTurn(result);");
+        sendSource.Should().Contain("SaveHistory(BuildHistory());");
+        sendSource.Should().NotContain("SaveHistory(history);");
+
+        var successEnd = sendSource.IndexOf("catch (OperationCanceledException)", StringComparison.Ordinal);
+        successEnd.Should().BeGreaterThan(0);
+        var successSource = sendSource[..successEnd];
+        var successFinishIndex = successSource.IndexOf("FinishTurn(result);", StringComparison.Ordinal);
+        var successSaveIndex = successSource.IndexOf("SaveHistory(BuildHistory());", StringComparison.Ordinal);
+        successFinishIndex.Should().BeGreaterThanOrEqualTo(0);
+        successSaveIndex.Should().BeGreaterThan(successFinishIndex);
+
+        var cancelStart = sendSource.IndexOf("catch (OperationCanceledException)", StringComparison.Ordinal);
+        cancelStart.Should().BeGreaterThanOrEqualTo(0);
+        var cancelEnd = sendSource.IndexOf("catch (Exception ex)", cancelStart, StringComparison.Ordinal);
+        cancelEnd.Should().BeGreaterThan(cancelStart);
+        var cancelSource = sendSource.Substring(cancelStart, cancelEnd - cancelStart);
+
+        // The agent's history does not contain streamed text from an unfinished
+        // reply, so the partial transcript must come from the UI messages.
+        cancelSource.Should().Contain("FinishTurn(new AgentTurnResult { Cancelled = true });");
+        cancelSource.Should().Contain("SaveHistory(BuildHistory());");
+        cancelSource.Should().NotContain("SaveHistory(history);");
+
+        var finishIndex = cancelSource.IndexOf("FinishTurn(", StringComparison.Ordinal);
+        var saveIndex = cancelSource.IndexOf("SaveHistory(BuildHistory());", StringComparison.Ordinal);
+        finishIndex.Should().BeGreaterThanOrEqualTo(0);
+        saveIndex.Should().BeGreaterThan(finishIndex);
+    }
+
+    [Fact]
+    public void MainWindow_ShouldBlockNavigationToTheAiPageWhenDisabled()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        var guardIndex = source.IndexOf(
+            "if (tag == \"AI\" && !ResolveAiAssistantDecision().EntryPointAvailable)",
+            StringComparison.Ordinal);
+        var switchIndex = source.IndexOf("Type pageType = tag switch", StringComparison.Ordinal);
+        guardIndex.Should().BeGreaterThanOrEqualTo(0);
+        switchIndex.Should().BeGreaterThan(guardIndex);
+        source.Substring(guardIndex, switchIndex - guardIndex).Should().Contain("tag = \"Dashboard\";");
+
+        var navigateToPageStart = source.IndexOf(
+            "public void NavigateToPage(Type pageType, object? parameter = null)",
+            StringComparison.Ordinal);
+        navigateToPageStart.Should().BeGreaterThanOrEqualTo(0);
+        var navigateToPageEnd = source.IndexOf("\n    }", navigateToPageStart, StringComparison.Ordinal);
+        navigateToPageEnd.Should().BeGreaterThan(navigateToPageStart);
+
+        var navigateToPageSource = source.Substring(
+            navigateToPageStart,
+            navigateToPageEnd - navigateToPageStart);
+        navigateToPageSource.Should().Contain(
+            "if (pageType == typeof(AiPage) && !ResolveAiAssistantDecision().EntryPointAvailable)");
+        navigateToPageSource.Should().Contain("NavigateTo(\"Dashboard\");");
+        navigateToPageSource.Should().Contain("RootFrame.Navigate(pageType, parameter);");
+    }
+
+    [Fact]
+    public void SettingsPage_ShouldShowTheAiEnableToggleAndCollapseProviderConfiguration()
+    {
+        var xamlPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/SettingsPage.xaml"));
+        var codeBehindPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/SettingsPage.xaml.cs"));
+        var xaml = File.ReadAllText(xamlPath);
+        var codeBehind = File.ReadAllText(codeBehindPath);
+
+        xaml.Should().Contain("x:Name=\"AiEnabledToggle\"");
+        xaml.Should().Contain("Header=\"Enable AI assistant\"");
+        xaml.Should().Contain("x:Name=\"AiConfigPanel\"");
+        xaml.Should().Contain("Visibility=\"Collapsed\"");
+        xaml.Should().Contain("appears in the sidebar");
+        xaml.Should().Contain("stay on this machine");
+
+        var toggleIndex = xaml.IndexOf("x:Name=\"AiEnabledToggle\"", StringComparison.Ordinal);
+        var configPanelIndex = xaml.IndexOf("x:Name=\"AiConfigPanel\"", StringComparison.Ordinal);
+        var providerIndex = xaml.IndexOf("x:Name=\"AiProviderBox\"", StringComparison.Ordinal);
+        var saveIndex = xaml.IndexOf("Click=\"SaveAiSettingsButton_Click\"", StringComparison.Ordinal);
+        toggleIndex.Should().BeGreaterThanOrEqualTo(0);
+        configPanelIndex.Should().BeGreaterThan(toggleIndex);
+        providerIndex.Should().BeGreaterThan(configPanelIndex);
+        saveIndex.Should().BeGreaterThan(configPanelIndex);
+
+        codeBehind.Should().Contain("private void AiEnabledToggle_Toggled");
+        codeBehind.Should().Contain("_viewModel.AiEnabled = AiEnabledToggle.IsOn;");
+        codeBehind.Should().Contain("_viewModel.SaveAiEnabled();");
+        codeBehind.Should().Contain(
+            "AiConfigPanel.Visibility = _viewModel.AiEnabled ? Visibility.Visible : Visibility.Collapsed;");
+
+        // A disable from the destructive-confirmation dialog must update the
+        // already-open Settings card, not leave a stale On toggle.
+        codeBehind.Should().Contain("internal void RefreshAiState()");
+        codeBehind.Should().Contain("_viewModel.ReloadAiEnabled();");
+        codeBehind.Should().Contain("_isSyncingAiState = true;");
+        codeBehind.Should().Contain("if (_isLoading || _isSyncingAiState) return;");
+    }
+
+    [Fact]
+    public void SettingsViewModel_AiEnableToggleShouldSaveImmediatelyWithoutProviderFields()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/SettingsViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        var methodStart = source.IndexOf("public void SaveAiEnabled()", StringComparison.Ordinal);
+        methodStart.Should().BeGreaterThanOrEqualTo(0);
+        var methodEnd = source.IndexOf("\n    }", methodStart, StringComparison.Ordinal);
+        methodEnd.Should().BeGreaterThan(methodStart);
+
+        var methodSource = source.Substring(methodStart, methodEnd - methodStart);
+        methodSource.Should().Contain("var settings = _settingsService.Load();");
+        methodSource.Should().Contain("settings.AiEnabled = AiEnabled;");
+        methodSource.Should().Contain("_settingsService.Save(settings);");
+        methodSource.Should().NotContain("AiProviderKind");
+        methodSource.Should().NotContain("AiEndpoint");
+        methodSource.Should().NotContain("AiModel");
+        methodSource.Should().NotContain("AiApiKey");
+
+        source.Should().Contain("ChatHistoryStore chatHistory");
+        source.Should().Contain("_chatHistory = chatHistory;");
+        source.Should().Contain("AiAssistantPolicy.ResolveEnabled(");
+        source.Should().Contain("AiChatService.ToEvidence(settings, _chatHistory)");
+        source.Should().Contain("public void ReloadAiEnabled()");
+        source.Should().NotContain("AiEnabled = settings.AiEnabled ?? false;");
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldUseTheAiAssistantPolicyForProviderStatus()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("HasConfiguredProvider = AiAssistantPolicy.IsProviderConfigured(config);");
+        source.Should().NotContain("AiChatService.IsConfigured");
+
+        var statusStart = source.IndexOf("private static string BuildStatusText", StringComparison.Ordinal);
+        statusStart.Should().BeGreaterThanOrEqualTo(0);
+        var statusEnd = source.IndexOf("\n    }", statusStart, StringComparison.Ordinal);
+        statusEnd.Should().BeGreaterThan(statusStart);
+
+        var statusSource = source.Substring(statusStart, statusEnd - statusStart);
+        statusSource.Should().Contain("if (!AiAssistantPolicy.IsProviderConfigured(config))");
+        statusSource.Should().NotContain("AiChatService.IsConfigured");
+    }
+
+    [Fact]
+    public void AiChatService_ShouldNotKeepASeparateProviderConfiguredCheck()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/AiChatService.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().NotContain("IsConfigured");
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldDeriveProviderSetupRequiredFromThePolicy()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("public bool ProviderSetupRequired");
+
+        var refreshStart = source.IndexOf("public void RefreshStatus()", StringComparison.Ordinal);
+        refreshStart.Should().BeGreaterThanOrEqualTo(0);
+        var refreshEnd = source.IndexOf("\n    }", refreshStart, StringComparison.Ordinal);
+        refreshEnd.Should().BeGreaterThan(refreshStart);
+        var refreshSource = source.Substring(refreshStart, refreshEnd - refreshStart);
+
+        refreshSource.Should().Contain("var settings = _settings.Load();");
+        refreshSource.Should().Contain("var evidence = AiChatService.ToEvidence(settings, _history);");
+        refreshSource.Should().Contain(
+            "AiAssistantPolicy.Decide(settings.AiEnabled, evidence).ProviderSetupRequired");
+        // The configured flag stays for the status text.
+        refreshSource.Should().Contain("HasConfiguredProvider = AiAssistantPolicy.IsProviderConfigured(config);");
+    }
+
+    [Fact]
+    public void AiPage_Loaded_ShouldOpenProviderSetupFromThePolicyDecision()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml.cs"));
+        var codeBehind = File.ReadAllText(path);
+
+        var loadedStart = codeBehind.IndexOf("private async void AiPage_Loaded", StringComparison.Ordinal);
+        loadedStart.Should().BeGreaterThanOrEqualTo(0);
+        var loadedEnd = codeBehind.IndexOf("\n    }", loadedStart, StringComparison.Ordinal);
+        loadedEnd.Should().BeGreaterThan(loadedStart);
+
+        var loadedSource = codeBehind.Substring(loadedStart, loadedEnd - loadedStart);
+        loadedSource.Should().Contain("_viewModel.Initialize();");
+        loadedSource.Should().Contain("_viewModel.RefreshStatus();");
+        loadedSource.Should().Contain("if (_viewModel.ProviderSetupRequired)");
+        loadedSource.Should().Contain("await ShowSetupDialogAsync();");
+        loadedSource.Should().NotContain("!_viewModel.HasConfiguredProvider");
+
+        // A released-and-recreated page must recompute the setup decision from
+        // current settings, because Initialize no-ops after the first load.
+        var initializeIndex = loadedSource.IndexOf("_viewModel.Initialize();", StringComparison.Ordinal);
+        var refreshIndex = loadedSource.IndexOf("_viewModel.RefreshStatus();", StringComparison.Ordinal);
+        var setupIndex = loadedSource.IndexOf("if (_viewModel.ProviderSetupRequired)", StringComparison.Ordinal);
+        refreshIndex.Should().BeGreaterThan(initializeIndex);
+        setupIndex.Should().BeGreaterThan(refreshIndex);
+    }
+
+    [Fact]
+    public void AiPage_ShouldUnsubscribeFromTheSingletonViewModelOnUnload()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml.cs"));
+        var codeBehind = File.ReadAllText(path);
+
+        // Releasing the panel content must not leave the page rooted through the
+        // singleton view model, and a fresh page must subscribe again.
+        codeBehind.Should().Contain("Unloaded += AiPage_Unloaded;");
+        codeBehind.Should().Contain("_viewModel.Messages.CollectionChanged += OnMessagesCollectionChanged;");
+        codeBehind.Should().Contain("_viewModel.PropertyChanged += OnViewModelPropertyChanged;");
+
+        var unloadStart = codeBehind.IndexOf("private void AiPage_Unloaded", StringComparison.Ordinal);
+        unloadStart.Should().BeGreaterThanOrEqualTo(0);
+        var unloadEnd = codeBehind.IndexOf("\n    }", unloadStart, StringComparison.Ordinal);
+        unloadEnd.Should().BeGreaterThan(unloadStart);
+
+        var unloadSource = codeBehind.Substring(unloadStart, unloadEnd - unloadStart);
+        unloadSource.Should().Contain("_viewModel.Messages.CollectionChanged -= OnMessagesCollectionChanged;");
+        unloadSource.Should().Contain("_viewModel.PropertyChanged -= OnViewModelPropertyChanged;");
+    }
+
+    [Fact]
+    public void AiPage_ShouldProbeOllamaThroughTheSharedViewModel()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml.cs"));
+        var codeBehind = File.ReadAllText(path);
+
+        codeBehind.Should().Contain("private static async Task ProbeOllamaAsync(");
+        codeBehind.Should().Contain("ViewModelLocator.AiViewModel.DetectOllamaAsync()");
+        codeBehind.Should().NotContain("_viewModel.DetectOllamaAsync()");
+    }
+
+    [Fact]
+    public void AiViewModel_ShouldHideTheDestructiveDialogWhenTheTurnIsCancelled()
+    {
+        var viewModelPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/AiViewModel.cs"));
+        var interfacePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/IDialogService.cs"));
+        var servicePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/DialogService.cs"));
+
+        var viewModel = File.ReadAllText(viewModelPath);
+        var dialogInterface = File.ReadAllText(interfacePath);
+        var dialogService = File.ReadAllText(servicePath);
+
+        dialogInterface.Should().Contain("string? secondaryButtonText = null");
+        dialogInterface.Should().Contain("CancellationToken cancellationToken = default");
+        dialogService.Should().Contain("if (cancellationToken.IsCancellationRequested)");
+        dialogService.Should().Contain("using var registration = cancellationToken.Register");
+        dialogService.Should().Contain("var dispatcherQueue = dialog.DispatcherQueue;");
+        dialogService.Should().Contain("dispatcherQueue.TryEnqueue");
+        dialogService.Should().Contain("dialog.Hide();");
+        dialogService.Should().Contain("dialog.SecondaryButtonText = secondaryButtonText;");
+
+        viewModel.Should().Contain(
+            "internal async Task<bool> ConfirmDestructiveAsync(AgentStep step, CancellationToken ct)");
+        viewModel.Should().Contain("cancellationToken: ct");
+        viewModel.Should().Contain("secondaryButtonText: \"Disable AI assistant\"");
+        viewModel.Should().Contain("if (result == ContentDialogResult.Secondary)");
+        viewModel.Should().Contain("ConfirmAsync(step, tcs, ct)");
+        viewModel.Should().Contain(
+            "private async Task ConfirmAsync(AgentStep step, TaskCompletionSource<bool> tcs, CancellationToken ct)");
+        viewModel.Should().Contain("await _vm.ConfirmDestructiveAsync(step, ct)");
+        // The immediate tcs cancellation registration stays in place.
+        viewModel.Should().Contain("ct.Register(() => tcs.TrySetResult(false))");
+
+        // The confirmation dialog itself must offer the accessible opt-out, and
+        // choosing it persists the disabled choice so the existing disable path runs.
+        var disableStart = viewModel.IndexOf(
+            "private void DisableAssistant()",
+            StringComparison.Ordinal);
+        disableStart.Should().BeGreaterThanOrEqualTo(0);
+        var disableEnd = viewModel.IndexOf("\n    }", disableStart, StringComparison.Ordinal);
+        disableEnd.Should().BeGreaterThan(disableStart);
+        var disableSource = viewModel.Substring(disableStart, disableEnd - disableStart);
+        disableSource.Should().Contain("settings.AiEnabled = false;");
+        disableSource.Should().Contain("settings.ShowAiPanel = false;");
+        disableSource.Should().Contain("_settings.Save(settings);");
+    }
+
+    [Fact]
+    public void AiChatService_ShouldOnlyReadHistoryWhenTheEnabledValueIsAbsent()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/AiChatService.cs"));
+        var source = File.ReadAllText(path);
+
+        var start = source.IndexOf(
+            "public static AiAssistantEvidence ToEvidence",
+            StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0);
+        var end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start);
+        var evidenceSource = source.Substring(start, end - start);
+
+        // Explicit true/false wins in the policy, so the conversation file must
+        // not be deserialized for every shell save or navigation guard.
+        evidenceSource.Should().Contain(
+            "var hasChatHistory = settings.AiEnabled is null && chatHistory.Load().Count > 0;");
+        evidenceSource.Should().Contain("hasChatHistory,");
+    }
+
+    [Fact]
+    public void SettingsViewModel_CheckAppUpdate_ShouldReReadSettingsAfterTheAwait()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/SettingsViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        var start = source.IndexOf(
+            "public async Task CheckAppUpdateAsync()",
+            StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0);
+        var end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start);
+        var checkSource = source.Substring(start, end - start);
+
+        var awaitIndex = checkSource.IndexOf(
+            "await UpdateService.CheckForUpdatesAsync(UpdateChannel);",
+            StringComparison.Ordinal);
+        var reloadIndex = checkSource.IndexOf(
+            "var latest = _settingsService.Load();",
+            StringComparison.Ordinal);
+        var saveIndex = checkSource.IndexOf(
+            "_settingsService.Save(latest);",
+            StringComparison.Ordinal);
+        awaitIndex.Should().BeGreaterThanOrEqualTo(0);
+        reloadIndex.Should().BeGreaterThan(awaitIndex);
+        saveIndex.Should().BeGreaterThan(reloadIndex);
+        checkSource.Should().Contain("latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;");
+        checkSource.Should().Contain("latest.DeferredUpdateVersion");
+        checkSource.Should().NotContain("_settingsService.Save(settings);");
+    }
+
+    [Fact]
+    public void Startup_ShouldReReadSettingsBeforeRecordingTheUpdateCheck()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/App.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        var updateStart = source.IndexOf("_ = Task.Run(async () =>", StringComparison.Ordinal);
+        updateStart.Should().BeGreaterThanOrEqualTo(0);
+        var updateEnd = source.IndexOf(
+            "Automatic update check failed",
+            updateStart,
+            StringComparison.Ordinal);
+        updateEnd.Should().BeGreaterThan(updateStart);
+
+        var updateSource = source.Substring(updateStart, updateEnd - updateStart);
+        updateSource.Should().Contain("await UpdateService.CheckForUpdatesAsync(settings.UpdateChannel);");
+        updateSource.Should().Contain("var latest = settingsService.Load();");
+        updateSource.Should().Contain("latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;");
+        updateSource.Should().Contain("settingsService.Save(latest);");
+        updateSource.Should().NotContain("settingsService.Save(settings);");
+
+        var awaitIndex = updateSource.IndexOf("await UpdateService.CheckForUpdatesAsync", StringComparison.Ordinal);
+        var reloadIndex = updateSource.IndexOf("var latest = settingsService.Load();", StringComparison.Ordinal);
+        var saveIndex = updateSource.IndexOf("settingsService.Save(latest);", StringComparison.Ordinal);
+        reloadIndex.Should().BeGreaterThan(awaitIndex);
+        saveIndex.Should().BeGreaterThan(reloadIndex);
+    }
+
+    [Fact]
+    public void AiPage_ConfigureButton_ShouldAlwaysOpenProviderSetup()
+    {
+        var pagePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml"));
+        var codeBehindPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/AiPage.xaml.cs"));
+        var xaml = File.ReadAllText(pagePath);
+        var codeBehind = File.ReadAllText(codeBehindPath);
+
+        xaml.Should().Contain("x:Name=\"SettingsButton\" Content=\"Configure\" Click=\"SettingsButton_Click\"");
+        codeBehind.Should().Contain(
+            "private async void SettingsButton_Click(object sender, RoutedEventArgs e) => await ShowSetupDialogAsync();");
+    }
+
+    [Fact]
+    public void Startup_ShouldMigrateAiEnabledOnlyWhenItIsAbsent()
+    {
+        var settingsPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/AppSettings.cs"));
+        var appPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/App.xaml.cs"));
+        var settingsSource = File.ReadAllText(settingsPath);
+        var appSource = File.ReadAllText(appPath);
+
+        settingsSource.Should().Contain("public bool? AiEnabled { get; set; }");
+
+        var methodStart = appSource.IndexOf("private static void MigrateAiEnabledSetting", StringComparison.Ordinal);
+        methodStart.Should().BeGreaterThanOrEqualTo(0);
+        var methodEnd = appSource.IndexOf("\n    }", methodStart, StringComparison.Ordinal);
+        methodEnd.Should().BeGreaterThan(methodStart);
+
+        var migrationSource = appSource.Substring(methodStart, methodEnd - methodStart);
+        migrationSource.Should().Contain("if (settings.AiEnabled is not null)");
+        migrationSource.Should().Contain("return;");
+        migrationSource.Should().Contain("AiChatService.ToEvidence(settings, chatHistory)");
+        migrationSource.Should().Contain("AiAssistantPolicy.ResolveEnabled(null, evidence)");
+        migrationSource.Should().Contain("settings.AiEnabled = enabled;");
+        migrationSource.Should().Contain("settings.ShowAiPanel = false;");
+        migrationSource.Should().Contain("settingsService.Save(settings);");
+
+        var onLaunchStart = appSource.IndexOf("protected override void OnLaunched", StringComparison.Ordinal);
+        onLaunchStart.Should().BeGreaterThanOrEqualTo(0);
+        var onLaunchEnd = appSource.IndexOf("\n    }", onLaunchStart, StringComparison.Ordinal);
+        onLaunchEnd.Should().BeGreaterThan(onLaunchStart);
+
+        var onLaunchSource = appSource.Substring(onLaunchStart, onLaunchEnd - onLaunchStart);
+        var migrationCall = onLaunchSource.IndexOf(
+            "MigrateAiEnabledSetting(settingsService,", StringComparison.Ordinal);
+        var windowIndex = onLaunchSource.IndexOf("_window = new MainWindow();", StringComparison.Ordinal);
+        migrationCall.Should().BeGreaterThanOrEqualTo(0);
+        windowIndex.Should().BeGreaterThan(migrationCall);
+    }
+
+    [Fact]
     public void TerminalNavigation_ShouldClearTheRootSelectionBeforeNavigating()
     {
         var codeBehindPath = Path.GetFullPath(Path.Combine(

@@ -14,10 +14,13 @@ to expect.
      -p:PublishTrimmed=false -o publish/WinContainers --nologo -v q
    Start-Process -FilePath publish/WinContainers/WinContainers.App.exe
    ```
-2. Open the **AI Assistant** page from the left navigation.
-3. In the setup dialog choose **Local Ollama**, then click **Install Ollama container**.
+2. In **Settings → AI Assistant**, turn on **Enable AI assistant**.
+3. Open the **AI Assistant** page from the sidebar.
+4. In the setup dialog choose **Local Ollama**, then click **Install Ollama container**.
    Wait for the status text: *"Ollama installed. You can now chat with the local model."*
    The first install pulls `ollama/ollama` and `qwen2.5:3b`, which can take a few minutes.
+   If the dialog does not appear because a provider is already configured, click
+   **Configure** to open it.
 
 > Tip: If Ollama is already installed on the machine, click **Detect local Ollama**
 > instead — it will find the server and skip installation.

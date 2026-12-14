@@ -1,3 +1,4 @@
+using WinContainers.AI;
 using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers_App.Services;
@@ -12,6 +13,7 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly AppSettingsService _settingsService;
     private readonly WslcUpdateService _wslcUpdateService;
     private readonly IWslcServiceClient _serviceClient;
+    private readonly ChatHistoryStore _chatHistory;
 
     private bool _isCheckingWslcUpdate;
     public bool IsCheckingWslcUpdate
@@ -199,14 +201,22 @@ public partial class SettingsViewModel : ViewModelBase
         set => SetProperty(ref _aiProviderKind, value);
     }
 
-    private string _aiEndpoint = "https://api.openai.com/v1";
+    private bool _aiEnabled;
+    /// <summary>Whether the In-App Assistant is available outside Settings.</summary>
+    public bool AiEnabled
+    {
+        get => _aiEnabled;
+        set => SetProperty(ref _aiEnabled, value);
+    }
+
+    private string _aiEndpoint = AiProviderConfig.DefaultEndpoint;
     public string AiEndpoint
     {
         get => _aiEndpoint;
         set => SetProperty(ref _aiEndpoint, value);
     }
 
-    private string _aiModel = "gpt-4o-mini";
+    private string _aiModel = AiProviderConfig.DefaultModel;
     public string AiModel
     {
         get => _aiModel;
@@ -241,12 +251,13 @@ public partial class SettingsViewModel : ViewModelBase
         set => SetProperty(ref _aiStatusText, value);
     }
 
-    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient)
+    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient, ChatHistoryStore chatHistory)
     {
         _output = output;
         _settingsService = settingsService;
         _wslcUpdateService = wslcUpdateService;
         _serviceClient = serviceClient;
+        _chatHistory = chatHistory;
     }
 
     private bool _isLoading;
@@ -271,8 +282,11 @@ public partial class SettingsViewModel : ViewModelBase
             AiProviderKind = string.Equals(settings.AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
                 ? "Ollama"
                 : "OpenAiCompatible";
-            AiEndpoint = string.IsNullOrWhiteSpace(settings.AiEndpoint) ? "https://api.openai.com/v1" : settings.AiEndpoint;
-            AiModel = string.IsNullOrWhiteSpace(settings.AiModel) ? "gpt-4o-mini" : settings.AiModel;
+            AiEnabled = AiAssistantPolicy.ResolveEnabled(
+                settings.AiEnabled,
+                AiChatService.ToEvidence(settings, _chatHistory));
+            AiEndpoint = string.IsNullOrWhiteSpace(settings.AiEndpoint) ? AiProviderConfig.DefaultEndpoint : settings.AiEndpoint;
+            AiModel = string.IsNullOrWhiteSpace(settings.AiModel) ? AiProviderConfig.DefaultModel : settings.AiModel;
             AiApiKey = settings.AiApiKey;
             AiConfirmDestructiveActions = settings.AiConfirmDestructiveActions;
             McpDestructiveConfirmationEnabled = settings.McpDestructiveConfirmationEnabled;
@@ -329,14 +343,37 @@ public partial class SettingsViewModel : ViewModelBase
         _settingsService.Save(settings);
     }
 
+    /// <summary>
+    /// Re-reads the Enable AI assistant value after another surface (for example
+    /// the destructive-action confirmation) changes it.
+    /// </summary>
+    public void ReloadAiEnabled()
+    {
+        var settings = _settingsService.Load();
+        AiEnabled = AiAssistantPolicy.ResolveEnabled(
+            settings.AiEnabled,
+            AiChatService.ToEvidence(settings, _chatHistory));
+    }
+
+    /// <summary>
+    /// Saves only the Enable AI assistant choice. Provider fields are read from disk
+    /// and written back untouched, so toggling off never discards configuration.
+    /// </summary>
+    public void SaveAiEnabled()
+    {
+        var settings = _settingsService.Load();
+        settings.AiEnabled = AiEnabled;
+        _settingsService.Save(settings);
+    }
+
     public void SaveAiSettings()
     {
         var settings = _settingsService.Load();
         settings.AiProviderKind = string.Equals(AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
             ? "Ollama"
             : "OpenAiCompatible";
-        settings.AiEndpoint = string.IsNullOrWhiteSpace(AiEndpoint) ? "https://api.openai.com/v1" : AiEndpoint.Trim();
-        settings.AiModel = string.IsNullOrWhiteSpace(AiModel) ? "gpt-4o-mini" : AiModel.Trim();
+        settings.AiEndpoint = string.IsNullOrWhiteSpace(AiEndpoint) ? AiProviderConfig.DefaultEndpoint : AiEndpoint.Trim();
+        settings.AiModel = string.IsNullOrWhiteSpace(AiModel) ? AiProviderConfig.DefaultModel : AiModel.Trim();
         settings.AiApiKey = AiApiKey;
         settings.AiConfirmDestructiveActions = AiConfirmDestructiveActions;
         settings.McpDestructiveConfirmationEnabled = McpDestructiveConfirmationEnabled;
@@ -351,13 +388,17 @@ public partial class SettingsViewModel : ViewModelBase
         _availableAppUpdate = null;
         try
         {
-            var settings = _settingsService.Load();
             var update = await UpdateService.CheckForUpdatesAsync(UpdateChannel);
-            settings.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
-            _settingsService.Save(settings);
+
+            // Re-read after the network wait so an assistant opt-out (or any other
+            // setting change) made during the check is not overwritten by a stale
+            // snapshot.
+            var latest = _settingsService.Load();
+            latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
+            _settingsService.Save(latest);
             _availableAppUpdate = update;
             AppUpdateAvailable = update is not null && !string.Equals(
-                settings.DeferredUpdateVersion, update.TargetFullRelease.Version.ToString(), StringComparison.OrdinalIgnoreCase);
+                latest.DeferredUpdateVersion, update.TargetFullRelease.Version.ToString(), StringComparison.OrdinalIgnoreCase);
             AppUpdateStatus = AppUpdateAvailable
                 ? $"WinContainers {update!.TargetFullRelease.Version} is available."
                 : $"WinContainers is up to date ({AppVersion}).";
