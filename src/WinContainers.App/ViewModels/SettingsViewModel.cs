@@ -344,6 +344,18 @@ public partial class SettingsViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Re-reads the Enable AI assistant value after another surface (for example
+    /// the destructive-action confirmation) changes it.
+    /// </summary>
+    public void ReloadAiEnabled()
+    {
+        var settings = _settingsService.Load();
+        AiEnabled = AiAssistantPolicy.ResolveEnabled(
+            settings.AiEnabled,
+            AiChatService.ToEvidence(settings, _chatHistory));
+    }
+
+    /// <summary>
     /// Saves only the Enable AI assistant choice. Provider fields are read from disk
     /// and written back untouched, so toggling off never discards configuration.
     /// </summary>

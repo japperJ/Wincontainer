@@ -11,6 +11,7 @@ public sealed partial class SettingsPage : Page
 {
     private readonly SettingsViewModel _viewModel;
     private bool _isLoading;
+    private bool _isSyncingAiState;
 
     public SettingsPage()
     {
@@ -18,6 +19,21 @@ public sealed partial class SettingsPage : Page
 
         _viewModel = ViewModelLocator.SettingsViewModel;
         Loaded += SettingsPage_Loaded;
+    }
+
+    internal void RefreshAiState()
+    {
+        _viewModel.ReloadAiEnabled();
+        _isSyncingAiState = true;
+        try
+        {
+            AiEnabledToggle.IsOn = _viewModel.AiEnabled;
+            UpdateAiConfigVisibility();
+        }
+        finally
+        {
+            _isSyncingAiState = false;
+        }
     }
 
     private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
@@ -125,7 +141,7 @@ public sealed partial class SettingsPage : Page
 
     private void AiEnabledToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_isLoading) return;
+        if (_isLoading || _isSyncingAiState) return;
         _viewModel.AiEnabled = AiEnabledToggle.IsOn;
         _viewModel.SaveAiEnabled();
         UpdateAiConfigVisibility();

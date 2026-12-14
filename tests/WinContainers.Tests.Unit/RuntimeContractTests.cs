@@ -1252,6 +1252,8 @@ public class RuntimeContractTests
 
         source.Should().Contain("_settingsService.SettingsSaved += OnSettingsSaved");
         source.Should().Contain("private void OnSettingsSaved(object? sender, SettingsSavedEventArgs e)");
+        source.Should().Contain("dispatcherQueue.HasThreadAccess");
+        source.Should().Contain("ApplySavedSettings();");
         source.Should().Contain("TryEnqueue(ApplySavedSettings)");
         source.Should().Contain("_settings = _settingsService.Load();");
 
@@ -1315,6 +1317,9 @@ public class RuntimeContractTests
         gateSource.Should().Contain("AiPanelFrame.Content = null;");
         gateSource.Should().Contain("if (RootFrame.Content is AiPage)");
         gateSource.Should().Contain("RemoveAiPagesFromNavigationHistory();");
+        gateSource.Should().Contain("SyncAiSettingsPage();");
+        source.Should().Contain("if (RootFrame.Content is SettingsPage settingsPage)");
+        source.Should().Contain("settingsPage.RefreshAiState();");
     }
 
     [Fact]
@@ -1551,6 +1556,13 @@ public class RuntimeContractTests
         codeBehind.Should().Contain("_viewModel.SaveAiEnabled();");
         codeBehind.Should().Contain(
             "AiConfigPanel.Visibility = _viewModel.AiEnabled ? Visibility.Visible : Visibility.Collapsed;");
+
+        // A disable from the destructive-confirmation dialog must update the
+        // already-open Settings card, not leave a stale On toggle.
+        codeBehind.Should().Contain("internal void RefreshAiState()");
+        codeBehind.Should().Contain("_viewModel.ReloadAiEnabled();");
+        codeBehind.Should().Contain("_isSyncingAiState = true;");
+        codeBehind.Should().Contain("if (_isLoading || _isSyncingAiState) return;");
     }
 
     [Fact]
@@ -1579,6 +1591,7 @@ public class RuntimeContractTests
         source.Should().Contain("_chatHistory = chatHistory;");
         source.Should().Contain("AiAssistantPolicy.ResolveEnabled(");
         source.Should().Contain("AiChatService.ToEvidence(settings, _chatHistory)");
+        source.Should().Contain("public void ReloadAiEnabled()");
         source.Should().NotContain("AiEnabled = settings.AiEnabled ?? false;");
     }
 

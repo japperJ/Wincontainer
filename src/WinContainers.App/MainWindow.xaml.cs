@@ -142,6 +142,14 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (dispatcherQueue.HasThreadAccess)
+        {
+            // UI-thread saves must apply immediately; the queued path can be
+            // deferred while a modal dialog's message loop is unwinding.
+            ApplySavedSettings();
+            return;
+        }
+
         dispatcherQueue.TryEnqueue(ApplySavedSettings);
     }
 
@@ -190,11 +198,20 @@ public sealed partial class MainWindow : Window
             // GoBack/GoForward bypass the route guards, so an earlier AI entry
             // left in either stack could reopen the assistant after opt-out.
             RemoveAiPagesFromNavigationHistory();
-
+            SyncAiSettingsPage();
             return;
         }
 
         ApplyAiPanelState(decision.ShouldRestorePanel, persist: false);
+        SyncAiSettingsPage();
+    }
+
+    private void SyncAiSettingsPage()
+    {
+        if (RootFrame.Content is SettingsPage settingsPage)
+        {
+            settingsPage.RefreshAiState();
+        }
     }
 
     private void RemoveAiPagesFromNavigationHistory()
