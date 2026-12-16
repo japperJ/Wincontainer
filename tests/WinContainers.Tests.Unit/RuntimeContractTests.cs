@@ -131,7 +131,7 @@ public class RuntimeContractTests
     }
 
     [Fact]
-    public void ServiceEndpointResolver_ShouldListenOnLanWhenTokenConfigured()
+    public void ServiceEndpointResolver_ShouldStayOnLoopbackWhenTokenConfigured()
     {
         ServiceEndpointResolver.ClearOverrides();
 
@@ -143,7 +143,7 @@ public class RuntimeContractTests
 
         try
         {
-            ServiceEndpointResolver.ResolveServiceHost().Should().Be("0.0.0.0");
+            ServiceEndpointResolver.ResolveServiceHost().Should().Be("127.0.0.1");
         }
         finally
         {
@@ -172,6 +172,38 @@ public class RuntimeContractTests
             Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_HOST", originalHost);
             Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
         }
+    }
+
+    [Fact]
+    public void ServiceEndpointResolver_ShouldUseHttpsWhenConfiguredForRemoteListenHost()
+    {
+        ServiceEndpointResolver.ClearOverrides();
+
+        var originalHost = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_HOST");
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_HOST", "0.0.0.0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "5155");
+
+        try
+        {
+            ServiceEndpointResolver.Resolve().Should().Be("https://127.0.0.1:5155");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_HOST", originalHost);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+        }
+    }
+
+    [Theory]
+    [InlineData("Bearer correct-token", true)]
+    [InlineData("correct-token", true)]
+    [InlineData("Bearer wrong-token", false)]
+    [InlineData(null, false)]
+    public void BearerTokenValidator_ShouldAuthorizeOnlyTheExactExpectedToken(string? header, bool expected)
+    {
+        BearerTokenValidator.IsAuthorized(header, "correct-token").Should().Be(expected);
     }
 
     [Fact]

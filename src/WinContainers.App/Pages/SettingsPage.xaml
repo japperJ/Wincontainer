@@ -22,6 +22,10 @@
 
                     <TextBox x:Name="TokenBox" Header="API Bearer Token" PlaceholderText="Leave empty to disable auth" Width="300" />
                     <Button Content="Apply Token" Click="ApplyTokenButton_Click" HorizontalAlignment="Left" />
+                    <TextBlock Text="Remote access requires explicit WINCONTAINERS_SERVICE_HOST, a bearer token, and an HTTPS certificate via WINCONTAINERS_SERVICE_CERT_PATH (plus optional WINCONTAINERS_SERVICE_CERT_PASSWORD). Plaintext remote HTTP is refused."
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               TextWrapping="Wrap" />
 
                     <ToggleSwitch x:Name="ApiLoggingToggle"
                                   HorizontalAlignment="Left"

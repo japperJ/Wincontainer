@@ -16,7 +16,7 @@ public interface IWslcServiceClient
     Task<string> GetContainerLogsAsync(string id, int tail = 500);
     Task<string> GetImagesAsync();
     Task<string> PullImageAsync(string image);
-    Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, string? network = null, string? entrypoint = null, string? command = null);
+    Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, string? network = null, string? entrypoint = null, string? command = null, bool allowLocalNetworkAccess = false);
     Task<ContainerAccessResult> SetContainerAccessAsync(string containerId, bool allowLocalNetworkAccess, string? containerName = null);
     Task<string> RemoveImageAsync(string id);
     Task<string> GetVolumesAsync();

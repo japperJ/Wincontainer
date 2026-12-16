@@ -421,6 +421,93 @@ public class ContainerAgentTests
     }
 
     [Fact]
+    public async Task RunTurnAsync_ShouldConfirmExecCommand_WhenEnabled()
+    {
+        var (agent, client, driver, observer) = Create(confirmDestructive: true, confirm: _ => true);
+        client.EnqueueToolCall("call-1", "exec_command", new Dictionary<string, object?>
+        {
+            ["id"] = "web",
+            ["command"] = "ls -la",
+        });
+        client.EnqueueText("Command completed.");
+
+        await agent.RunTurnAsync(new List<ChatMessage>(), "List the files.", CancellationToken.None);
+
+        observer.ConfirmationRequests.Should().ContainSingle(s => s.Name == "exec_command");
+        driver.ExecCommands.Should().ContainSingle(c => c.Id == "web" && c.Command == "ls -la");
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_ShouldNotConfirmExecCommand_WhenDisabled()
+    {
+        var (agent, client, driver, observer) = Create(confirmDestructive: false);
+        client.EnqueueToolCall("call-1", "exec_command", new Dictionary<string, object?>
+        {
+            ["id"] = "web",
+            ["command"] = "ls -la",
+        });
+        client.EnqueueText("Command completed.");
+
+        await agent.RunTurnAsync(new List<ChatMessage>(), "List the files.", CancellationToken.None);
+
+        observer.ConfirmationRequests.Should().BeEmpty();
+        driver.ExecCommands.Should().ContainSingle(c => c.Id == "web" && c.Command == "ls -la");
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_ShouldConfirmRunContainerWithVolumes_AndShowPreview()
+    {
+        var (agent, client, driver, observer) = Create(confirmDestructive: true, confirm: _ => true);
+        client.EnqueueToolCall("call-1", "run_container", new Dictionary<string, object?>
+        {
+            ["image"] = "nginx",
+            ["volumes"] = "/host:/data",
+            ["command"] = "sleep 30",
+        });
+        client.EnqueueText("Container started.");
+
+        await agent.RunTurnAsync(new List<ChatMessage>(), "Start nginx with the data mount.", CancellationToken.None);
+
+        observer.ConfirmationRequests.Should().ContainSingle(s => s.Name == "run_container");
+        observer.ConfirmationRequests[0].Preview.Should()
+            .Be("Run container from image 'nginx' with mounts: /host:/data with command: sleep 30");
+        driver.RanContainers.Should().ContainSingle(c => c.Volumes == "/host:/data" && c.Command == "sleep 30");
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_ShouldNotConfirmRunContainerWithoutVolumes()
+    {
+        var (agent, client, driver, observer) = Create(confirmDestructive: true);
+        client.EnqueueToolCall("call-1", "run_container", new Dictionary<string, object?>
+        {
+            ["image"] = "nginx",
+        });
+        client.EnqueueText("Container started.");
+
+        await agent.RunTurnAsync(new List<ChatMessage>(), "Start nginx.", CancellationToken.None);
+
+        observer.ConfirmationRequests.Should().BeEmpty();
+        driver.RanContainers.Should().ContainSingle(c => c.Image == "nginx");
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_ShouldDeclineRunContainerWithVolumes()
+    {
+        var (agent, client, driver, observer) = Create(confirmDestructive: true, confirm: _ => false);
+        client.EnqueueToolCall("call-1", "run_container", new Dictionary<string, object?>
+        {
+            ["image"] = "nginx",
+            ["volumes"] = "/host:/data",
+        });
+        client.EnqueueText("I will not start it.");
+
+        await agent.RunTurnAsync(new List<ChatMessage>(), "Start nginx with the data mount.", CancellationToken.None);
+
+        driver.RanContainers.Should().BeEmpty();
+        observer.FinishedSteps.Should().ContainSingle(s => s.Name == "run_container" && s.Declined);
+    }
+
+    [Fact]
     public async Task RunTurnAsync_ShouldHandleToolFailure_Gracefully()
     {
         var driver = new ThrowingDriver();

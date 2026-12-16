@@ -1,8 +1,11 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HostFiltering;
 using ModelContextProtocol.Extensions.Skills;
 using WinContainers.Core;
 using WinContainers.Core.Models;
@@ -29,27 +32,64 @@ public static class ServiceHost
 
         var port = int.Parse(ServiceEndpointResolver.ResolveServicePort());
         var listenHost = ServiceEndpointResolver.ResolveServiceHost();
+        var isLoopbackListener = BearerTokenValidator.IsLoopbackListenHost(listenHost);
+        X509Certificate2? serviceCertificate = null;
+
+        if (!isLoopbackListener)
+        {
+            if (string.IsNullOrWhiteSpace(ServiceEndpointResolver.ResolveToken()))
+            {
+                throw new InvalidOperationException(
+                    "Remote service listeners require WINCONTAINERS_SERVICE_TOKEN and WINCONTAINERS_SERVICE_CERT_PATH. Plaintext remote HTTP is not supported.");
+            }
+
+            var certificatePath = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_CERT_PATH");
+            if (string.IsNullOrWhiteSpace(certificatePath))
+            {
+                throw new InvalidOperationException(
+                    "Remote service listeners require WINCONTAINERS_SERVICE_CERT_PATH. Plaintext remote HTTP is not supported.");
+            }
+
+            var certificatePassword = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_CERT_PASSWORD");
+            try
+            {
+                serviceCertificate = X509CertificateLoader.LoadPkcs12FromFile(certificatePath, certificatePassword);
+            }
+            catch (Exception ex) when (ex is CryptographicException or IOException)
+            {
+                throw new InvalidOperationException(
+                    $"Unable to load WINCONTAINERS_SERVICE_CERT_PATH '{certificatePath}'. Configure a readable PKCS#12 certificate.", ex);
+            }
+        }
 
         builder.WebHost.UseKestrel(options =>
         {
+            void ConfigureListen(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions listenOptions)
+            {
+                if (serviceCertificate is not null)
+                {
+                    listenOptions.UseHttps(serviceCertificate);
+                }
+            }
+
             if (string.IsNullOrWhiteSpace(listenHost))
             {
-                options.ListenLocalhost(port);
+                options.ListenLocalhost(port, ConfigureListen);
             }
             else if (string.Equals(listenHost, "0.0.0.0", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(listenHost, "::", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(listenHost, "[::]", StringComparison.OrdinalIgnoreCase))
             {
-                options.ListenAnyIP(port);
+                options.ListenAnyIP(port, ConfigureListen);
             }
             else if (string.Equals(listenHost, "localhost", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(listenHost, "loopback", StringComparison.OrdinalIgnoreCase))
             {
-                options.ListenLocalhost(port);
+                options.ListenLocalhost(port, ConfigureListen);
             }
             else if (IPAddress.TryParse(listenHost, out var address))
             {
-                options.Listen(address, port);
+                options.Listen(address, port, ConfigureListen);
             }
             else
             {
@@ -58,6 +98,9 @@ public static class ServiceHost
 
             options.Limits.MaxRequestBodySize = MaxImageLoadRequestBodyBytes;
         });
+        // Custom middleware validates Host/Origin for API and MCP; keep the generic
+        // host filter permissive so explicitly configured remote listeners can work.
+        builder.Services.PostConfigure<HostFilteringOptions>(options => options.AllowedHosts = ["*"]);
 
         builder.Services.AddSingleton<IWslcDriver>(_ => driverOverride ?? new WslcDriver());
         builder.Services.AddSingleton<ContainerAccessService>();
@@ -115,6 +158,20 @@ public static class ServiceHost
 
         var driver = app.Services.GetRequiredService<IWslcDriver>();
 
+        // Validate the request authority before logging, remote-access, or bearer gates.
+        app.Use(async (context, next) =>
+        {
+            if (!IsApiOrMcp(context.Request.Path)
+                || ValidateRequestAuthority(context, isLoopbackListener))
+            {
+                await next();
+                return;
+            }
+
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsJsonAsync(new { error = "Invalid Host or Origin" });
+        });
+
         app.Use(async (context, next) =>
         {
             if (!context.Request.Path.StartsWithSegments("/api"))
@@ -132,10 +189,10 @@ public static class ServiceHost
             await next();
         });
 
-        // Remote API access gate — blocks non-loopback /api calls when AllowRemoteApiAccess is off.
+        // Remote API/MCP access gate — blocks non-loopback calls when AllowRemoteApiAccess is off.
         app.Use(async (context, next) =>
         {
-            if (context.Request.Path.StartsWithSegments("/api") && requestLogger is { AllowRemoteApiAccess: false })
+            if (IsApiOrMcp(context.Request.Path) && requestLogger is { AllowRemoteApiAccess: false })
             {
                 var remoteIp = context.Connection.RemoteIpAddress;
                 var isRemote = remoteIp is null || (!IPAddress.IsLoopback(remoteIp) && !IsLocalHostAddress(remoteIp?.ToString() ?? string.Empty));
@@ -208,7 +265,27 @@ public static class ServiceHost
             Results.Ok(new { output = await driver.GetContainersAsync(ct) }));
 
         app.MapPost("/api/containers/run", async (RunContainerRequest request, CancellationToken ct) =>
-            Results.Ok(new { output = await driver.RunContainerAsync(request.Image, request.Name, request.Ports, request.Volumes, request.Env, ct, request.Network, request.Entrypoint, request.Command) }));
+        {
+            var conversion = PortBindingConverter.ConvertOrDefault(request.Ports, request.AllowLocalNetworkAccess);
+            if (!conversion.Success)
+            {
+                return Results.BadRequest(new { error = conversion.Error });
+            }
+
+            return Results.Ok(new
+            {
+                output = await driver.RunContainerAsync(
+                    request.Image,
+                    request.Name,
+                    conversion.Bindings,
+                    request.Volumes,
+                    request.Env,
+                    ct,
+                    request.Network,
+                    request.Entrypoint,
+                    request.Command)
+            });
+        });
 
         app.MapPost("/api/containers/{id}/access", async (
             string id,
@@ -427,6 +504,71 @@ public static class ServiceHost
             || string.Equals(address, "localhost", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool IsApiOrMcp(PathString path) =>
+        path.StartsWithSegments("/api") || path.StartsWithSegments("/mcp");
+
+    private static bool ValidateRequestAuthority(HttpContext context, bool isLoopbackListener)
+    {
+        var requestHost = NormalizeHost(context.Request.Host.Host);
+        if (string.IsNullOrWhiteSpace(requestHost)
+            || Uri.CheckHostName(requestHost) == UriHostNameType.Unknown)
+        {
+            return false;
+        }
+
+        if (isLoopbackListener && !IsAllowedLoopbackHost(requestHost))
+        {
+            return false;
+        }
+
+        if (!context.Request.Headers.TryGetValue("Origin", out var originValues))
+        {
+            return true;
+        }
+
+        var origin = originValues.ToString();
+        if (string.Equals(origin, "null", StringComparison.OrdinalIgnoreCase)
+            || !Uri.TryCreate(origin, UriKind.Absolute, out var originUri)
+            || (originUri.Scheme != Uri.UriSchemeHttp && originUri.Scheme != Uri.UriSchemeHttps)
+            || string.IsNullOrWhiteSpace(originUri.Host))
+        {
+            return false;
+        }
+
+        return IsSameOrigin(originUri, context.Request);
+    }
+
+    private static bool IsSameOrigin(Uri origin, HttpRequest request)
+    {
+        if (!string.Equals(origin.Scheme, request.Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var requestHost = NormalizeHost(request.Host.Host);
+        if (!string.Equals(NormalizeHost(origin.Host), requestHost, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var requestPort = request.Host.Port
+            ?? (string.Equals(request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? 443 : 80);
+        return origin.Port == requestPort;
+    }
+
+    private static bool IsAllowedLoopbackHost(string host) =>
+        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(host, "127.0.0.1", StringComparison.Ordinal)
+        || string.Equals(host, "::1", StringComparison.Ordinal);
+
+    private static string NormalizeHost(string host)
+    {
+        var normalized = host.Trim();
+        return normalized.Length >= 2 && normalized[0] == '[' && normalized[^1] == ']'
+            ? normalized[1..^1]
+            : normalized;
+    }
+
     /// <summary>Writes through to the real response body while keeping a bounded capture for diagnostics.</summary>
     private sealed class ResponseCaptureStream : Stream
     {
@@ -586,7 +728,7 @@ public static class ServiceHost
 }
 
 public sealed record PullImageRequest(string Image);
-public sealed record RunContainerRequest(string Image, string? Name, List<string>? Ports, List<string>? Volumes, List<string>? Env, string? Network = null, string? Entrypoint = null, string? Command = null);
+public sealed record RunContainerRequest(string Image, string? Name, List<string>? Ports, List<string>? Volumes, List<string>? Env, string? Network = null, string? Entrypoint = null, string? Command = null, bool AllowLocalNetworkAccess = false);
 public sealed record ContainerAccessRequest(string ContainerId, bool AllowLocalNetworkAccess, string? ContainerName = null);
 public sealed record RenameContainerRequest(string Name);
 public sealed record CreateVolumeRequest(string Name);

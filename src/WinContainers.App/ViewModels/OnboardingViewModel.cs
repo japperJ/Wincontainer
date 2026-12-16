@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using WinContainers.Core;
 using WinContainers.Runtime;
 using WinContainers_App.Services;
@@ -280,17 +281,22 @@ public partial class OnboardingViewModel : ViewModelBase
         try
         {
             var result = await RunElevatedCommandAsync(
+                 ElevatedInstallerStaging.PrepareScript +
                  $"$url = '{EscapePowerShellString(release.DownloadUrl)}'; " +
-                 $"$path = Join-Path $env:TEMP '{EscapePowerShellString(release.FileName)}'; " +
+                 "$path = Join-Path $stageDir 'wslc.msi'; " +
+                 "try { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }; " +
                  $"$expected = '{release.Sha256.ToUpperInvariant()}'; " +
-                 $"if (!(Test-Path $path) -or ((Get-FileHash -Algorithm SHA256 $path).Hash -ne $expected)) {{ Write-Output 'Downloading WSL {release.Version} MSI...'; Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path }}; " +
-                "$hash = (Get-FileHash -Algorithm SHA256 $path).Hash; " +
-                "if ($hash -ne $expected) { throw 'WSL installer hash verification failed.' }; " +
+                 $"Write-Output 'Downloading WSL {release.Version} MSI...'; Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path; " +
+                 "$file = [System.IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read); " +
+                 "try { $hashAlgorithm = [System.Security.Cryptography.SHA256]::Create(); " +
+                 "try { $hash = [BitConverter]::ToString($hashAlgorithm.ComputeHash($file)).Replace('-', '') } finally { $hashAlgorithm.Dispose() }; " +
+                 "if ($hash -ne $expected) { throw 'WSLC installer hash verification failed.' }; " +
                  $"Write-Output 'Installing WSL {release.Version} MSI (this can take several minutes)...'; " +
                 "$log = Join-Path $env:LOCALAPPDATA 'WinContainers\\wsl-install.log'; " +
                 "$installer = Start-Process msiexec.exe -ArgumentList '/i', $path, '/qn', '/norestart', '/l*v', $log -Wait -PassThru; " +
                 "if ($installer.ExitCode -notin @(0, 3010)) { exit $installer.ExitCode }; " +
-                 $"Write-Output ('WSL {release.Version} installed. MSI exit code: ' + $installer.ExitCode); Write-Output ('MSI log: ' + $log)", 1200);
+                  $"Write-Output ('WSL {release.Version} installed. MSI exit code: ' + $installer.ExitCode); Write-Output ('MSI log: ' + $log); " +
+                 "} finally { $file.Dispose() } } finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }", 1200);
             _output.Write(result.Output, LogLevel.Info);
 
             if (result.ExitCode == 0)
@@ -453,40 +459,40 @@ public partial class OnboardingViewModel : ViewModelBase
         var runId = Guid.NewGuid().ToString("N");
         var invocationDir = Path.Combine(scriptDir, $"elevated-{runId}");
         Directory.CreateDirectory(invocationDir);
-        var scriptPath = Path.Combine(invocationDir, "command.ps1");
-        var launcherPath = Path.Combine(invocationDir, "launcher.ps1");
         var logPath = Path.Combine(invocationDir, "output.log");
 
         try
         {
-            File.WriteAllText(scriptPath, $"{command}\n");
-            var escapedScriptPath = EscapePowerShellString(scriptPath);
             var escapedLogPath = EscapePowerShellString(logPath);
-            var launcher = "$ErrorActionPreference = 'Stop'\n" +
+            var encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
+            var launcher = "$ErrorActionPreference = 'Stop'; " +
                 "try {\n" +
-            $"    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{escapedScriptPath}' *> '{escapedLogPath}'\n" +
-            "    exit $LASTEXITCODE\n" +
+            $"    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '{encodedScript}' *> '{escapedLogPath}'\n" +
+                "    exit $LASTEXITCODE\n" +
             "} catch {\n" +
             $"    $_ | Out-File -FilePath '{escapedLogPath}' -Append\n" +
             "    exit 1\n" +
             "}\n";
-            File.WriteAllText(launcherPath, launcher);
+            var encodedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(launcher));
 
-            var elevatedCommand = $"try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','{EscapePowerShellString(launcherPath)}') -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ $_ | Out-File -FilePath '{EscapePowerShellString(logPath)}' -Append; exit 1223 }}";
-            var encodedCommand = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(elevatedCommand));
+            var elevatedCommand = $"$launcher = '{encodedLauncher}'; try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$launcher) -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ $_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1223 }}";
 
-            using var process = new Process
-            {
-                StartInfo = new ProcessStartInfo
+            var startInfo = new ProcessStartInfo
             {
                 FileName = "powershell.exe",
-                Arguments = $"-NoProfile -NonInteractive -EncodedCommand {encodedCommand}",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
-            }
             };
+            startInfo.ArgumentList.Add("-NoProfile");
+            startInfo.ArgumentList.Add("-NonInteractive");
+            startInfo.ArgumentList.Add("-ExecutionPolicy");
+            startInfo.ArgumentList.Add("Bypass");
+            startInfo.ArgumentList.Add("-Command");
+            startInfo.ArgumentList.Add(elevatedCommand);
+
+            using var process = new Process { StartInfo = startInfo };
 
             process.Start();
 

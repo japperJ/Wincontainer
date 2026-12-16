@@ -185,8 +185,9 @@ public sealed class ContainerAgent
 
             foreach (var call in reply.Calls)
             {
-                var step = BuildStep(call);
-                var allowed = await RunToolAsync(call, step, ct);
+                var arguments = GetArguments(call);
+                var step = BuildStep(call, arguments);
+                var allowed = await RunToolAsync(call, arguments, step, ct);
                 var resultMessage = allowed
                     ? new ChatMessage(ChatRole.Tool, new List<AIContent> { new FunctionResultContent(call.CallId, step.Output ?? string.Empty) })
                     : new ChatMessage(ChatRole.Tool, new List<AIContent> { new FunctionResultContent(call.CallId, "The user declined this action. Explain this to the user.") });
@@ -267,9 +268,13 @@ public sealed class ContainerAgent
 
     private sealed record AssistantReply(string Text, List<FunctionCallContent> Calls, bool Interrupted, bool NarrationOnly);
 
-    private AgentStep BuildStep(FunctionCallContent call)
+    private static IReadOnlyDictionary<string, object?> GetArguments(FunctionCallContent call) =>
+        call.Arguments as IReadOnlyDictionary<string, object?>
+        ?? call.Arguments?.ToDictionary(kv => kv.Key, kv => kv.Value)
+        ?? new Dictionary<string, object?>();
+
+    private AgentStep BuildStep(FunctionCallContent call, IReadOnlyDictionary<string, object?> arguments)
     {
-        var arguments = call.Arguments as IReadOnlyDictionary<string, object?> ?? call.Arguments?.ToDictionary(kv => kv.Key, kv => kv.Value);
         return new AgentStep
         {
             Name = call.Name,
@@ -277,7 +282,11 @@ public sealed class ContainerAgent
         };
     }
 
-    private async Task<bool> RunToolAsync(FunctionCallContent call, AgentStep step, CancellationToken ct)
+    private async Task<bool> RunToolAsync(
+        FunctionCallContent call,
+        IReadOnlyDictionary<string, object?> arguments,
+        AgentStep step,
+        CancellationToken ct)
     {
         var tool = _registry.Find(call.Name);
         if (tool is null)
@@ -288,7 +297,8 @@ public sealed class ContainerAgent
             return false;
         }
 
-        var requiresConfirmation = _confirmDestructiveActions && tool.Destructive;
+        var requiresConfirmation = _confirmDestructiveActions
+            && AgentToolRegistry.RequiresConfirmation(call.Name, arguments);
         if (requiresConfirmation)
         {
             var allowed = await _observer.OnConfirmDestructiveAsync(step, ct);
@@ -305,7 +315,7 @@ public sealed class ContainerAgent
 
         try
         {
-            var args = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
+            var args = new AIFunctionArguments(arguments.ToDictionary(kv => kv.Key, kv => kv.Value));
             var result = await tool.Function.InvokeAsync(args, ct);
             step.Output = TrimOutput(result?.ToString());
             step.Success = true;

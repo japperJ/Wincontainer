@@ -1,5 +1,7 @@
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using System.Security.Cryptography;
+using System.Text;
 using WinContainers.Core.Templates;
 using WinContainers.Service.Templates;
 
@@ -67,6 +69,8 @@ public sealed class TemplateCatalogTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => Task.FromResult(TwoEntryCatalogYaml),
         });
 
@@ -77,6 +81,8 @@ public sealed class TemplateCatalogTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => throw new HttpRequestException("offline"),
         });
 
@@ -139,6 +145,8 @@ public sealed class TemplateCatalogTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => Task.FromResult(RemoteCatalogWithoutInstallDefinitions),
         });
 
@@ -214,6 +222,8 @@ public sealed class TemplateCatalogTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => Task.FromResult(RemoteCatalogWithPublishedInstallDefinition),
         });
 
@@ -252,6 +262,8 @@ public sealed class TemplateCatalogTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => ++requestCount == 1
                 ? Task.FromResult(TwoEntryCatalogYaml)
                 : throw new HttpRequestException("offline"),
@@ -275,6 +287,8 @@ public sealed class TemplateCatalogTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => throw new HttpRequestException("offline"),
         });
 
@@ -291,6 +305,8 @@ public sealed class TemplateCatalogTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (url, _) => Task.FromResult(url.EndsWith(".metadata.yaml", StringComparison.Ordinal)
                 ? MetadataJson
                 : TwoEntryCatalogYaml),
@@ -301,6 +317,8 @@ public sealed class TemplateCatalogTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => throw new HttpRequestException("offline"),
         });
         var metadata = await second.GetMetadataAsync();
@@ -310,12 +328,98 @@ public sealed class TemplateCatalogTests : IDisposable
         metadata["Valkey"].Verification.Source.Should().Be("catalog");
     }
 
+    [Fact]
+    public void Defaults_ArePinnedToAnImmutableCommitAndExpectedDigests()
+    {
+        TemplateCatalogOptions.DefaultTemplatesUrl.Should().Contain("67107bded020aa03c71b0cd97c68dfd965b456cd");
+        TemplateCatalogOptions.DefaultMetadataUrl.Should().Contain("67107bded020aa03c71b0cd97c68dfd965b456cd");
+        TemplateCatalogOptions.DefaultTemplatesUrl.Should().NotContain("/main/");
+        TemplateCatalogOptions.DefaultMetadataUrl.Should().NotContain("/main/");
+        TemplateCatalogOptions.DefaultTemplatesSha256.Should().NotBeNullOrWhiteSpace();
+        TemplateCatalogOptions.DefaultMetadataSha256.Should().NotBeNullOrWhiteSpace();
+
+        var options = new TemplateCatalogOptions();
+        options.TemplatesSha256.Should().Be(TemplateCatalogOptions.DefaultTemplatesSha256);
+        options.MetadataSha256.Should().Be(TemplateCatalogOptions.DefaultMetadataSha256);
+    }
+
+    [Fact]
+    public async Task MatchingExpectedHash_AllowsRemoteCatalogAndPreservesRawCacheText()
+    {
+        var expectedHash = Sha256(TwoEntryCatalogYaml);
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = expectedHash,
+            MetadataSha256 = null,
+            FetchAsync = (_, _) => Task.FromResult(TwoEntryCatalogYaml),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        snapshot.Entries.Select(entry => entry.Name).Should().Equal("Alpine", "Valkey");
+        File.ReadAllText(Path.Combine(_rootDirectory, "templates.yaml"))
+            .Should().Be(TwoEntryCatalogYaml);
+    }
+
+    [Fact]
+    public async Task MismatchedRemoteHash_FailsClosedToBundledSeeds()
+    {
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = Sha256("different content"),
+            MetadataSha256 = null,
+            FetchAsync = (_, _) => Task.FromResult(TwoEntryCatalogYaml),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        snapshot.Entries.Select(entry => entry.Name)
+            .Should().Equal("Nginx", "Redis", "Postgres", "Portainer", "Home Assistant", "n8n");
+        File.Exists(Path.Combine(_rootDirectory, "templates.yaml")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task MismatchedCacheHash_IsRejectedAndSeedsAreServed()
+    {
+        var expectedHash = Sha256(TwoEntryCatalogYaml);
+        var first = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = expectedHash,
+            MetadataSha256 = null,
+            FetchAsync = (_, _) => Task.FromResult(TwoEntryCatalogYaml),
+        });
+        await first.GetCatalogAsync();
+        await File.AppendAllTextAsync(Path.Combine(_rootDirectory, "templates.yaml"), "\n# tampered");
+
+        var second = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = expectedHash,
+            MetadataSha256 = null,
+            FetchAsync = (_, _) => throw new HttpRequestException("offline"),
+        });
+
+        var snapshot = await second.GetCatalogAsync();
+
+        snapshot.Entries.Select(entry => entry.Name)
+            .Should().Equal("Nginx", "Redis", "Postgres", "Portainer", "Home Assistant", "n8n");
+    }
+
     private string WriteCacheFromTwoEntryCatalog()
     {
         var catalog = new TemplateCatalog(new TemplateCatalogOptions
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => Task.FromResult(TwoEntryCatalogYaml),
         });
         catalog.GetCatalogAsync().GetAwaiter().GetResult();
@@ -324,4 +428,7 @@ public sealed class TemplateCatalogTests : IDisposable
 
     private static string Describe(TemplateCatalogEntry entry) =>
         $"{entry.Name}|{entry.Description}|{entry.Category}|{entry.Image}|{entry.Compose}|{entry.ContainerName}|{entry.Website}";
+
+    private static string Sha256(string text) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 }

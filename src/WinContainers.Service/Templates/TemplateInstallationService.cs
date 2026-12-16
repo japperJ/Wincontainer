@@ -524,7 +524,7 @@ public sealed class TemplateInstallationService(
         var config = new ContainerRunConfig
         {
             Image = preview.Image,
-            Ports = [.. portSpecs],
+            Ports = [.. bindings.Bindings],
             Volumes = [.. mounts],
             Env = [.. environment],
             Network = preview.Service.Network,

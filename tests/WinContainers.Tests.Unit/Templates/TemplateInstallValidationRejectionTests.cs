@@ -328,6 +328,8 @@ public sealed class TemplateInstallValidationRejectionTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => Task.FromResult(legacyYaml),
         });
         var loaded = await first.GetCatalogAsync();
@@ -336,6 +338,8 @@ public sealed class TemplateInstallValidationRejectionTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => throw new HttpRequestException("offline"),
         });
         var snapshot = await offline.GetCatalogAsync();
@@ -354,6 +358,8 @@ public sealed class TemplateInstallValidationRejectionTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => Task.FromResult(CatalogYaml(ValidInstallBlock)),
         });
         var loaded = await catalog.GetCatalogAsync();
@@ -363,6 +369,8 @@ public sealed class TemplateInstallValidationRejectionTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => throw new HttpRequestException("offline"),
         });
         var snapshot = await cached.GetCatalogAsync();
@@ -394,6 +402,8 @@ public sealed class TemplateInstallValidationRejectionTests : IDisposable
         {
             CacheDirectory = _rootDirectory,
             EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
             FetchAsync = (_, _) => Task.FromResult(yaml),
         });
 

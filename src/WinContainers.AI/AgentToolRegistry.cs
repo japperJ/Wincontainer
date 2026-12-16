@@ -1,3 +1,4 @@
+using System.Collections;
 using System.ComponentModel;
 using System.Reflection;
 using Microsoft.Extensions.AI;
@@ -52,12 +53,42 @@ public sealed class AgentToolRegistry
 
     public AgentTool? Find(string name) => _tools.FirstOrDefault(t => t.Function.Name == name);
 
+    /// <summary>Returns whether a tool call can materially affect the host or container state.</summary>
+    public static bool RequiresConfirmation(string name, IReadOnlyDictionary<string, object?>? arguments)
+    {
+        if (DestructiveToolNames.Contains(name) || name == "exec_command")
+            return true;
+
+        return name == "run_container"
+            && arguments is not null
+            && arguments.TryGetValue("volumes", out var volumes)
+            && HasNonEmptyValue(volumes);
+    }
+
+    private static bool HasNonEmptyValue(object? value)
+    {
+        if (value is null)
+            return false;
+        if (value is string text)
+            return !string.IsNullOrWhiteSpace(text);
+        if (value is IEnumerable values)
+            return values.Cast<object?>().Any(HasNonEmptyValue);
+
+        return !string.IsNullOrWhiteSpace(value.ToString());
+    }
+
     /// <summary>Builds a short human-readable description of an action.</summary>
     public static string BuildPreview(string name, IReadOnlyDictionary<string, object?> args)
     {
-        string? Get(string key) => args.TryGetValue(key, out var value) ? value?.ToString() : null;
+        object? GetValue(string key) => args.TryGetValue(key, out var value) ? value : null;
+        string? Get(string key) => GetValue(key)?.ToString();
+        string? GetNonEmpty(string key)
+        {
+            var value = GetValue(key);
+            return HasNonEmptyValue(value) ? FormatValue(value) : null;
+        }
 
-        return name switch
+        var preview = name switch
         {
             "list_containers" => "List all containers",
             "list_images" => "List all images",
@@ -82,7 +113,23 @@ public sealed class AgentToolRegistry
             "save_compose_file" => $"Save compose file '{Get("filename")}'",
             _ => name,
         };
+
+        if (name == "run_container")
+        {
+            if (GetNonEmpty("volumes") is { } volumes)
+                preview += $" with mounts: {volumes}";
+            if (GetNonEmpty("command") is { } command)
+                preview += $" with command: {command}";
+        }
+
+        return preview;
     }
+
+    private static string FormatValue(object? value) => value is string text
+        ? text
+        : value is IEnumerable values
+            ? string.Join(",", values.Cast<object?>().Select(item => item?.ToString()))
+            : value?.ToString() ?? string.Empty;
 }
 
 /// <summary>
@@ -135,9 +182,14 @@ public sealed class ToolImplementations
         CancellationToken ct = default)
     {
         var portList = ports?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? [];
+        var portConversion = PortBindingConverter.ConvertLocalOnly(portList);
+        if (!portConversion.Success)
+            return $"Validation error: {portConversion.Error}";
+
+        var convertedPorts = portConversion.Bindings.ToList();
         var volumeList = volumes?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? [];
         var envList = env?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? [];
-        var result = await _driver.RunContainerAsync(image, name, portList, volumeList, envList, ct, network, entrypoint: null, command: command);
+        var result = await _driver.RunContainerAsync(image, name, convertedPorts, volumeList, envList, ct, network, entrypoint: null, command: command);
         if (!string.IsNullOrWhiteSpace(name)
             && !result.TrimStart().StartsWith("wslc error (", StringComparison.OrdinalIgnoreCase)
             && !result.TrimStart().StartsWith("Error:", StringComparison.OrdinalIgnoreCase))
@@ -145,7 +197,7 @@ public sealed class ToolImplementations
             ContainerConfigStore.SaveConfig(name!, new ContainerRunConfig
             {
                 Image = image,
-                Ports = portList,
+                Ports = convertedPorts,
                 Volumes = volumeList,
                 Env = envList,
                 Network = network,
