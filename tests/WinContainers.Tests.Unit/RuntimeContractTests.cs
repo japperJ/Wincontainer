@@ -131,7 +131,7 @@ public class RuntimeContractTests
     }
 
     [Fact]
-    public void ServiceEndpointResolver_ShouldListenOnLanWhenTokenConfigured()
+    public void ServiceEndpointResolver_ShouldStayOnLoopbackWhenTokenConfigured()
     {
         ServiceEndpointResolver.ClearOverrides();
 
@@ -143,7 +143,7 @@ public class RuntimeContractTests
 
         try
         {
-            ServiceEndpointResolver.ResolveServiceHost().Should().Be("0.0.0.0");
+            ServiceEndpointResolver.ResolveServiceHost().Should().Be("127.0.0.1");
         }
         finally
         {
@@ -172,6 +172,16 @@ public class RuntimeContractTests
             Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_HOST", originalHost);
             Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
         }
+    }
+
+    [Theory]
+    [InlineData("Bearer correct-token", true)]
+    [InlineData("correct-token", true)]
+    [InlineData("Bearer wrong-token", false)]
+    [InlineData(null, false)]
+    public void BearerTokenValidator_ShouldAuthorizeOnlyTheExactExpectedToken(string? header, bool expected)
+    {
+        BearerTokenValidator.IsAuthorized(header, "correct-token").Should().Be(expected);
     }
 
     [Fact]

@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using WinContainers.Core;
 using WinContainers.Core.Models;
@@ -126,42 +126,44 @@ public sealed class WslcUpdateService
 
     public async Task InstallAsync(WslcUpdateInfo update, CancellationToken cancellationToken = default)
     {
-        var path = Path.Combine(Path.GetTempPath(), update.FileName);
-        try
+        // Download, verify, and install in one elevated process inside an admin-only staging
+        // directory so the unprivileged process never stages an installer that is later elevated.
+        var script =
+            "$ErrorActionPreference = 'Stop'; " +
+            "$stageDir = Join-Path $env:ProgramData ('WinContainers\\wslc-' + [guid]::NewGuid().ToString('N')); " +
+            "$path = Join-Path $stageDir 'wslc.msi'; " +
+            "New-Item -ItemType Directory -Path $stageDir -Force | Out-Null; " +
+            "icacls.exe $stageDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-18:(OI)(CI)(F)' | Out-Null; " +
+            "try { " +
+            $"$expected = '{EscapePowerShellString(update.Sha256.ToUpperInvariant())}'; " +
+            $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapePowerShellString(update.DownloadUrl)}' -OutFile $path; " +
+            "$file = [System.IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read); " +
+            "try { $hashAlgorithm = [System.Security.Cryptography.SHA256]::Create(); " +
+            "try { $hash = [BitConverter]::ToString($hashAlgorithm.ComputeHash($file)).Replace('-', '') } finally { $hashAlgorithm.Dispose() }; " +
+            "if ($hash -ne $expected) { throw 'WSLC installer hash verification failed.' }; " +
+            "$installer = Start-Process msiexec.exe -ArgumentList '/i', $path, '/qn', '/norestart' -Wait -PassThru; " +
+            "if ($installer.ExitCode -notin @(0, 3010)) { throw ('WSLC installation failed with exit code ' + $installer.ExitCode + '.') } " +
+            "} finally { $file.Dispose() } " +
+            "} finally { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }; if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue } }";
+        var encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+
+        using var installer = Process.Start(new ProcessStartInfo
         {
-            await using (var source = await _http.GetStreamAsync(update.DownloadUrl, cancellationToken))
-            await using (var destination = File.Create(path))
-            {
-                await source.CopyToAsync(destination, cancellationToken);
-            }
+            FileName = "powershell.exe",
+            UseShellExecute = true,
+            Verb = "runas",
+            Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encodedCommand}"
+        }) ?? throw new InvalidOperationException("Could not start the WSLC installer.");
 
-            await using var file = File.OpenRead(path);
-            var hash = Convert.ToHexString(await SHA256.HashDataAsync(file, cancellationToken));
-            if (!hash.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("WSLC installer hash verification failed.");
-            }
-
-            using var installer = Process.Start(new ProcessStartInfo
-            {
-                FileName = "msiexec.exe",
-                UseShellExecute = true,
-                Verb = "runas",
-                Arguments = $"/i \"{path}\" /qn /norestart"
-            }) ?? throw new InvalidOperationException("Could not start the WSLC installer.");
-
-            await installer.WaitForExitAsync(cancellationToken);
-            if (installer.ExitCode is not (0 or 3010))
-            {
-                throw new InvalidOperationException($"WSLC installation failed with exit code {installer.ExitCode}.");
-            }
-        }
-        finally
+        await installer.WaitForExitAsync(cancellationToken);
+        if (installer.ExitCode is not (0 or 3010))
         {
-            try { File.Delete(path); } catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            throw new InvalidOperationException($"WSLC installation failed with exit code {installer.ExitCode}.");
         }
     }
+
+    private static string EscapePowerShellString(string value) =>
+        value.Replace("'", "''", StringComparison.Ordinal);
 
     private static Version? ParseVersion(string? value)
     {

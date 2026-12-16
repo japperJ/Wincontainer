@@ -41,7 +41,7 @@ public sealed class TemplateCatalog : ITemplateCatalog
         var loaded = await TryLoadFromCacheAsync(cancellationToken);
         if (loaded is not null)
         {
-            var snapshot = SetEntries(loaded);
+            var snapshot = SetEntries(loaded.Value.Entries);
             if (_options.EnableBackgroundRefresh)
                 _ = RefreshInBackgroundAsync();
             return snapshot;
@@ -50,8 +50,8 @@ public sealed class TemplateCatalog : ITemplateCatalog
         loaded = await TryFetchFromRemoteAsync(cancellationToken);
         if (loaded is not null)
         {
-            var snapshot = SetEntries(loaded);
-            await SaveToCacheAsync(loaded, cancellationToken);
+            var snapshot = SetEntries(loaded.Value.Entries);
+            await SaveToCacheAsync(loaded.Value.RawText, cancellationToken);
             return snapshot;
         }
 
@@ -66,9 +66,9 @@ public sealed class TemplateCatalog : ITemplateCatalog
         var loaded = await TryFetchFromRemoteAsync(cancellationToken);
         if (loaded is not null)
         {
-            var snapshot = SetEntries(loaded);
-            await SaveToCacheAsync(loaded, cancellationToken);
-            Log($"Template catalog refreshed ({loaded.Count} templates)");
+            var snapshot = SetEntries(loaded.Value.Entries);
+            await SaveToCacheAsync(loaded.Value.RawText, cancellationToken);
+            Log($"Template catalog refreshed ({loaded.Value.Entries.Count} templates)");
             return snapshot;
         }
 
@@ -84,7 +84,7 @@ public sealed class TemplateCatalog : ITemplateCatalog
         var loaded = await TryLoadMetadataFromCacheAsync(cancellationToken);
         if (loaded is not null)
         {
-            _metadata = loaded;
+            _metadata = loaded.Value.Entries;
             if (_options.EnableBackgroundRefresh)
                 _ = RefreshMetadataInBackgroundAsync();
             return _metadata;
@@ -93,8 +93,8 @@ public sealed class TemplateCatalog : ITemplateCatalog
         loaded = await TryFetchMetadataFromRemoteAsync(cancellationToken);
         if (loaded is not null)
         {
-            _metadata = loaded;
-            await SaveMetadataToCacheAsync(loaded, cancellationToken);
+            _metadata = loaded.Value.Entries;
+            await SaveMetadataToCacheAsync(loaded.Value.RawText, cancellationToken);
             return _metadata;
         }
 
@@ -109,9 +109,9 @@ public sealed class TemplateCatalog : ITemplateCatalog
         var loaded = await TryFetchMetadataFromRemoteAsync(cancellationToken);
         if (loaded is not null)
         {
-            _metadata = loaded;
-            await SaveMetadataToCacheAsync(loaded, cancellationToken);
-            Log($"Template metadata refreshed ({loaded.Count} entries)");
+            _metadata = loaded.Value.Entries;
+            await SaveMetadataToCacheAsync(loaded.Value.RawText, cancellationToken);
+            Log($"Template metadata refreshed ({loaded.Value.Entries.Count} entries)");
             return _metadata;
         }
 
@@ -271,9 +271,9 @@ public sealed class TemplateCatalog : ITemplateCatalog
             var remote = await TryFetchFromRemoteAsync(CancellationToken.None);
             if (remote is not null)
             {
-                SetEntries(remote);
-                await SaveToCacheAsync(remote, CancellationToken.None);
-                Log($"Template catalog refreshed ({remote.Count} templates)");
+                SetEntries(remote.Value.Entries);
+                await SaveToCacheAsync(remote.Value.RawText, CancellationToken.None);
+                Log($"Template catalog refreshed ({remote.Value.Entries.Count} templates)");
             }
         }
         catch (Exception ex)
@@ -290,9 +290,9 @@ public sealed class TemplateCatalog : ITemplateCatalog
             var remote = await TryFetchMetadataFromRemoteAsync(CancellationToken.None);
             if (remote is not null)
             {
-                _metadata = remote;
-                await SaveMetadataToCacheAsync(remote, CancellationToken.None);
-                Log($"Template metadata refreshed ({remote.Count} entries)");
+                _metadata = remote.Value.Entries;
+                await SaveMetadataToCacheAsync(remote.Value.RawText, CancellationToken.None);
+                Log($"Template metadata refreshed ({remote.Value.Entries.Count} entries)");
             }
         }
         catch (Exception ex)
@@ -301,12 +301,16 @@ public sealed class TemplateCatalog : ITemplateCatalog
         }
     }
 
-    private async Task<IReadOnlyList<TemplateCatalogEntry>?> TryFetchFromRemoteAsync(CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<TemplateCatalogEntry> Entries, string RawText)?> TryFetchFromRemoteAsync(CancellationToken cancellationToken)
     {
         try
         {
             var yaml = await FetchTextAsync(_options.TemplatesUrl, cancellationToken);
-            return ParseYaml(yaml);
+            if (!VerifyIntegrity(yaml, _options.TemplatesSha256, "remote template catalog"))
+                return null;
+
+            var entries = ParseYaml(yaml);
+            return entries is null ? null : (entries, yaml);
         }
         catch (Exception ex)
         {
@@ -315,7 +319,7 @@ public sealed class TemplateCatalog : ITemplateCatalog
         }
     }
 
-    private async Task<IReadOnlyList<TemplateCatalogEntry>?> TryLoadFromCacheAsync(CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<TemplateCatalogEntry> Entries, string RawText)?> TryLoadFromCacheAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -327,7 +331,11 @@ public sealed class TemplateCatalog : ITemplateCatalog
                 return null;
 
             var yaml = await File.ReadAllTextAsync(path, cancellationToken);
-            return ParseYaml(yaml);
+            if (!VerifyIntegrity(yaml, _options.TemplatesSha256, "cached template catalog"))
+                return null;
+
+            var entries = ParseYaml(yaml);
+            return entries is null ? null : (entries, yaml);
         }
         catch (Exception ex)
         {
@@ -336,14 +344,10 @@ public sealed class TemplateCatalog : ITemplateCatalog
         }
     }
 
-    private async Task SaveToCacheAsync(IReadOnlyList<TemplateCatalogEntry> templates, CancellationToken cancellationToken)
+    private async Task SaveToCacheAsync(string yaml, CancellationToken cancellationToken)
     {
         try
         {
-            var serializer = new SerializerBuilder()
-                .WithNamingConvention(UnderscoredNamingConvention.Instance)
-                .Build();
-            var yaml = serializer.Serialize(templates);
             Directory.CreateDirectory(_options.CacheDirectory);
             await File.WriteAllTextAsync(
                 Path.Combine(_options.CacheDirectory, _options.TemplatesCacheFileName),
@@ -373,12 +377,16 @@ public sealed class TemplateCatalog : ITemplateCatalog
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, TemplateMetadataEntry>?> TryFetchMetadataFromRemoteAsync(CancellationToken cancellationToken)
+    private async Task<(IReadOnlyDictionary<string, TemplateMetadataEntry> Entries, string RawText)?> TryFetchMetadataFromRemoteAsync(CancellationToken cancellationToken)
     {
         try
         {
             var json = await FetchTextAsync(_options.MetadataUrl, cancellationToken);
-            return ParseMetadataJson(json);
+            if (!VerifyIntegrity(json, _options.MetadataSha256, "remote template metadata"))
+                return null;
+
+            var entries = ParseMetadataJson(json);
+            return entries is null ? null : (entries, json);
         }
         catch (Exception ex)
         {
@@ -387,7 +395,7 @@ public sealed class TemplateCatalog : ITemplateCatalog
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, TemplateMetadataEntry>?> TryLoadMetadataFromCacheAsync(CancellationToken cancellationToken)
+    private async Task<(IReadOnlyDictionary<string, TemplateMetadataEntry> Entries, string RawText)?> TryLoadMetadataFromCacheAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -399,7 +407,11 @@ public sealed class TemplateCatalog : ITemplateCatalog
                 return null;
 
             var json = await File.ReadAllTextAsync(path, cancellationToken);
-            return ParseMetadataJson(json);
+            if (!VerifyIntegrity(json, _options.MetadataSha256, "cached template metadata"))
+                return null;
+
+            var entries = ParseMetadataJson(json);
+            return entries is null ? null : (entries, json);
         }
         catch (Exception ex)
         {
@@ -408,11 +420,10 @@ public sealed class TemplateCatalog : ITemplateCatalog
         }
     }
 
-    private async Task SaveMetadataToCacheAsync(IReadOnlyDictionary<string, TemplateMetadataEntry> metadata, CancellationToken cancellationToken)
+    private async Task SaveMetadataToCacheAsync(string json, CancellationToken cancellationToken)
     {
         try
         {
-            var json = JsonSerializer.Serialize(metadata.Values.ToList(), new JsonSerializerOptions { WriteIndented = true });
             Directory.CreateDirectory(_options.CacheDirectory);
             await File.WriteAllTextAsync(
                 Path.Combine(_options.CacheDirectory, _options.MetadataCacheFileName),
@@ -447,6 +458,19 @@ public sealed class TemplateCatalog : ITemplateCatalog
 
         using var client = new HttpClient { Timeout = _options.RequestTimeout };
         return await client.GetStringAsync(url, cancellationToken);
+    }
+
+    private bool VerifyIntegrity(string text, string? expectedHash, string source)
+    {
+        if (string.IsNullOrWhiteSpace(expectedHash))
+            return true;
+
+        var actualHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+        if (string.Equals(actualHash, expectedHash.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        Log($"Template catalog integrity verification failed for {source}: expected SHA-256 {expectedHash}, actual {actualHash}", TemplateCatalogLogLevel.Warning);
+        return false;
     }
 
     private void Log(string message, TemplateCatalogLogLevel level = TemplateCatalogLogLevel.Information)

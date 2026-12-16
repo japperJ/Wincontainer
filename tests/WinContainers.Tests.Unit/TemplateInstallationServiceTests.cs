@@ -365,7 +365,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         var persisted = harness.ConfigStore.Load("postgres");
         persisted.Should().NotBeNull();
         persisted!.Image.Should().Be(PinnedPostgresImage);
-        persisted.Ports.Should().Equal("5432:5432/tcp");
+        persisted.Ports.Should().Equal("127.0.0.1:5432:5432/tcp");
         persisted.Volumes.Should().Equal("postgres-data:/var/lib/postgresql/data");
         persisted.Env.Should().Equal($"{SecretName}={SecretValue}");
 
@@ -514,7 +514,7 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
         result.Success.Should().BeTrue(result.Failure?.Message);
         harness.Driver.RunContainerCalls.Single().Ports.Should().Equal("127.0.0.1:5544:5432/tcp");
-        harness.ConfigStore.Load("postgres")!.Ports.Should().Equal("5544:5432/tcp");
+        harness.ConfigStore.Load("postgres")!.Ports.Should().Equal("127.0.0.1:5544:5432/tcp");
     }
 
     [Fact]

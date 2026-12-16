@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using WinContainers.Core;
 using WinContainers.Runtime;
 using WinContainers_App.Services;
@@ -281,16 +282,23 @@ public partial class OnboardingViewModel : ViewModelBase
         {
             var result = await RunElevatedCommandAsync(
                  $"$url = '{EscapePowerShellString(release.DownloadUrl)}'; " +
-                 $"$path = Join-Path $env:TEMP '{EscapePowerShellString(release.FileName)}'; " +
+                 "$stageDir = Join-Path $env:ProgramData ('WinContainers\\wslc-' + [guid]::NewGuid().ToString('N')); " +
+                 "$path = Join-Path $stageDir 'wslc.msi'; " +
+                 "New-Item -ItemType Directory -Path $stageDir -Force | Out-Null; " +
+                 "icacls.exe $stageDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-18:(OI)(CI)(F)' | Out-Null; " +
+                 "try { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }; " +
                  $"$expected = '{release.Sha256.ToUpperInvariant()}'; " +
-                 $"if (!(Test-Path $path) -or ((Get-FileHash -Algorithm SHA256 $path).Hash -ne $expected)) {{ Write-Output 'Downloading WSL {release.Version} MSI...'; Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path }}; " +
-                "$hash = (Get-FileHash -Algorithm SHA256 $path).Hash; " +
-                "if ($hash -ne $expected) { throw 'WSL installer hash verification failed.' }; " +
+                 $"Write-Output 'Downloading WSL {release.Version} MSI...'; Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path; " +
+                 "$file = [System.IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read); " +
+                 "try { $hashAlgorithm = [System.Security.Cryptography.SHA256]::Create(); " +
+                 "try { $hash = [BitConverter]::ToString($hashAlgorithm.ComputeHash($file)).Replace('-', '') } finally { $hashAlgorithm.Dispose() }; " +
+                 "if ($hash -ne $expected) { throw 'WSLC installer hash verification failed.' }; " +
                  $"Write-Output 'Installing WSL {release.Version} MSI (this can take several minutes)...'; " +
                 "$log = Join-Path $env:LOCALAPPDATA 'WinContainers\\wsl-install.log'; " +
                 "$installer = Start-Process msiexec.exe -ArgumentList '/i', $path, '/qn', '/norestart', '/l*v', $log -Wait -PassThru; " +
                 "if ($installer.ExitCode -notin @(0, 3010)) { exit $installer.ExitCode }; " +
-                 $"Write-Output ('WSL {release.Version} installed. MSI exit code: ' + $installer.ExitCode); Write-Output ('MSI log: ' + $log)", 1200);
+                  $"Write-Output ('WSL {release.Version} installed. MSI exit code: ' + $installer.ExitCode); Write-Output ('MSI log: ' + $log); " +
+                 "} finally { $file.Dispose() } } finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }", 1200);
             _output.Write(result.Output, LogLevel.Info);
 
             if (result.ExitCode == 0)
@@ -453,27 +461,24 @@ public partial class OnboardingViewModel : ViewModelBase
         var runId = Guid.NewGuid().ToString("N");
         var invocationDir = Path.Combine(scriptDir, $"elevated-{runId}");
         Directory.CreateDirectory(invocationDir);
-        var scriptPath = Path.Combine(invocationDir, "command.ps1");
-        var launcherPath = Path.Combine(invocationDir, "launcher.ps1");
         var logPath = Path.Combine(invocationDir, "output.log");
 
         try
         {
-            File.WriteAllText(scriptPath, $"{command}\n");
-            var escapedScriptPath = EscapePowerShellString(scriptPath);
             var escapedLogPath = EscapePowerShellString(logPath);
-            var launcher = "$ErrorActionPreference = 'Stop'\n" +
+            var encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
+            var launcher = "$ErrorActionPreference = 'Stop'; " +
                 "try {\n" +
-            $"    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{escapedScriptPath}' *> '{escapedLogPath}'\n" +
-            "    exit $LASTEXITCODE\n" +
+            $"    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '{encodedScript}' *> '{escapedLogPath}'\n" +
+                "    exit $LASTEXITCODE\n" +
             "} catch {\n" +
             $"    $_ | Out-File -FilePath '{escapedLogPath}' -Append\n" +
             "    exit 1\n" +
             "}\n";
-            File.WriteAllText(launcherPath, launcher);
+            var encodedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(launcher));
 
-            var elevatedCommand = $"try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','{EscapePowerShellString(launcherPath)}') -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ $_ | Out-File -FilePath '{EscapePowerShellString(logPath)}' -Append; exit 1223 }}";
-            var encodedCommand = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(elevatedCommand));
+            var elevatedCommand = $"try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encodedLauncher}') -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ $_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1223 }}";
+            var encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(elevatedCommand));
 
             using var process = new Process
             {

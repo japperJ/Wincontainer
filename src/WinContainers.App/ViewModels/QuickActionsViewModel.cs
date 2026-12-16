@@ -695,6 +695,13 @@ public partial class QuickActionsViewModel : ViewModelBase
             _output.Write($"Pull '{svc.Image}': {pullOutput}");
 
             var ports = svc.Ports.Select(p => $"{p.Host}:{p.Container}").ToList();
+            var portConversion = PortBindingConverter.ConvertLocalOnly(ports);
+            if (!portConversion.Success)
+            {
+                _output.Write($"Skipping '{svc.ContainerName}': {portConversion.Error}", ServiceLogLevel.Error);
+                continue;
+            }
+            ports = portConversion.Bindings.ToList();
             var volumes = svc.Volumes.Select(v => $"{v.Source}:{v.Target}").ToList();
             var env = svc.EnvVars.Select(e => string.IsNullOrWhiteSpace(e.Value) ? e.Name : $"{e.Name}={e.Value}").ToList();
 
@@ -1276,6 +1283,13 @@ public partial class QuickActionsViewModel : ViewModelBase
             .Where(p => !string.IsNullOrWhiteSpace(p.Host) && !string.IsNullOrWhiteSpace(p.Container))
             .Select(p => $"{p.Host}:{p.Container}")
             .ToList();
+        var portConversion = PortBindingConverter.ConvertLocalOnly(ports);
+        if (!portConversion.Success)
+        {
+            _output.Write($"Container creation stopped: {portConversion.Error}", ServiceLogLevel.Error);
+            return;
+        }
+        ports = portConversion.Bindings.ToList();
 
         await RefreshConflictsAsync(new[] { BuildCurrentServiceConfig() });
         if (HasBlockingConflicts)

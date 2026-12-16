@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace WinContainers.Core.Models;
 
@@ -12,7 +14,9 @@ public static class BearerTokenValidator
         }
 
         var providedToken = ExtractToken(authorizationHeader);
-        return string.Equals(providedToken, expectedToken, StringComparison.Ordinal);
+        var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expectedToken));
+        var providedHash = SHA256.HashData(Encoding.UTF8.GetBytes(providedToken));
+        return CryptographicOperations.FixedTimeEquals(providedHash, expectedHash);
     }
 
     public static bool RequiresAuthorization(bool isRemote, string expectedToken)

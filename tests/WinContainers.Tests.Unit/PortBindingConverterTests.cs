@@ -5,6 +5,60 @@ namespace WinContainers.Tests.Unit;
 
 public sealed class PortBindingConverterTests
 {
+    [Fact]
+    public void ConvertLocalOnly_ShouldAllowMissingBindings()
+    {
+        var result = PortBindingConverter.ConvertLocalOnly(null);
+
+        result.Success.Should().BeTrue();
+        result.Bindings.Should().BeEmpty();
+        result.Error.Should().BeNull();
+    }
+
+    [Fact]
+    public void ConvertLocalOnly_ShouldRejectInvalidBinding()
+    {
+        var result = PortBindingConverter.ConvertLocalOnly(["not-a-port"]);
+
+        result.Success.Should().BeFalse();
+        result.Bindings.Should().BeEmpty();
+        result.Error.Should().NotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public void ConvertOrDefault_ShouldReturnEmptyForBlankEntries()
+    {
+        var result = PortBindingConverter.ConvertOrDefault(["", "  ", ","], allowLocalNetworkAccess: true);
+
+        result.Success.Should().BeTrue();
+        result.Bindings.Should().BeEmpty();
+        result.Error.Should().BeNull();
+    }
+
+    [Fact]
+    public void NormalizeDefaultLocalBindings_ShouldNormalizeBareBindingsAndPreserveExplicitAddresses()
+    {
+        var result = PortBindingConverter.NormalizeDefaultLocalBindings([
+            "8080:80",
+            "8081->81/tcp",
+            "0.0.0.0:8082:82/udp",
+            "127.0.0.1:8083->83"
+        ]);
+
+        result.Should().Equal(
+            "127.0.0.1:8080:80",
+            "127.0.0.1:8081:81/tcp",
+            "0.0.0.0:8082:82/udp",
+            "127.0.0.1:8083:83");
+    }
+
+    [Fact]
+    public void NormalizeDefaultLocalBindings_ShouldLeaveMalformedBindingsUnchanged()
+    {
+        PortBindingConverter.NormalizeDefaultLocalBindings(["bad-binding"])
+            .Should().Equal("bad-binding");
+    }
+
     [Theory]
     [InlineData("8080:80/tcp", false, "127.0.0.1:8080:80/tcp")]
     [InlineData("127.0.0.1:8080->80/tcp", false, "127.0.0.1:8080:80/tcp")]

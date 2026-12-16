@@ -238,10 +238,15 @@ public class WincontainerTools
         IWslcDriver driver = null!,
         CancellationToken ct = default)
     {
+        var portConversion = PortBindingConverter.ConvertLocalOnly(
+            ports?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        if (!portConversion.Success)
+            return Wrap("run_container", false, $"Validation error: {portConversion.Error}");
+
         var volumeList = volumes?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var runResult = await driver.RunContainerAsync(
             image, name,
-            ports?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            portConversion.Bindings,
             volumeList,
             env?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             ct,
@@ -266,7 +271,7 @@ public class WincontainerTools
             ContainerConfigStore.SaveConfig(name!, new ContainerRunConfig
             {
                 Image = image,
-                Ports = ports?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? [],
+                Ports = portConversion.Bindings.ToList(),
                 Volumes = volumeList?.ToList() ?? [],
                 Env = env?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? [],
                 Network = network,
@@ -688,6 +693,11 @@ public class WincontainerTools
         McpServer server,
         CancellationToken ct)
     {
+        var portConversion = PortBindingConverter.ConvertLocalOnly(
+            ports?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        if (!portConversion.Success)
+            return Wrap("redeploy_web_only", false, $"Validation error: {portConversion.Error}");
+
         var confirmation = await RequestHumanApprovalAsync(
             "redeploy_web_only",
             BuildRedeployDisplaySummary(webContainerId, image, name, ports, volumes, env, network),
@@ -712,7 +722,7 @@ public class WincontainerTools
         var run = await driver.RunContainerAsync(
             image,
             name,
-            ports?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            portConversion.Bindings,
             volumes?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             env?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             ct,

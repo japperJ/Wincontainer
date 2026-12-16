@@ -48,6 +48,49 @@ public static class PortBindingConverter
             : new PortBindingConversionResult(true, converted, null);
     }
 
+    public static PortBindingConversionResult ConvertLocalOnly(IEnumerable<string>? bindings) =>
+        ConvertOrDefault(bindings, allowLocalNetworkAccess: false);
+
+    public static PortBindingConversionResult ConvertOrDefault(
+        IEnumerable<string>? bindings,
+        bool allowLocalNetworkAccess)
+    {
+        var entries = bindings?.ToArray();
+        if (entries is null || !entries.Any(binding =>
+                (binding ?? string.Empty).Split(',', StringSplitOptions.TrimEntries)
+                    .Any(part => !string.IsNullOrWhiteSpace(part))))
+            return new PortBindingConversionResult(true, Array.Empty<string>(), null);
+
+        return Convert(entries, allowLocalNetworkAccess);
+    }
+
+    public static IReadOnlyList<string> NormalizeDefaultLocalBindings(IEnumerable<string>? bindings)
+    {
+        if (bindings is null)
+            return Array.Empty<string>();
+
+        var normalized = new List<string>();
+        foreach (var binding in bindings.SelectMany(binding =>
+                     (binding ?? string.Empty).Split(',', StringSplitOptions.TrimEntries)))
+        {
+            if (string.IsNullOrWhiteSpace(binding))
+                continue;
+
+            var value = binding.Trim();
+            if (!TryParse(value, out var hostPort, out var containerPort, out var protocol, out _))
+            {
+                normalized.Add(value);
+                continue;
+            }
+
+            var hostAddress = GetExplicitHostAddress(value) ?? "127.0.0.1";
+            var suffix = string.IsNullOrWhiteSpace(protocol) ? string.Empty : $"/{protocol}";
+            normalized.Add($"{hostAddress}:{hostPort}:{containerPort}{suffix}");
+        }
+
+        return normalized;
+    }
+
     public static bool TryParse(
         string? binding,
         out int hostPort,
@@ -143,6 +186,25 @@ public static class PortBindingConverter
     private static bool IsSupportedHostAddress(string address) =>
         address == "127.0.0.1"
         || address == "0.0.0.0";
+
+    private static string? GetExplicitHostAddress(string binding)
+    {
+        var arrowIndex = binding.IndexOf("->", StringComparison.Ordinal);
+        string? address;
+        if (arrowIndex >= 0)
+        {
+            var hostPart = binding[..arrowIndex].Trim();
+            var separator = hostPart.LastIndexOf(':');
+            address = separator < 0 ? null : hostPart[..separator].Trim();
+        }
+        else
+        {
+            var parts = binding.Split(':', StringSplitOptions.None);
+            address = parts.Length == 3 ? parts[0].Trim() : null;
+        }
+
+        return address is not null && IsSupportedHostAddress(address) ? address : null;
+    }
 
     private static PortBindingConversionResult Failure(string error) =>
         new(false, Array.Empty<string>(), error);
