@@ -13,31 +13,67 @@ public sealed class OutputService : IOutputService, IApiRequestLogger
     public event EventHandler<OutputWrittenEventArgs>? OutputWritten;
     public event EventHandler? OutputCleared;
 
-    public string LastOutput { get; private set; } = string.Empty;
-    public IReadOnlyList<(LogLevel Level, string Message)> History => _history;
+    private readonly object _sync = new();
+    private readonly List<(LogLevel Level, string Message)> _history = [];
+    private string _lastOutput = string.Empty;
+
+    public string LastOutput
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _lastOutput;
+            }
+        }
+    }
+
+    public IReadOnlyList<(LogLevel Level, string Message)> History
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _history.ToArray();
+            }
+        }
+    }
+
     public bool ApiLoggingEnabled { get; set; }
     public bool RemoteApiLoggingEnabled { get; set; }
     public bool McpEnabled { get; set; } = true;
     public bool AllowRemoteApiAccess { get; set; } = true;
     public bool McpLoggingEnabled { get; set; } = true;
-    private readonly List<(LogLevel Level, string Message)> _history = [];
 
     public void Write(string text) => Write(text, LogLevel.Info);
 
     public void Write(string text, LogLevel level)
     {
-        LastOutput = text;
-        // History is an in-memory diagnostic buffer, not an archival log.
-        if (_history.Count >= MaxHistoryEntries)
-            _history.RemoveAt(0);
-        _history.Add((level, text));
-        OutputWritten?.Invoke(this, new OutputWrittenEventArgs(text, level));
+        EventHandler<OutputWrittenEventArgs>? handler;
+        lock (_sync)
+        {
+            _lastOutput = text;
+            // History is an in-memory diagnostic buffer, not an archival log.
+            if (_history.Count >= MaxHistoryEntries)
+                _history.RemoveAt(0);
+            _history.Add((level, text));
+            handler = OutputWritten;
+        }
+
+        handler?.Invoke(this, new OutputWrittenEventArgs(text, level));
     }
 
     public void Clear()
     {
-        LastOutput = string.Empty;
-        OutputCleared?.Invoke(this, EventArgs.Empty);
+        EventHandler? handler;
+        lock (_sync)
+        {
+            _lastOutput = string.Empty;
+            _history.Clear();
+            handler = OutputCleared;
+        }
+
+        handler?.Invoke(this, EventArgs.Empty);
     }
 
     public void LogRequest(string method, string path, string remoteIp, bool isRemote)

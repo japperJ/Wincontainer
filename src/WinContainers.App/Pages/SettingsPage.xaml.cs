@@ -89,14 +89,14 @@ public sealed partial class SettingsPage : Page
     {
         _viewModel.PortText = PortBox.Text;
         _viewModel.ApplyPort();
-        EndpointText.Text = _viewModel.StatusText;
+        UpdateStatusDisplay();
     }
 
     private void ApplyTokenButton_Click(object sender, RoutedEventArgs e)
     {
         _viewModel.TokenText = TokenBox.Text;
         _viewModel.ApplyToken();
-        EndpointText.Text = _viewModel.StatusText;
+        UpdateStatusDisplay();
     }
 
     private void ApiLoggingToggle_Toggled(object sender, RoutedEventArgs e)

@@ -312,7 +312,10 @@ public class WincontainerTools
         var reachable = "unknown";
         if (!string.IsNullOrWhiteSpace(name))
         {
-            var health = await driver.ExecCommandAsync(name!, "wget -qO- http://127.0.0.1/ || curl -fsS http://127.0.0.1/", ct);
+            var health = await driver.ExecShellAsync(
+                name!,
+                BuildHealthProbeCommand(ResolveHealthProbePort(ports)),
+                ct: ct);
             reachable = IsWslcError(health) ? "unavailable" : "reachable";
         }
 
@@ -349,6 +352,31 @@ public class WincontainerTools
         }
 
         return Wrap("run_container", true, runResult, validation: validation);
+    }
+
+    private static int ResolveHealthProbePort(string? ports)
+    {
+        if (!string.IsNullOrWhiteSpace(ports))
+        {
+            foreach (var entry in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (PortBindingConverter.TryParse(entry, out _, out var containerPort, out var protocol, out _)
+                    && (string.IsNullOrWhiteSpace(protocol) || string.Equals(protocol, "tcp", StringComparison.OrdinalIgnoreCase))
+                    && containerPort is >= 1 and <= 65535)
+                {
+                    return containerPort;
+                }
+            }
+        }
+
+        return 80;
+    }
+
+    private static string BuildHealthProbeCommand(int containerPort)
+    {
+        var port = containerPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var url = $"http://127.0.0.1:{port}/";
+        return $"wget -qO- '{url}' || curl -fsS '{url}'";
     }
 
     private static (bool HasState, bool Running, string? Status, int? ExitCode) TryGetContainerState(string inspectJson)

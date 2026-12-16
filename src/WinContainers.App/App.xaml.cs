@@ -107,9 +107,18 @@ public partial class App : Application
     {
         DispatcherQueue = DispatcherQueue.GetForCurrentThread();
 
+        // Apply the persisted API port before the service host or service client
+        // resolve their endpoint, without overriding an explicit environment value.
+        var settingsService = Services.GetRequiredService<AppSettingsService>();
+        var startupSettings = settingsService.Load();
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT"))
+            && !string.IsNullOrWhiteSpace(startupSettings.ApiPort))
+        {
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", startupSettings.ApiPort);
+        }
+
         // Resolve the off-by-default In-App Assistant setting before MainWindow loads
         // settings and before any background save can race the migration write.
-        var settingsService = Services.GetRequiredService<AppSettingsService>();
         MigrateAiEnabledSetting(settingsService, Services.GetRequiredService<ChatHistoryStore>());
 
         _ = Task.Run(async () =>

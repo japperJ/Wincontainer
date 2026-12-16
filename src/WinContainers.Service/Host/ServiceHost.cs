@@ -14,6 +14,8 @@ namespace WinContainers.Service.Host;
 
 public static class ServiceHost
 {
+    private const long MaxImageLoadRequestBodyBytes = 768L * 1024 * 1024;
+
     public static WebApplication Build(
         string[] args,
         IApiRequestLogger? requestLogger = null,
@@ -54,7 +56,7 @@ public static class ServiceHost
                 throw new InvalidOperationException($"Unsupported WINCONTAINERS_SERVICE_HOST '{listenHost}'. Use a valid IP address, 'localhost', or leave it unset.");
             }
 
-            options.Limits.MaxRequestBodySize = null;
+            options.Limits.MaxRequestBodySize = MaxImageLoadRequestBodyBytes;
         });
 
         builder.Services.AddSingleton<IWslcDriver>(_ => driverOverride ?? new WslcDriver());
