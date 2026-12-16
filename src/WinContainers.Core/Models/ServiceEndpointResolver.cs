@@ -54,7 +54,8 @@ public static class ServiceEndpointResolver
 
     public static string Resolve()
     {
-        return $"http://127.0.0.1:{ResolveServicePort()}";
+        var scheme = BearerTokenValidator.IsLoopbackListenHost(ResolveServiceHost()) ? "http" : "https";
+        return $"{scheme}://127.0.0.1:{ResolveServicePort()}";
     }
 
     public static string ResolveToken()

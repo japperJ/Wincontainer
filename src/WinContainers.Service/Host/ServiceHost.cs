@@ -266,7 +266,7 @@ public static class ServiceHost
 
         app.MapPost("/api/containers/run", async (RunContainerRequest request, CancellationToken ct) =>
         {
-            var conversion = PortBindingConverter.ConvertLocalOnly(request.Ports);
+            var conversion = PortBindingConverter.ConvertOrDefault(request.Ports, request.AllowLocalNetworkAccess);
             if (!conversion.Success)
             {
                 return Results.BadRequest(new { error = conversion.Error });
@@ -535,10 +535,25 @@ public static class ServiceHost
             return false;
         }
 
-        var originHost = NormalizeHost(originUri.Host);
-        return isLoopbackListener
-            ? IsAllowedLoopbackHost(originHost)
-            : string.Equals(originHost, requestHost, StringComparison.OrdinalIgnoreCase);
+        return IsSameOrigin(originUri, context.Request);
+    }
+
+    private static bool IsSameOrigin(Uri origin, HttpRequest request)
+    {
+        if (!string.Equals(origin.Scheme, request.Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var requestHost = NormalizeHost(request.Host.Host);
+        if (!string.Equals(NormalizeHost(origin.Host), requestHost, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var requestPort = request.Host.Port
+            ?? (string.Equals(request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ? 443 : 80);
+        return origin.Port == requestPort;
     }
 
     private static bool IsAllowedLoopbackHost(string host) =>
@@ -713,7 +728,7 @@ public static class ServiceHost
 }
 
 public sealed record PullImageRequest(string Image);
-public sealed record RunContainerRequest(string Image, string? Name, List<string>? Ports, List<string>? Volumes, List<string>? Env, string? Network = null, string? Entrypoint = null, string? Command = null);
+public sealed record RunContainerRequest(string Image, string? Name, List<string>? Ports, List<string>? Volumes, List<string>? Env, string? Network = null, string? Entrypoint = null, string? Command = null, bool AllowLocalNetworkAccess = false);
 public sealed record ContainerAccessRequest(string ContainerId, bool AllowLocalNetworkAccess, string? ContainerName = null);
 public sealed record RenameContainerRequest(string Name);
 public sealed record CreateVolumeRequest(string Name);

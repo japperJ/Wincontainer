@@ -281,11 +281,9 @@ public partial class OnboardingViewModel : ViewModelBase
         try
         {
             var result = await RunElevatedCommandAsync(
+                 ElevatedInstallerStaging.PrepareScript +
                  $"$url = '{EscapePowerShellString(release.DownloadUrl)}'; " +
-                 "$stageDir = Join-Path $env:ProgramData ('WinContainers\\wslc-' + [guid]::NewGuid().ToString('N')); " +
                  "$path = Join-Path $stageDir 'wslc.msi'; " +
-                 "New-Item -ItemType Directory -Path $stageDir -Force | Out-Null; " +
-                 "icacls.exe $stageDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-18:(OI)(CI)(F)' | Out-Null; " +
                  "try { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }; " +
                  $"$expected = '{release.Sha256.ToUpperInvariant()}'; " +
                  $"Write-Output 'Downloading WSL {release.Version} MSI...'; Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path; " +
@@ -477,21 +475,24 @@ public partial class OnboardingViewModel : ViewModelBase
             "}\n";
             var encodedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(launcher));
 
-            var elevatedCommand = $"try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encodedLauncher}') -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ $_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1223 }}";
-            var encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(elevatedCommand));
+            var elevatedCommand = $"$launcher = '{encodedLauncher}'; try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$launcher) -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ $_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1223 }}";
 
-            using var process = new Process
-            {
-                StartInfo = new ProcessStartInfo
+            var startInfo = new ProcessStartInfo
             {
                 FileName = "powershell.exe",
-                Arguments = $"-NoProfile -NonInteractive -EncodedCommand {encodedCommand}",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
-            }
             };
+            startInfo.ArgumentList.Add("-NoProfile");
+            startInfo.ArgumentList.Add("-NonInteractive");
+            startInfo.ArgumentList.Add("-ExecutionPolicy");
+            startInfo.ArgumentList.Add("Bypass");
+            startInfo.ArgumentList.Add("-Command");
+            startInfo.ArgumentList.Add(elevatedCommand);
+
+            using var process = new Process { StartInfo = startInfo };
 
             process.Start();
 

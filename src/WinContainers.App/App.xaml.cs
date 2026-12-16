@@ -1,4 +1,6 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using Microsoft.UI.Dispatching;
 using Velopack;
@@ -46,7 +48,7 @@ public partial class App : Application
         services.AddHttpClient("WslcApi", (sp, client) =>
         {
             client.Timeout = HttpClientTimeouts.ServiceTimeout;
-        });
+        }).ConfigurePrimaryHttpMessageHandler(CreateServiceHttpHandler);
 
         services.AddHttpClient("WslcUpdate", (sp, client) =>
         {
@@ -99,6 +101,32 @@ public partial class App : Application
         services.AddTransient<OnboardingViewModel>();
 
         Services = services.BuildServiceProvider();
+    }
+
+    private static HttpClientHandler CreateServiceHttpHandler()
+    {
+        var handler = new HttpClientHandler();
+        var certificatePath = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_CERT_PATH");
+        if (string.IsNullOrWhiteSpace(certificatePath) || !File.Exists(certificatePath))
+        {
+            return handler;
+        }
+
+        try
+        {
+            var certificatePassword = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_CERT_PASSWORD");
+            using var expected = X509CertificateLoader.LoadPkcs12FromFile(certificatePath, certificatePassword);
+            var expectedHash = SHA256.HashData(expected.RawData);
+            handler.ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+                certificate is not null
+                && CryptographicOperations.FixedTimeEquals(SHA256.HashData(certificate.RawData), expectedHash);
+        }
+        catch (Exception)
+        {
+            // Invalid certificate configuration is reported by ServiceHost; leave default validation.
+        }
+
+        return handler;
     }
 
     public Window? GetMainWindow() => _window;

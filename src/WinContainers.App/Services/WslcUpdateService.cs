@@ -129,11 +129,8 @@ public sealed class WslcUpdateService
         // Download, verify, and install in one elevated process inside an admin-only staging
         // directory so the unprivileged process never stages an installer that is later elevated.
         var script =
-            "$ErrorActionPreference = 'Stop'; " +
-            "$stageDir = Join-Path $env:ProgramData ('WinContainers\\wslc-' + [guid]::NewGuid().ToString('N')); " +
+            ElevatedInstallerStaging.PrepareScript +
             "$path = Join-Path $stageDir 'wslc.msi'; " +
-            "New-Item -ItemType Directory -Path $stageDir -Force | Out-Null; " +
-            "icacls.exe $stageDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-18:(OI)(CI)(F)' | Out-Null; " +
             "try { " +
             $"$expected = '{EscapePowerShellString(update.Sha256.ToUpperInvariant())}'; " +
             $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapePowerShellString(update.DownloadUrl)}' -OutFile $path; " +

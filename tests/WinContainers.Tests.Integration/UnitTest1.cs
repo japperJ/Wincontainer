@@ -352,6 +352,7 @@ public class UnitTest1 : ServiceHostTestBase
     [Theory]
     [InlineData("Host", "attacker.example")]
     [InlineData("Origin", "https://attacker.example")]
+    [InlineData("Origin", "http://localhost:18080")]
     [InlineData("Origin", "null")]
     public async Task ServiceHost_ShouldRejectInvalidHostAndOriginHeaders(string headerName, string headerValue)
     {
@@ -377,6 +378,34 @@ public class UnitTest1 : ServiceHostTestBase
 
             using var response = await client.SendAsync(request);
             response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+        }
+    }
+
+    [Fact]
+    public async Task ServiceHost_ShouldAcceptExactSameOriginRequests()
+    {
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
+        var app = ServiceHost.Build(Array.Empty<string>());
+
+        try
+        {
+            await app.StartAsync();
+            var baseAddress = CreateLoopbackUri(app.Urls.First());
+            using var client = new HttpClient { BaseAddress = baseAddress };
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/health");
+            request.Headers.TryAddWithoutValidation("Origin", baseAddress.GetLeftPart(UriPartial.Authority)).Should().BeTrue();
+
+            using var response = await client.SendAsync(request);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
         }
         finally
         {

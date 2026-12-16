@@ -174,6 +174,28 @@ public class RuntimeContractTests
         }
     }
 
+    [Fact]
+    public void ServiceEndpointResolver_ShouldUseHttpsWhenConfiguredForRemoteListenHost()
+    {
+        ServiceEndpointResolver.ClearOverrides();
+
+        var originalHost = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_HOST");
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_HOST", "0.0.0.0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "5155");
+
+        try
+        {
+            ServiceEndpointResolver.Resolve().Should().Be("https://127.0.0.1:5155");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_HOST", originalHost);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+        }
+    }
+
     [Theory]
     [InlineData("Bearer correct-token", true)]
     [InlineData("correct-token", true)]

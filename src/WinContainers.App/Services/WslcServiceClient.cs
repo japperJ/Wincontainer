@@ -119,11 +119,11 @@ public sealed class WslcServiceClient : IWslcServiceClient
         return ExtractField(json, "output") ?? json;
     }
 
-    public async Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, string? network = null, string? entrypoint = null, string? command = null)
+    public async Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, string? network = null, string? entrypoint = null, string? command = null, bool allowLocalNetworkAccess = false)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/containers/run");
         ApplyAuth(request);
-        request.Content = JsonContent.Create(new { image, name, ports, volumes, env, network, entrypoint, command });
+        request.Content = JsonContent.Create(new { image, name, ports, volumes, env, network, entrypoint, command, allowLocalNetworkAccess });
         var (json, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
