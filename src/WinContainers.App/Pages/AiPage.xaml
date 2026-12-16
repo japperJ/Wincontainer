@@ -80,6 +80,33 @@
             </Border>
         </DataTemplate>
 
+        <DataTemplate x:Key="SessionItemTemplate" x:DataType="models:ChatSessionItem">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid Grid.Column="0" ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Grid.Column="0" Glyph="&#xE73E;" FontSize="12" VerticalAlignment="Center"
+                              Visibility="{x:Bind ActiveVisibility, Mode=OneWay}"
+                              Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    <StackPanel Grid.Column="1">
+                        <TextBlock Text="{x:Bind Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{x:Bind UpdatedDisplay, Mode=OneWay}" FontSize="11"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Grid>
+                <Button Grid.Column="1" Click="DeleteSessionButton_Click" Content="&#xE74D;"
+                        FontFamily="Segoe MDL2 Assets" FontSize="12" Padding="6,2"
+                        VerticalAlignment="Center" ToolTipService.ToolTip="Delete chat"
+                        AutomationProperties.Name="Delete chat" />
+            </Grid>
+        </DataTemplate>
+
         <local:MessageTemplateSelector x:Key="MessageTemplateSelector"
                                        UserTemplate="{StaticResource UserMessageTemplate}"
                                        AssistantTemplate="{StaticResource AssistantMessageTemplate}"
@@ -103,20 +130,47 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
             <TextBlock Grid.Column="0" Text="AI Assistant" Style="{StaticResource TitleTextBlockStyle}" VerticalAlignment="Center" />
             <TextBlock Grid.Column="1" x:Name="ProviderStatusText" VerticalAlignment="Center"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-            <Button Grid.Column="2" x:Name="ClearButton" Content="Clear" Click="ClearButton_Click" IsEnabled="False" />
-            <Button Grid.Column="3" x:Name="CopyButton" Content="Copy" Click="CopyButton_Click" IsEnabled="False" />
-            <Button Grid.Column="4" x:Name="SettingsButton" Content="Configure" Click="SettingsButton_Click" />
+            <Button Grid.Column="2" x:Name="SessionsButton" Click="SessionsButton_Click"
+                    ToolTipService.ToolTip="Chats" AutomationProperties.Name="Chats">
+                <FontIcon Glyph="&#xE8BD;" FontSize="14" />
+            </Button>
+            <Button Grid.Column="3" x:Name="ClearButton" Content="Clear" Click="ClearButton_Click" IsEnabled="False" />
+            <Button Grid.Column="4" x:Name="CopyButton" Content="Copy" Click="CopyButton_Click" IsEnabled="False" />
+            <Button Grid.Column="5" x:Name="SettingsButton" Content="Configure" Click="SettingsButton_Click" />
         </Grid>
 
-        <ListView Grid.Row="1" x:Name="MessageList"
-                  ItemTemplateSelector="{StaticResource MessageTemplateSelector}"
-                  SelectionMode="None"
-                  HorizontalContentAlignment="Stretch" />
+        <Grid Grid.Row="1">
+            <SplitView x:Name="SessionsSplitView" DisplayMode="Overlay" PanePlacement="Left"
+                       OpenPaneLength="220" CompactPaneLength="0" IsPaneOpen="False"
+                       PaneBackground="{ThemeResource LayerFillColorDefaultBrush}">
+                <SplitView.Pane>
+                    <Grid RowSpacing="8" Padding="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Button Grid.Row="0" Content="New chat" Click="NewSessionButton_Click"
+                                HorizontalAlignment="Stretch" />
+                        <ListView Grid.Row="1" x:Name="SessionList"
+                                  SelectionMode="None" IsItemClickEnabled="True"
+                                  ItemClick="SessionList_ItemClick"
+                                  ItemTemplate="{StaticResource SessionItemTemplate}"
+                                  HorizontalContentAlignment="Stretch" />
+                    </Grid>
+                </SplitView.Pane>
+
+                <ListView x:Name="MessageList"
+                          ItemTemplateSelector="{StaticResource MessageTemplateSelector}"
+                          SelectionMode="None"
+                          HorizontalContentAlignment="Stretch" />
+            </SplitView>
+        </Grid>
 
         <Grid Grid.Row="2" ColumnSpacing="8">
             <Grid.ColumnDefinitions>

@@ -412,6 +412,180 @@ public sealed class TemplateCatalogTests : IDisposable
             .Should().Equal("Nginx", "Redis", "Postgres", "Portainer", "Home Assistant", "n8n");
     }
 
+    private const string ExtraCatalogYaml = """
+        - name: Alpine
+          description: Duplicate from an extra source
+          category: Base
+          image: alpine:extra
+          container_name: alpine
+        - name: Caddy
+          description: Web server
+          category: Web
+          image: caddy:2
+          container_name: caddy
+          website: https://caddyserver.com
+        """;
+
+    [Fact]
+    public async Task HttpExtraSource_IsMerged_AndFirstPartyEntriesWinOnDuplicates()
+    {
+        const string extraUrl = "https://extra.example/templates.yaml";
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
+            ExtraSources = [TemplateCatalogSource.FromUrl(extraUrl)],
+            FetchAsync = (url, _) => url == extraUrl
+                ? Task.FromResult(ExtraCatalogYaml)
+                : Task.FromResult(TwoEntryCatalogYaml),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        snapshot.Entries.Select(entry => entry.Name).Should().Equal("Alpine", "Valkey", "Caddy");
+        snapshot.Entries[0].Description.Should().Be("Minimal Linux");
+        snapshot.Entries[0].Image.Should().Be("alpine:3.20");
+    }
+
+    [Fact]
+    public async Task UnreachableHttpExtraSource_IsIgnored_AndTheCatalogStillLoads()
+    {
+        const string offlineUrl = "https://down.example/templates.yaml";
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
+            ExtraSources = [TemplateCatalogSource.FromUrl(offlineUrl)],
+            FetchAsync = (url, _) => url == offlineUrl
+                ? throw new HttpRequestException("offline")
+                : Task.FromResult(TwoEntryCatalogYaml),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        snapshot.Entries.Select(entry => entry.Name).Should().Equal("Alpine", "Valkey");
+    }
+
+    [Fact]
+    public async Task FolderExtraSource_ReadsYamlAndJsonFiles_AndAMissingFolderIsIgnored()
+    {
+        var folder = Path.Combine(_rootDirectory, "extra-templates");
+        Directory.CreateDirectory(folder);
+        await File.WriteAllTextAsync(Path.Combine(folder, "caddy.yaml"), """
+            - name: Caddy
+              description: Web server
+              category: Web
+              image: caddy:2
+              container_name: caddy
+            """);
+        await File.WriteAllTextAsync(Path.Combine(folder, "dns.json"), """
+            [
+              { "name": "AdGuard", "description": "DNS", "category": "Network", "image": "adguard/adguardhome", "containerName": "adguard" }
+            ]
+            """);
+        await File.WriteAllTextAsync(Path.Combine(folder, "zextra.json"), """
+            [
+              { "name": "MinIO", "description": "Object storage", "category": "Storage", "image": "minio/minio", "container_name": "minio" }
+            ]
+            """);
+        await File.WriteAllTextAsync(Path.Combine(folder, "notes.txt"), "not a catalog");
+
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
+            ExtraSources =
+            [
+                TemplateCatalogSource.FromFolder(folder),
+                TemplateCatalogSource.FromFolder(Path.Combine(_rootDirectory, "missing-folder")),
+            ],
+            FetchAsync = (_, _) => Task.FromResult(TwoEntryCatalogYaml),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        snapshot.Entries.Select(entry => entry.Name).Should().Equal("Alpine", "Valkey", "Caddy", "AdGuard", "MinIO");
+    }
+
+    [Fact]
+    public async Task DuplicateAcrossExtraSources_KeepsTheFirstExtraEntry()
+    {
+        const string firstUrl = "https://first.example/templates.yaml";
+        const string secondUrl = "https://second.example/templates.yaml";
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
+            ExtraSources = [TemplateCatalogSource.FromUrl(firstUrl), TemplateCatalogSource.FromUrl(secondUrl)],
+            FetchAsync = (url, _) => url switch
+            {
+                firstUrl => Task.FromResult("""
+                    - name: Caddy
+                      description: First
+                      category: Web
+                      image: caddy:first
+                    """),
+                secondUrl => Task.FromResult("""
+                    - name: Caddy
+                      description: Second
+                      category: Web
+                      image: caddy:second
+                    """),
+                _ => Task.FromResult(TwoEntryCatalogYaml),
+            },
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        var caddy = snapshot.Entries.Should().ContainSingle(entry => entry.Name == "Caddy").Subject;
+        caddy.Image.Should().Be("caddy:first");
+    }
+
+    [Fact]
+    public async Task Refresh_ReloadsExtraSources()
+    {
+        var folder = Path.Combine(_rootDirectory, "refreshable-templates");
+        Directory.CreateDirectory(folder);
+        await File.WriteAllTextAsync(Path.Combine(folder, "caddy.yaml"), """
+            - name: Caddy
+              description: Web server
+              category: Web
+              image: caddy:2
+            """);
+
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
+            ExtraSources = [TemplateCatalogSource.FromFolder(folder)],
+            FetchAsync = (_, _) => Task.FromResult(TwoEntryCatalogYaml),
+        });
+
+        (await catalog.GetCatalogAsync()).Entries.Should().Contain(entry => entry.Name == "Caddy");
+
+        await File.WriteAllTextAsync(Path.Combine(folder, "dns.yaml"), """
+            - name: AdGuard
+              description: DNS
+              category: Network
+              image: adguard/adguardhome
+            """);
+
+        var refreshed = await catalog.RefreshAsync();
+
+        refreshed.Entries.Should().Contain(entry => entry.Name == "AdGuard");
+        refreshed.Entries.Should().Contain(entry => entry.Name == "Caddy");
+    }
+
     private string WriteCacheFromTwoEntryCatalog()
     {
         var catalog = new TemplateCatalog(new TemplateCatalogOptions

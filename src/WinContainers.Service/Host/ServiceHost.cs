@@ -313,8 +313,10 @@ public static class ServiceHost
         app.MapPost("/api/containers/{id}/stop", async (string id, CancellationToken ct) =>
             Results.Ok(new { output = await driver.StopContainerAsync(id, ct) }));
 
-        app.MapPost("/api/containers/{id}/rename", async (string id, RenameContainerRequest request, CancellationToken ct) =>
-            Results.Ok(new { output = await driver.RenameContainerAsync(id, request.Name, ct) }));
+        app.MapPost("/api/containers/{id}/rename", (string id) =>
+            Results.Json(
+                new { error = "Container rename is not supported by WSLC." },
+                statusCode: StatusCodes.Status501NotImplemented));
 
         app.MapDelete("/api/containers/{id}", async (string id, CancellationToken ct) =>
             Results.Ok(new { output = await driver.RemoveContainerAsync(id, ct: ct) }));
@@ -419,6 +421,7 @@ public static class ServiceHost
             var shouldLog = requestLogger is { McpLoggingEnabled: true };
 
             string methodInfo;
+            string? containerId = null;
             if (!shouldLog)
             {
                 methodInfo = "mcp";
@@ -447,7 +450,20 @@ public static class ServiceHost
                             && doc.RootElement.TryGetProperty("params", out var paramsEl)
                             && paramsEl.TryGetProperty("name", out var nameEl))
                         {
-                            methodInfo = $"{method} {nameEl.GetString()}";
+                            var toolName = nameEl.GetString();
+                            methodInfo = $"{method} {toolName}";
+
+                            if (paramsEl.TryGetProperty("arguments", out var argumentsEl)
+                                && argumentsEl.ValueKind == JsonValueKind.Object
+                                && argumentsEl.TryGetProperty("id", out var idEl)
+                                && idEl.ValueKind == JsonValueKind.String)
+                            {
+                                var idValue = idEl.GetString();
+                                if (!string.IsNullOrWhiteSpace(idValue))
+                                {
+                                    containerId = idValue;
+                                }
+                            }
                         }
                         else
                         {
@@ -460,6 +476,10 @@ public static class ServiceHost
                     }
                 }
             }
+
+            var containerName = containerId is null
+                ? null
+                : await TryResolveContainerNameAsync(driver, containerId, context.RequestAborted);
 
             string? outcome = null;
             ResponseCaptureStream? capture = null;
@@ -488,7 +508,10 @@ public static class ServiceHost
                 var remoteIp = context.Connection.RemoteIpAddress;
                 var remoteIpText = remoteIp?.ToString() ?? "unknown";
                 var isRemote = remoteIp is null || (!IPAddress.IsLoopback(remoteIp) && !IsLocalHostAddress(remoteIpText));
-                logger.LogMcpRequest($"/mcp [{methodInfo}]", remoteIpText, isRemote, outcome);
+                var remoteDisplay = string.IsNullOrWhiteSpace(containerName)
+                    ? remoteIpText
+                    : $"{remoteIpText} ({containerName})";
+                logger.LogMcpRequest($"/mcp [{methodInfo}]", remoteDisplay, isRemote, outcome);
             }
         });
 
@@ -502,6 +525,48 @@ public static class ServiceHost
         return string.Equals(address, "127.0.0.1", StringComparison.Ordinal)
             || string.Equals(address, "::1", StringComparison.Ordinal)
             || string.Equals(address, "localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<string?> TryResolveContainerNameAsync(
+        IWslcDriver driver,
+        string id,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            var containers = WslcContainerParser.ParseContainers(
+                await driver.GetContainersAsync(timeoutCts.Token));
+
+            var exact = containers.FirstOrDefault(container =>
+                string.Equals(container.Id, id, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(container.Name, id, StringComparison.OrdinalIgnoreCase));
+            if (exact is not null)
+            {
+                return NormalizeContainerName(exact.Name);
+            }
+
+            var candidates = containers
+                .Where(container => !string.IsNullOrWhiteSpace(container.Id)
+                    && (container.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase)
+                        || id.StartsWith(container.Id, StringComparison.OrdinalIgnoreCase)))
+                .Take(2)
+                .ToList();
+
+            return candidates.Count == 1 ? NormalizeContainerName(candidates[0].Name) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? NormalizeContainerName(string name)
+    {
+        var normalized = name.TrimStart('/');
+        return string.IsNullOrWhiteSpace(normalized) ? null : normalized;
     }
 
     private static bool IsApiOrMcp(PathString path) =>
@@ -730,7 +795,6 @@ public static class ServiceHost
 public sealed record PullImageRequest(string Image);
 public sealed record RunContainerRequest(string Image, string? Name, List<string>? Ports, List<string>? Volumes, List<string>? Env, string? Network = null, string? Entrypoint = null, string? Command = null, bool AllowLocalNetworkAccess = false);
 public sealed record ContainerAccessRequest(string ContainerId, bool AllowLocalNetworkAccess, string? ContainerName = null);
-public sealed record RenameContainerRequest(string Name);
 public sealed record CreateVolumeRequest(string Name);
 public sealed record CreateNetworkRequest(string Name);
 public sealed record ExecCommandRequest(string Command, bool UseShell = false, string? Shell = null);

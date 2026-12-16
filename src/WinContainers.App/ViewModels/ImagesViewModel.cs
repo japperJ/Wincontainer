@@ -96,12 +96,10 @@ public partial class ImagesViewModel : ViewModelBase
     {
         SelectedImage = image;
         ShowDetail = true;
-        StatusText = $"Loading details for {image.FullTag}...";
-
-        InspectJson = "{}";
         Layers.Clear();
+        LayersCountText = "";
 
-        StatusText = $"{image.FullTag} — {Layers.Count} layer(s)";
+        await LoadInspectAsync(image.ID);
     }
 
     public async Task UpdateImageAsync(ImageEntryData image)
@@ -262,7 +260,22 @@ public partial class ImagesViewModel : ViewModelBase
 
     public async Task LoadInspectAsync(string imageId)
     {
-        InspectJson = "{\"info\": \"Inspect not available via WSLC API\"}";
+        StatusText = $"Loading details for {imageId}...";
+
+        try
+        {
+            var inspect = await _serviceClient.InspectImageAsync(imageId);
+            InspectJson = string.IsNullOrWhiteSpace(inspect)
+                ? JsonSerializer.Serialize(new { info = "Inspect returned no data for this image" })
+                : inspect;
+            StatusText = SelectedImage is null ? imageId : SelectedImage.FullTag;
+        }
+        catch (Exception ex)
+        {
+            InspectJson = JsonSerializer.Serialize(new { error = $"Inspect unavailable: {ex.Message}" });
+            StatusText = $"Inspect unavailable for {imageId}";
+            _output.Write($"Inspect image failed: {ex.Message}", Services.LogLevel.Error);
+        }
     }
 
     public void CloseDetail()

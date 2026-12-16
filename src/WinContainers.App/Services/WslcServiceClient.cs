@@ -160,6 +160,14 @@ public sealed class WslcServiceClient : IWslcServiceClient
             isSuccessStatusCode ? "The service returned an invalid access response." : ExtractField(json, "error") ?? json);
     }
 
+    public async Task<string> InspectImageAsync(string id)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/images/{id}/inspect");
+        ApplyAuth(request);
+        var (json, _) = await SendAndReadBodyAsync(request);
+        return ExtractField(json, "output") ?? json;
+    }
+
     public async Task<string> RemoveImageAsync(string id)
         => await DeleteCommandAsync($"/api/images/{id}");
 

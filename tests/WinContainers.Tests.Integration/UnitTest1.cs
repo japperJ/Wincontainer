@@ -807,6 +807,12 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
     public int CreateVolumeCalls { get; private set; }
 
+    public string InspectContainerJson { get; set; } = "{}";
+
+    public string ExecShellResult { get; set; } = string.Empty;
+
+    public List<(string Id, string Command, string? Shell)> ExecShellCalls { get; } = [];
+
     public List<IntegrationRunContainerInvocation> RunInvocations { get; } = [];
 
     public List<string> PulledImages { get; } = [];
@@ -836,7 +842,7 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
         return Task.FromResult($"removed {id}{(force ? " (force)" : string.Empty)}");
     }
 
-    public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+    public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult(InspectContainerJson);
     public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct) => Task.FromResult(string.Empty);
     public Task<string> GetImagesAsync(CancellationToken ct) => Task.FromResult("[]");
     public Task<string> PullImageAsync(string image, CancellationToken ct)
@@ -899,7 +905,12 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
         return Task.FromResult($"ran {image}");
     }
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult(string.Empty);
-    public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult(string.Empty);
+
+    public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default)
+    {
+        ExecShellCalls.Add((id, shellCommand, shell));
+        return Task.FromResult(ExecShellResult);
+    }
 }
 
 internal sealed class TestRequestLogger : WinContainers.Core.Models.IApiRequestLogger

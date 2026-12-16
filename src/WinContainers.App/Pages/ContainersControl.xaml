@@ -35,7 +35,6 @@
                                 <Button Content="▶" Click="StartContainer_Click" ToolTipService.ToolTip="Start" AutomationProperties.Name="Start container" Width="36" IsEnabled="{x:Bind CanAct}" />
                                 <Button Content="■" Click="StopContainer_Click" ToolTipService.ToolTip="Stop" AutomationProperties.Name="Stop container" Width="36" IsEnabled="{x:Bind CanAct}" />
                                 <Button Content="✕" Click="RemoveContainer_Click" ToolTipService.ToolTip="Remove" AutomationProperties.Name="Remove container" Width="36" IsEnabled="{x:Bind CanRemove}" />
-                                <Button Content="✎" Tag="{x:Bind Id}" Click="ContainerRename_Click" AutomationProperties.Name="Rename container" ToolTipService.ToolTip="Rename" Width="36" IsEnabled="{x:Bind CanAct}" />
                         </StackPanel>
                         <TextBlock Grid.Column="3" Text="{x:Bind Image}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <TextBlock Grid.Column="4" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind StatusDisplay}" />
@@ -100,9 +99,16 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12">
-            <Button Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh container list" />
-            <TextBlock Text="{x:Bind _viewModel.LastRefreshText, Mode=OneWay}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        <StackPanel Grid.Row="0" Spacing="4">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <Button Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh container list" />
+                <TextBlock Text="{x:Bind _viewModel.LastRefreshText, Mode=OneWay}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+            <TextBlock Text="{x:Bind _viewModel.RuntimeStatsText, Mode=OneWay}"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       TextWrapping="Wrap"
+                       AutomationProperties.Name="WSLC runtime-wide statistics" />
         </StackPanel>
 
         <ListView Grid.Row="1" x:Name="ContainerListView" SelectionMode="Single" ItemTemplateSelector="{StaticResource ContainerTemplateSelector}">

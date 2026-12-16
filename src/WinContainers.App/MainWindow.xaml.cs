@@ -38,6 +38,8 @@ public sealed partial class MainWindow : Window
     private readonly AppSettingsService _settingsService;
     private readonly ChatHistoryStore _chatHistory;
     private AppSettings _settings;
+    private int _storageWarnFreeSpaceGb;
+    private int _storageWarnStoreSizeGb;
     private nint _mainHwnd;
 
     public bool IsRunningAsAdmin { get; }
@@ -56,8 +58,11 @@ public sealed partial class MainWindow : Window
 
         _settingsService = App.Services.GetRequiredService<AppSettingsService>();
         _settings = _settingsService.Load();
+        _storageWarnFreeSpaceGb = _settings.StorageWarnFreeSpaceGb;
+        _storageWarnStoreSizeGb = _settings.StorageWarnStoreSizeGb;
         _chatHistory = App.Services.GetRequiredService<ChatHistoryStore>();
         _settingsService.SettingsSaved += OnSettingsSaved;
+        _ = MeasureStorageWarningAsync();
 
         System.Diagnostics.Debug.WriteLine($"[MainWindow] IsRunningAsAdmin={IsRunningAsAdmin}");
 
@@ -158,6 +163,44 @@ public sealed partial class MainWindow : Window
         _settings = _settingsService.Load();
         _settings.AiPanelWidth = NormalizeAiPanelWidth(_settings.AiPanelWidth);
         ApplyAiAssistantGate();
+
+        if (_settings.StorageWarnFreeSpaceGb != _storageWarnFreeSpaceGb
+            || _settings.StorageWarnStoreSizeGb != _storageWarnStoreSizeGb)
+        {
+            _storageWarnFreeSpaceGb = _settings.StorageWarnFreeSpaceGb;
+            _storageWarnStoreSizeGb = _settings.StorageWarnStoreSizeGb;
+            _ = MeasureStorageWarningAsync();
+        }
+    }
+
+    private async Task MeasureStorageWarningAsync()
+    {
+        try
+        {
+            var storage = App.Services.GetRequiredService<StorageUsageService>();
+            var settings = _settingsService.Load();
+            var report = await storage.MeasureAsync(
+                settings.StorageWarnFreeSpaceGb,
+                settings.StorageWarnStoreSizeGb,
+                CancellationToken.None);
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                StorageWarningBar.Title = report.WarningTitle;
+                StorageWarningBar.Message = report.WarningMessage;
+                StorageWarningBar.IsOpen = report.HasWarning;
+                StorageWarningBar.Visibility = report.HasWarning ? Visibility.Visible : Visibility.Collapsed;
+            });
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[MainWindow] Storage measurement failed: {ex}");
+        }
+    }
+
+    private void StorageWarningBar_ActionButton_Click(object sender, RoutedEventArgs e)
+    {
+        NavigateToPage(typeof(SettingsPage));
     }
 
     /// <summary>

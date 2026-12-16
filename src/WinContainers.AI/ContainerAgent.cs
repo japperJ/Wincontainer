@@ -143,6 +143,7 @@ public sealed class ContainerAgent
                 var cleaned = AgentTextCleaner.StripSpecialTokens(reply.Text);
                 if (cleaned.Length > 0 && !reply.Interrupted)
                 {
+                    history.Add(new ChatMessage(ChatRole.Assistant, new List<AIContent> { new TextContent(cleaned) }));
                     return new AgentTurnResult { Text = cleaned };
                 }
 
@@ -168,9 +169,11 @@ public sealed class ContainerAgent
                 // answer in plain text instead of stopping the turn.
                 var (noToolText, _, _, _) = await GetAssistantTurnAsync(messages, new ChatOptions(), ct);
                 var finalCleaned = AgentTextCleaner.StripSpecialTokens(noToolText);
+                var finalAnswer = string.IsNullOrWhiteSpace(finalCleaned) ? NoUsableReplyMessage : finalCleaned;
+                history.Add(new ChatMessage(ChatRole.Assistant, new List<AIContent> { new TextContent(finalAnswer) }));
                 return new AgentTurnResult
                 {
-                    Text = string.IsNullOrWhiteSpace(finalCleaned) ? NoUsableReplyMessage : finalCleaned,
+                    Text = finalAnswer,
                 };
             }
 
@@ -201,9 +204,11 @@ public sealed class ContainerAgent
         // answer from the tool results it already has, without allowing any
         // more tool calls. If it still produces no text, fall back to a hint.
         var (finalText, _, _, _) = await GetAssistantTurnAsync(messages, new ChatOptions(), ct);
+        var finalMessage = string.IsNullOrWhiteSpace(finalText) ? MaxStepsMessage : finalText;
+        history.Add(new ChatMessage(ChatRole.Assistant, new List<AIContent> { new TextContent(finalMessage) }));
         return new AgentTurnResult
         {
-            Text = string.IsNullOrWhiteSpace(finalText) ? MaxStepsMessage : finalText,
+            Text = finalMessage,
         };
     }
 

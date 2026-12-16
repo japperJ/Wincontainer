@@ -9,7 +9,7 @@ path remains available only when `McpDestructiveConfirmationEnabled` is explicit
 disabled.
 
 The destructive tools in scope are `remove_container`, `remove_image`,
-`remove_volume`, `remove_network`, and `redeploy_web_only`.
+`remove_volume`, `remove_network`, `redeploy_web_only`, and `write_container_file`.
 
 ## Approaches considered
 

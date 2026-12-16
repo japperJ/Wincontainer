@@ -46,6 +46,20 @@ public partial class ContainersViewModel : ViewModelBase
         set => SetProperty(ref _lastRefreshText, value);
     }
 
+    private string _runtimeStatsText = "Stats unavailable";
+    public string RuntimeStatsText
+    {
+        get => _runtimeStatsText;
+        set => SetProperty(ref _runtimeStatsText, value);
+    }
+
+    private bool _hasRuntimeStats;
+    public bool HasRuntimeStats
+    {
+        get => _hasRuntimeStats;
+        set => SetProperty(ref _hasRuntimeStats, value);
+    }
+
     public ICommand RefreshCommand { get; }
     public ICommand StartContainerCommand { get; }
     public ICommand StopContainerCommand { get; }
@@ -112,6 +126,8 @@ public partial class ContainersViewModel : ViewModelBase
 
             var combined = WslcContainerParser.ParseContainers(output ?? "");
 
+            await RefreshRuntimeStatsAsync();
+
             _allContainers = ContainerViewModel.FromCardDataList(combined);
             App.DispatcherQueue.TryEnqueue(() =>
             {
@@ -122,6 +138,29 @@ public partial class ContainersViewModel : ViewModelBase
         catch (Exception ex)
         {
             _output.Write($"Container refresh failed: {ex.Message}", ServiceLogLevel.Warning);
+        }
+    }
+
+    private async Task RefreshRuntimeStatsAsync()
+    {
+        try
+        {
+            var stats = await WslcProcessStatsCollector.CaptureAsync();
+            if (stats is null)
+            {
+                HasRuntimeStats = false;
+                RuntimeStatsText = "Stats unavailable: no running wslc process was found.";
+                return;
+            }
+
+            HasRuntimeStats = true;
+            RuntimeStatsText = stats.Summary;
+        }
+        catch (Exception ex)
+        {
+            HasRuntimeStats = false;
+            RuntimeStatsText = $"Stats unavailable: {ex.Message}";
+            _output.Write($"Runtime stats failed: {ex.Message}", ServiceLogLevel.Warning);
         }
     }
 
@@ -236,7 +275,6 @@ public partial class ContainersViewModel : ViewModelBase
                 "Start" => await _serviceClient.StartContainerAsync(id),
                 "Stop" => await _serviceClient.StopContainerAsync(id),
                 "Remove" => await _serviceClient.RemoveContainerAsync(id),
-                "Rename" => await RenameContainerAsync(id, newName),
                 _ => null
             };
 
@@ -250,20 +288,6 @@ public partial class ContainersViewModel : ViewModelBase
         }
 
         await RefreshAsync();
-    }
-
-    private async Task<string?> RenameContainerAsync(string id, string? newName)
-    {
-        var normalized = newName?.Trim();
-        if (string.IsNullOrWhiteSpace(normalized))
-            return "Rename skipped: no new name provided.";
-
-        var container = _allContainers.FirstOrDefault(c => c.Id == id || c.Name == id);
-        if (container is null)
-            return $"Rename skipped: container '{id}' was not found.";
-
-        container.Name = normalized;
-        return await _serviceClient.RenameContainerAsync(container.Id, normalized);
     }
 
     public async Task RunGroupActionAsync(string action, ContainerGroupViewModel group)

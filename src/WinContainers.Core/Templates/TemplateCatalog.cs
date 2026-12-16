@@ -16,6 +16,7 @@ public sealed class TemplateCatalog : ITemplateCatalog
     public const string FirstPartyCatalogId = "wincontainer.first-party";
 
     private readonly TemplateCatalogOptions _options;
+    private readonly SemaphoreSlim _extraSourceGate = new(1, 1);
 
     // Swapped from fire-and-forget background refreshes while readers keep resolving
     // entries, so the swap has to be published: volatile gives the release/acquire pair
@@ -24,9 +25,14 @@ public sealed class TemplateCatalog : ITemplateCatalog
 
     private volatile IReadOnlyDictionary<string, TemplateMetadataEntry>? _metadata;
 
+    private readonly IReadOnlyList<TemplateCatalogSource> _extraSources;
+
+    private volatile IReadOnlyList<TemplateCatalogEntry>? _extraSourceEntries;
+
     public TemplateCatalog(TemplateCatalogOptions? options = null)
     {
         _options = options ?? new TemplateCatalogOptions();
+        _extraSources = _options.ExtraSources;
     }
 
     public string CatalogIdentity => FirstPartyCatalogId;
@@ -37,6 +43,8 @@ public sealed class TemplateCatalog : ITemplateCatalog
     {
         if (_snapshot is not null)
             return _snapshot;
+
+        await EnsureExtraSourceEntriesAsync(cancellationToken);
 
         var loaded = await TryLoadFromCacheAsync(cancellationToken);
         if (loaded is not null)
@@ -62,6 +70,8 @@ public sealed class TemplateCatalog : ITemplateCatalog
     public async Task<TemplateCatalogSnapshot> RefreshAsync(CancellationToken cancellationToken = default)
     {
         Log("Refreshing template catalog...");
+
+        await ReloadExtraSourceEntriesAsync(cancellationToken);
 
         var loaded = await TryFetchFromRemoteAsync(cancellationToken);
         if (loaded is not null)
@@ -158,9 +168,63 @@ public sealed class TemplateCatalog : ITemplateCatalog
 
     private TemplateCatalogSnapshot SetEntries(IReadOnlyList<TemplateCatalogEntry> entries)
     {
+        entries = MergeExtraSourceEntries(entries, _extraSourceEntries);
         entries = MergeBundledInstallDefinitions(entries);
         _snapshot = new TemplateCatalogSnapshot(FirstPartyCatalogId, ComputeRevision(entries), entries);
         return _snapshot;
+    }
+
+    /// <summary>
+    /// Appends entries from the configured extra sources. Template identity is the
+    /// stable template ID, the name-derived ID and the container name; an entry whose
+    /// identity is already present is dropped so first-party entries always win.
+    /// </summary>
+    private static IReadOnlyList<TemplateCatalogEntry> MergeExtraSourceEntries(
+        IReadOnlyList<TemplateCatalogEntry> entries,
+        IReadOnlyList<TemplateCatalogEntry>? extraEntries)
+    {
+        if (extraEntries is not { Count: > 0 })
+            return entries;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+            RegisterIdentity(seen, entry);
+
+        List<TemplateCatalogEntry>? merged = null;
+        foreach (var entry in extraEntries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Name))
+                continue;
+
+            if (IdentityKeys(entry).Any(seen.Contains))
+                continue;
+
+            merged ??= [.. entries];
+            merged.Add(entry);
+            RegisterIdentity(seen, entry);
+        }
+
+        return merged ?? entries;
+    }
+
+    private static IEnumerable<string> IdentityKeys(TemplateCatalogEntry entry)
+    {
+        var templateId = TemplateIds.For(entry);
+        if (!string.IsNullOrWhiteSpace(templateId))
+            yield return templateId;
+
+        var nameId = TemplateIds.FromName(entry.Name);
+        if (!string.IsNullOrWhiteSpace(nameId))
+            yield return nameId;
+
+        if (!string.IsNullOrWhiteSpace(entry.ContainerName))
+            yield return entry.ContainerName;
+    }
+
+    private static void RegisterIdentity(HashSet<string> seen, TemplateCatalogEntry entry)
+    {
+        foreach (var key in IdentityKeys(entry))
+            seen.Add(key);
     }
 
     /// <summary>
@@ -299,6 +363,187 @@ public sealed class TemplateCatalog : ITemplateCatalog
         {
             Log($"Background metadata refresh failed: {ex.Message}", TemplateCatalogLogLevel.Warning);
         }
+    }
+
+    private async Task EnsureExtraSourceEntriesAsync(CancellationToken cancellationToken)
+    {
+        if (_extraSourceEntries is not null)
+            return;
+
+        await _extraSourceGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_extraSourceEntries is null)
+                _extraSourceEntries = await LoadExtraSourceEntriesAsync(cancellationToken);
+        }
+        finally
+        {
+            _extraSourceGate.Release();
+        }
+    }
+
+    private async Task ReloadExtraSourceEntriesAsync(CancellationToken cancellationToken)
+    {
+        await _extraSourceGate.WaitAsync(cancellationToken);
+        try
+        {
+            _extraSourceEntries = await LoadExtraSourceEntriesAsync(cancellationToken);
+        }
+        finally
+        {
+            _extraSourceGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Reads every configured extra source. A source that is unreachable, missing or
+    /// malformed is logged and skipped so it can never fail the catalog load.
+    /// </summary>
+    private async Task<IReadOnlyList<TemplateCatalogEntry>> LoadExtraSourceEntriesAsync(CancellationToken cancellationToken)
+    {
+        var sources = _extraSources;
+        if (sources.Count == 0)
+            return [];
+
+        var entries = new List<TemplateCatalogEntry>();
+
+        foreach (var source in sources)
+        {
+            try
+            {
+                switch (source.Kind)
+                {
+                    case TemplateCatalogSourceKind.Http:
+                        await LoadHttpSourceAsync(source.Location, entries, cancellationToken);
+                        break;
+                    case TemplateCatalogSourceKind.Folder:
+                        await LoadFolderSourceAsync(source.Location, entries, cancellationToken);
+                        break;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log($"Template source '{source.Location}' unavailable: {ex.Message}", TemplateCatalogLogLevel.Warning);
+            }
+        }
+
+        return entries;
+    }
+
+    private async Task LoadHttpSourceAsync(
+        string url,
+        List<TemplateCatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            Log($"Template source is not an HTTP(S) URL: {url}", TemplateCatalogLogLevel.Warning);
+            return;
+        }
+
+        var text = await FetchTextAsync(url, cancellationToken);
+        var parsed = ParseCatalogText(text);
+        if (parsed is null)
+        {
+            Log($"Template source '{url}' did not contain a valid catalog", TemplateCatalogLogLevel.Warning);
+            return;
+        }
+
+        entries.AddRange(parsed);
+    }
+
+    private async Task LoadFolderSourceAsync(
+        string folder,
+        List<TemplateCatalogEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(folder))
+        {
+            Log($"Template folder not found: {folder}", TemplateCatalogLogLevel.Warning);
+            return;
+        }
+
+        var files = Directory.EnumerateFiles(folder)
+            .Where(IsCatalogFile)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var file in files)
+        {
+            try
+            {
+                var text = await File.ReadAllTextAsync(file, cancellationToken);
+                var parsed = ParseCatalogText(text);
+                if (parsed is null)
+                {
+                    Log($"Template file could not be parsed: {file}", TemplateCatalogLogLevel.Warning);
+                    continue;
+                }
+
+                entries.AddRange(parsed);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log($"Template file could not be read: {file}: {ex.Message}", TemplateCatalogLogLevel.Warning);
+            }
+        }
+    }
+
+    private static bool IsCatalogFile(string path) =>
+        path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".yml", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly JsonSerializerOptions CatalogJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private static readonly JsonSerializerOptions CatalogJsonSnakeCaseOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+    };
+
+    private static IReadOnlyList<TemplateCatalogEntry>? ParseCatalogText(string text)
+    {
+        var trimmed = text.TrimStart();
+        if (trimmed.StartsWith('[') || trimmed.StartsWith('{'))
+        {
+            var jsonEntries = ParseJsonCatalog(text);
+            if (jsonEntries is not null)
+                return jsonEntries;
+        }
+
+        return ParseYaml(text);
+    }
+
+    private static IReadOnlyList<TemplateCatalogEntry>? ParseJsonCatalog(string text)
+    {
+        // Catalog documents are published in both camelCase and the snake_case shape
+        // used by the first-party YAML, so both conventions are attempted.
+        foreach (var options in new[] { CatalogJsonSnakeCaseOptions, CatalogJsonOptions })
+        {
+            try
+            {
+                var entries = JsonSerializer.Deserialize<List<TemplateCatalogEntry>>(text, options);
+                if (entries is { Count: > 0 } && entries.Any(entry => !string.IsNullOrWhiteSpace(entry.Name)))
+                    return entries;
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return null;
     }
 
     private async Task<(IReadOnlyList<TemplateCatalogEntry> Entries, string RawText)?> TryFetchFromRemoteAsync(CancellationToken cancellationToken)

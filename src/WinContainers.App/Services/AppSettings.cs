@@ -1,4 +1,5 @@
 using WinContainers.AI;
+using WinContainers.Core.Templates;
 
 namespace WinContainers_App.Services;
 
@@ -56,4 +57,41 @@ public sealed class AppSettings
 
     /// <summary>Preferred width of the AI assistant panel in pixels.</summary>
     public double AiPanelWidth { get; set; } = 380;
+
+    /// <summary>
+    /// Warn in Settings when free space on the WSLC drive drops below this many gigabytes.
+    /// Zero disables the free-space warning.
+    /// </summary>
+    public int StorageWarnFreeSpaceGb { get; set; } = StorageUsageService.DefaultWarnFreeSpaceGb;
+
+    /// <summary>
+    /// Warn in Settings when the WSLC store grows beyond this many gigabytes.
+    /// Zero disables the store-size warning.
+    /// </summary>
+    public int StorageWarnStoreSizeGb { get; set; } = StorageUsageService.DefaultWarnStoreSizeGb;
+
+    /// <summary>
+    /// Extra Template Catalog sources merged after the first-party catalog. Entries are
+    /// plain URLs or folder paths, so they are stored unencrypted.
+    /// </summary>
+    public List<TemplateCatalogSourceSetting> TemplateCatalogSources
+    {
+        get => _templateCatalogSources;
+        set => _templateCatalogSources = value ?? [];
+    }
+
+    private List<TemplateCatalogSourceSetting> _templateCatalogSources = [];
+}
+
+public sealed class TemplateCatalogSourceSetting
+{
+    public string Kind { get; set; } = "Http";
+
+    public string Location { get; set; } = "";
+
+    public TemplateCatalogSource ToCatalogSource() => new(
+        string.Equals(Kind, "Folder", StringComparison.OrdinalIgnoreCase)
+            ? TemplateCatalogSourceKind.Folder
+            : TemplateCatalogSourceKind.Http,
+        Location ?? string.Empty);
 }

@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using WinContainers.Core;
@@ -164,7 +165,16 @@ public partial class TerminalViewModel : ViewModelBase
                 ApiTemplate: "GET /api/containers",
                 Parameters: [new("Format", "Output Format", CommandParamType.Format, Required: false)],
                 BuildWslcArgs: _ => WslcCommands.ContainerPs(),
-                ExecuteAsync: async _ => await _serviceClient.GetContainersAsync()),
+                ExecuteAsync: async p => FormatContainerList(await _serviceClient.GetContainersAsync(), GetParam(p, "Format", "default"))),
+            new(
+                Name: "Get-Stats",
+                DisplayName: "Container Stats",
+                Category: "Containers",
+                Description: "Show CPU and memory stats (runtime-wide; WSLC does not expose per-container stats)",
+                ApiTemplate: "GET /api/containers",
+                Parameters: [new("Format", "Output Format", CommandParamType.Format, Required: false)],
+                BuildWslcArgs: _ => null,
+                ExecuteAsync: ExecuteStatsAsync),
             new(
                 Name: "Start-Container",
                 DisplayName: "Start Container",
@@ -368,6 +378,7 @@ public partial class TerminalViewModel : ViewModelBase
                 param.Options.Add("default");
                 param.Options.Add("table");
                 param.Options.Add("json");
+                param.Options.Add("csv");
             }
         }
     }
@@ -611,6 +622,183 @@ public partial class TerminalViewModel : ViewModelBase
             }
 
             Categories.Add(cat);
+        }
+    }
+
+    private string FormatContainerList(string rawOutput, string format)
+    {
+        var normalized = format.ToLowerInvariant();
+        if (normalized is not ("table" or "csv"))
+            return rawOutput;
+
+        var containers = WslcContainerParser.ParseContainers(rawOutput);
+        if (containers.Count == 0)
+            return string.IsNullOrWhiteSpace(rawOutput) ? "(no containers)" : rawOutput;
+
+        var text = normalized == "table" ? BuildContainerTable(containers) : BuildContainerCsv(containers);
+        if (normalized == "csv")
+            TryCopyToClipboard(text);
+        return text;
+    }
+
+    private async Task<string> ExecuteStatsAsync(IReadOnlyDictionary<string, string> parameters)
+    {
+        var format = GetParam(parameters, "Format", "table");
+        var containersOutput = await _serviceClient.GetContainersAsync();
+        var containers = WslcContainerParser.ParseContainers(containersOutput ?? "");
+        var stats = await WslcProcessStatsCollector.CaptureAsync();
+
+        var text = format.ToLowerInvariant() switch
+        {
+            "csv" => BuildStatsCsv(containers, stats),
+            "json" => BuildStatsJson(containers, stats),
+            _ => BuildStatsTable(containers, stats)
+        };
+
+        if (format.Equals("csv", StringComparison.OrdinalIgnoreCase))
+            TryCopyToClipboard(text);
+        return text;
+    }
+
+    private static string BuildContainerTable(List<ContainerCardData> containers)
+    {
+        var rows = containers
+            .Select(c => new[] { c.Name, c.Image, c.Status, c.Ports })
+            .ToList();
+        return BuildTable(["NAME", "IMAGE", "STATUS", "PORTS"], rows);
+    }
+
+    private static string BuildContainerCsv(List<ContainerCardData> containers)
+    {
+        var sb = new StringBuilder("Name,Image,Status,Ports");
+        sb.AppendLine();
+        foreach (var container in containers)
+            sb.AppendLine(string.Join(',', new[] { container.Name, container.Image, container.Status, container.Ports }.Select(CsvField)));
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string BuildStatsTable(List<ContainerCardData> containers, WslcProcessStats? stats)
+    {
+        var rows = containers
+            .Select(c => new[]
+            {
+                c.Name,
+                ContainerStatsFormatter.Unavailable,
+                ContainerStatsFormatter.Unavailable,
+                ContainerStatsFormatter.Unavailable
+            })
+            .ToList();
+
+        var table = BuildTable(["NAME", "CPU%", "MEM USAGE", "MEM%"], rows);
+        return $"{table}{Environment.NewLine}{Environment.NewLine}{DescribeRuntimeStats(stats)}";
+    }
+
+    private static string BuildStatsCsv(List<ContainerCardData> containers, WslcProcessStats? stats)
+    {
+        var sb = new StringBuilder("Name,CPU%,MemUsage,Mem%");
+        sb.AppendLine();
+
+        foreach (var container in containers)
+        {
+            sb.AppendLine(string.Join(',', new[]
+            {
+                container.Name,
+                ContainerStatsFormatter.Unavailable,
+                ContainerStatsFormatter.Unavailable,
+                ContainerStatsFormatter.Unavailable
+            }.Select(CsvField)));
+        }
+
+        var runtimeName = "wslc-runtime (all containers)";
+        var runtimeFields = stats is null
+            ? new[] { runtimeName, ContainerStatsFormatter.Unavailable, ContainerStatsFormatter.Unavailable, ContainerStatsFormatter.Unavailable }
+            : new[]
+            {
+                runtimeName,
+                stats.CpuDisplay,
+                $"WS {stats.WorkingSetDisplay} / PM {stats.PrivateMemoryDisplay}",
+                ContainerStatsFormatter.Unavailable
+            };
+        sb.AppendLine(string.Join(',', runtimeFields.Select(CsvField)));
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string BuildStatsJson(List<ContainerCardData> containers, WslcProcessStats? stats)
+    {
+        var payload = new
+        {
+            scope = "runtime-wide",
+            note = "WSLC does not expose per-container CPU or memory stats; runtime values cover all wslc* processes and are not per container.",
+            runtime = stats is null
+                ? (object?)null
+                : new
+                {
+                    processCount = stats.ProcessCount,
+                    cpuPercent = stats.CpuPercent,
+                    cpuTimeSeconds = Math.Round(stats.TotalCpuTime.TotalSeconds, 1),
+                    workingSetBytes = stats.WorkingSetBytes,
+                    privateMemoryBytes = stats.PrivateMemoryBytes
+                },
+            containers = containers.Select(c => new
+            {
+                name = c.Name,
+                cpuPercent = c.CpuPercent,
+                memoryUsageBytes = c.MemoryUsageBytes,
+                memoryPercent = c.MemoryPercent
+            }).ToList()
+        };
+
+        return JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    private static string DescribeRuntimeStats(WslcProcessStats? stats) => stats is null
+        ? "WSLC runtime-wide (not per container): stats unavailable (no running wslc process was found)."
+        : stats.Summary;
+
+    private static string BuildTable(IReadOnlyList<string> headers, IReadOnlyList<string[]> rows)
+    {
+        var widths = new int[headers.Count];
+        for (var column = 0; column < headers.Count; column++)
+        {
+            widths[column] = headers[column].Length;
+            foreach (var row in rows)
+                widths[column] = Math.Max(widths[column], row[column].Length);
+        }
+
+        var sb = new StringBuilder();
+        AppendRow(sb, headers, widths);
+        foreach (var row in rows)
+            AppendRow(sb, row, widths);
+        return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendRow(StringBuilder sb, IReadOnlyList<string> values, IReadOnlyList<int> widths)
+    {
+        for (var column = 0; column < values.Count; column++)
+        {
+            if (column > 0)
+                sb.Append("  ");
+            sb.Append(column == values.Count - 1 ? values[column] : values[column].PadRight(widths[column]));
+        }
+        sb.AppendLine();
+    }
+
+    private static string CsvField(string value) =>
+        value.IndexOfAny([',', '"', '\r', '\n']) < 0
+            ? value
+            : $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+
+    private void TryCopyToClipboard(string text)
+    {
+        try
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(text);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        }
+        catch (Exception ex)
+        {
+            _output.Write($"Clipboard copy failed: {ex.Message}", ServiceLogLevel.Warning);
         }
     }
 
