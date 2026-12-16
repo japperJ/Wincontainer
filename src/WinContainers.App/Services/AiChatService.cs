@@ -112,7 +112,7 @@ public sealed class AiChatService
         var sb = new StringBuilder();
 
         sb.AppendLine(await _driver.PullImageAsync("ollama/ollama", ct));
-        var portConversion = PortBindingConverter.ConvertLocalOnly(["11434:11434"]);
+        var portConversion = PortBindingConverter.ConvertLocalOnly(new[] { "11434:11434" });
         sb.AppendLine(await _driver.RunContainerAsync(
             "ollama/ollama",
             name: "ollama",
