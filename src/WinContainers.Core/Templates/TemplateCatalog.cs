@@ -23,6 +23,8 @@ public sealed class TemplateCatalog : ITemplateCatalog
     // that makes the fully-built snapshot and metadata visible once the reference is.
     private volatile TemplateCatalogSnapshot? _snapshot;
 
+    private volatile IReadOnlyList<TemplateCatalogEntry>? _firstPartyEntries;
+
     private volatile IReadOnlyDictionary<string, TemplateMetadataEntry>? _metadata;
 
     private readonly IReadOnlyList<TemplateCatalogSource> _extraSources;
@@ -82,8 +84,8 @@ public sealed class TemplateCatalog : ITemplateCatalog
             return snapshot;
         }
 
-        Log("Refresh failed — keeping current catalog", TemplateCatalogLogLevel.Warning);
-        return _snapshot ?? SetEntries(TemplateCatalogSeed.Entries);
+        Log("Refresh failed — keeping first-party entries and reloaded extra sources", TemplateCatalogLogLevel.Warning);
+        return SetEntries(_firstPartyEntries ?? TemplateCatalogSeed.Entries);
     }
 
     public async Task<IReadOnlyDictionary<string, TemplateMetadataEntry>> GetMetadataAsync(CancellationToken cancellationToken = default)
@@ -168,6 +170,7 @@ public sealed class TemplateCatalog : ITemplateCatalog
 
     private TemplateCatalogSnapshot SetEntries(IReadOnlyList<TemplateCatalogEntry> entries)
     {
+        _firstPartyEntries = entries;
         entries = MergeExtraSourceEntries(entries, _extraSourceEntries);
         entries = MergeBundledInstallDefinitions(entries);
         _snapshot = new TemplateCatalogSnapshot(FirstPartyCatalogId, ComputeRevision(entries), entries);
@@ -529,14 +532,22 @@ public sealed class TemplateCatalog : ITemplateCatalog
     private static IReadOnlyList<TemplateCatalogEntry>? ParseJsonCatalog(string text)
     {
         // Catalog documents are published in both camelCase and the snake_case shape
-        // used by the first-party YAML, so both conventions are attempted.
-        foreach (var options in new[] { CatalogJsonSnakeCaseOptions, CatalogJsonOptions })
+        // used by the first-party YAML. A snake_case read also succeeds for a camelCase
+        // document (unknown properties are ignored and shared fields such as "name" still
+        // populate), so the document's own property names choose the convention instead of
+        // the first attempt that yields a name.
+        var options = SelectJsonCatalogOptions(text);
+        if (options is null)
+            return null;
+
+        foreach (var candidate in options)
         {
             try
             {
-                var entries = JsonSerializer.Deserialize<List<TemplateCatalogEntry>>(text, options);
-                if (entries is { Count: > 0 } && entries.Any(entry => !string.IsNullOrWhiteSpace(entry.Name)))
-                    return entries;
+                var entries = JsonSerializer.Deserialize<List<TemplateCatalogEntry?>>(text, candidate);
+                var catalog = entries?.OfType<TemplateCatalogEntry>().ToList();
+                if (catalog is { Count: > 0 } && catalog.Any(entry => !string.IsNullOrWhiteSpace(entry.Name)))
+                    return catalog;
             }
             catch (JsonException)
             {
@@ -544,6 +555,49 @@ public sealed class TemplateCatalog : ITemplateCatalog
         }
 
         return null;
+    }
+
+    private static JsonSerializerOptions[]? SelectJsonCatalogOptions(string text)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            var snakeCaseNames = 0;
+            var camelCaseNames = 0;
+            CountPropertyNameConventions(document.RootElement, ref snakeCaseNames, ref camelCaseNames);
+
+            return snakeCaseNames >= camelCaseNames
+                ? [CatalogJsonSnakeCaseOptions, CatalogJsonOptions]
+                : [CatalogJsonOptions, CatalogJsonSnakeCaseOptions];
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void CountPropertyNameConventions(JsonElement element, ref int snakeCaseNames, ref int camelCaseNames)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (property.Name.Contains('_'))
+                        snakeCaseNames++;
+                    else if (property.Name.Any(char.IsUpper))
+                        camelCaseNames++;
+
+                    CountPropertyNameConventions(property.Value, ref snakeCaseNames, ref camelCaseNames);
+                }
+
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                    CountPropertyNameConventions(item, ref snakeCaseNames, ref camelCaseNames);
+
+                break;
+        }
     }
 
     private async Task<(IReadOnlyList<TemplateCatalogEntry> Entries, string RawText)?> TryFetchFromRemoteAsync(CancellationToken cancellationToken)
@@ -613,7 +667,8 @@ public sealed class TemplateCatalog : ITemplateCatalog
                 .WithNamingConvention(UnderscoredNamingConvention.Instance)
                 .IgnoreUnmatchedProperties()
                 .Build();
-            return deserializer.Deserialize<List<TemplateCatalogEntry>>(yaml);
+            var entries = deserializer.Deserialize<List<TemplateCatalogEntry?>>(yaml);
+            return entries?.OfType<TemplateCatalogEntry>().ToList();
         }
         catch (Exception ex)
         {

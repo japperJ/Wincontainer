@@ -511,6 +511,114 @@ public sealed class TemplateCatalogTests : IDisposable
         var snapshot = await catalog.GetCatalogAsync();
 
         snapshot.Entries.Select(entry => entry.Name).Should().Equal("Alpine", "Valkey", "Caddy", "AdGuard", "MinIO");
+        snapshot.Entries.Single(entry => entry.Name == "AdGuard").ContainerName.Should().Be("adguard");
+        snapshot.Entries.Single(entry => entry.Name == "MinIO").ContainerName.Should().Be("minio");
+    }
+
+    [Fact]
+    public async Task JsonExtraSource_SkipsNullEntries()
+    {
+        const string extraUrl = "https://extra.example/templates.json";
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
+            ExtraSources = [TemplateCatalogSource.FromUrl(extraUrl)],
+            FetchAsync = (url, _) => url == extraUrl
+                ? Task.FromResult("""[{"name":"Caddy","image":"caddy:2"},null]""")
+                : Task.FromResult(TwoEntryCatalogYaml),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        snapshot.Entries.Select(entry => entry.Name).Should().Equal("Alpine", "Valkey", "Caddy");
+    }
+
+    [Fact]
+    public async Task CamelCaseJsonExtraSource_PreservesAliasedEntryAndInstallFields()
+    {
+        const string extraUrl = "https://extra.example/grafana.json";
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
+            ExtraSources = [TemplateCatalogSource.FromUrl(extraUrl)],
+            FetchAsync = (url, _) => url == extraUrl
+                ? Task.FromResult("""
+                    [
+                      {
+                        "name": "Grafana",
+                        "image": "grafana/grafana",
+                        "containerName": "grafana",
+                        "install": {
+                          "schemaVersion": 1,
+                          "templateId": "grafana",
+                          "image": "grafana/grafana",
+                          "services": [
+                            {
+                              "name": "grafana",
+                              "containerName": "grafana",
+                              "ports": [ { "container": 3000, "protocol": "tcp" } ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                    """)
+                : Task.FromResult(TwoEntryCatalogYaml),
+        });
+
+        var snapshot = await catalog.GetCatalogAsync();
+
+        var grafana = snapshot.Entries.Single(entry => entry.Name == "Grafana");
+        grafana.ContainerName.Should().Be("grafana");
+        grafana.Install.Should().NotBeNull();
+        grafana.Install!.SchemaVersion.Should().Be(1);
+        grafana.Install.TemplateId.Should().Be("grafana");
+        grafana.Install.Services.Should().ContainSingle();
+        grafana.Install.Services[0].ContainerName.Should().Be("grafana");
+        grafana.Install.Services[0].Ports.Should().ContainSingle().Which.Container.Should().Be(3000);
+    }
+
+    [Fact]
+    public async Task Refresh_WhileRemoteIsOffline_StillPublishesReloadedExtraSources()
+    {
+        var folder = Path.Combine(_rootDirectory, "offline-refresh-templates");
+        Directory.CreateDirectory(folder);
+
+        var catalog = new TemplateCatalog(new TemplateCatalogOptions
+        {
+            CacheDirectory = _rootDirectory,
+            EnableBackgroundRefresh = false,
+            TemplatesSha256 = null,
+            MetadataSha256 = null,
+            ExtraSources = [TemplateCatalogSource.FromFolder(folder)],
+            FetchAsync = (_, _) => throw new HttpRequestException("offline"),
+        });
+
+        (await catalog.GetCatalogAsync()).Entries.Should().NotContain(entry => entry.Name == "Caddy");
+
+        var caddyPath = Path.Combine(folder, "caddy.yaml");
+        await File.WriteAllTextAsync(caddyPath, """
+            - name: Caddy
+              description: Web server
+              category: Web
+              image: caddy:2
+            """);
+
+        var refreshed = await catalog.RefreshAsync();
+
+        refreshed.Entries.Should().Contain(entry => entry.Name == "Caddy");
+        (await catalog.GetCatalogAsync()).Entries.Should().Contain(entry => entry.Name == "Caddy");
+
+        File.Delete(caddyPath);
+        var afterRemoval = await catalog.RefreshAsync();
+
+        afterRemoval.Entries.Should().NotContain(entry => entry.Name == "Caddy");
     }
 
     [Fact]

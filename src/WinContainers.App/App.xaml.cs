@@ -128,7 +128,7 @@ public partial class App : Application
     private static TemplateCatalogOptions CreateTemplateCatalogOptions(AppSettings settings, IOutputService output) =>
         new()
         {
-            ExtraSources = [.. settings.TemplateCatalogSources.Select(source => source.ToCatalogSource())],
+            ExtraSources = settings.TemplateCatalogSources.Select(source => source.ToCatalogSource()).ToList(),
             Log = (message, level) => output.Write(message, level switch
             {
                 TemplateCatalogLogLevel.Warning => WinContainers_App.Services.LogLevel.Warning,

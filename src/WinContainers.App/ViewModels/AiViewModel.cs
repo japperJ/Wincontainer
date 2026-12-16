@@ -199,13 +199,22 @@ public sealed class AiViewModel : ViewModelBase
 
     public async Task DeleteSessionAsync(string sessionId)
     {
-        if (sessionId == _history.ActiveSessionId)
+        var isActive = sessionId == _history.ActiveSessionId;
+        if (isActive)
         {
             await CancelCurrentTurnAsync();
         }
 
         _history.DeleteSession(sessionId);
-        LoadActiveSession();
+
+        if (isActive)
+        {
+            LoadActiveSession();
+        }
+        else
+        {
+            RefreshSessionList();
+        }
     }
 
     private async Task CancelCurrentTurnAsync()

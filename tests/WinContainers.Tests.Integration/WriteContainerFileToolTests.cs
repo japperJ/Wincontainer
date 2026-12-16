@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
@@ -48,15 +49,104 @@ public class WriteContainerFileToolTests : ServiceHostTestBase
             approvalMessage.Should().NotBeNull();
             approvalMessage.Should().Contain("nginx-web");
             approvalMessage.Should().Contain("/usr/share/nginx/html/index.html");
+            approvalMessage.Should().Contain("permissions and ownership");
             approvalMessage.Should().NotContain("$(touch /tmp/pwned)");
 
+            driver.ExecShellCalls.Should().HaveCount(3);
+            driver.ExecShellCalls.Select(call => call.Id).Should().OnlyContain(id => id == "abc123def456");
+            driver.ExecShellCalls.Select(call => call.Shell).Should().OnlyContain(shell => shell == "/bin/sh");
+            var chunkCall = driver.ExecShellCalls.Single(call => call.Command.Contains("base64 -d", StringComparison.Ordinal));
+            chunkCall.Command.Should().Contain(Convert.ToBase64String(Encoding.UTF8.GetBytes(content)));
+            driver.ExecShellCalls.Select(call => call.Command).Should().NotContain(command => command.Contains("$(touch /tmp/pwned)", StringComparison.Ordinal));
+            driver.ExecShellCalls[^1].Command.Should().Contain("mv -f");
+        });
+    }
+
+    [Fact]
+    public async Task ServiceHost_WriteContainerFile_ShouldPreservePermissionsAndOwnershipOfExistingTarget()
+    {
+        var driver = new IntegrationRecordingDriver
+        {
+            InspectContainerJson = RunningInspectJson,
+            ExecShellResult = "WINCONTAINER_WRITE_OK"
+        };
+
+        await WithHostAsync(driver, allow: true, _ => { }, async client =>
+        {
+            var result = await CallWriteAsync(client, "nginx-web", "/etc/app/credentials.env", "secret");
+
+            var text = result.Content.OfType<TextContentBlock>().Single().Text;
+            using var envelope = JsonDocument.Parse(text);
+            envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(text);
+
+            var stageCall = driver.ExecShellCalls[0].Command;
+            stageCall.Should().Contain("umask 077");
+            stageCall.Should().Contain(": > ");
+            stageCall.Should().Contain("if [ -d '/etc/app/credentials.env' ]");
+
+            var commitCall = driver.ExecShellCalls[^1].Command;
+            commitCall.Should().Contain("chmod --reference='/etc/app/credentials.env'");
+            commitCall.Should().Contain("chown --reference='/etc/app/credentials.env'");
+            commitCall.Should().Contain("stat -c '%a'");
+            commitCall.Should().Contain("stat -c '%u:%g'");
+            commitCall.Should().Contain("mv -f");
+        });
+    }
+
+    [Fact]
+    public async Task ServiceHost_WriteContainerFile_ShouldChunkLargePayloadsWithinTheCommandLineLimit()
+    {
+        var driver = new IntegrationRecordingDriver
+        {
+            InspectContainerJson = RunningInspectJson,
+            ExecShellResult = "WINCONTAINER_WRITE_OK"
+        };
+        var content = string.Concat(Enumerable.Repeat("0123456789abcdef", 8192));
+
+        await WithHostAsync(driver, allow: true, _ => { }, async client =>
+        {
+            var result = await CallWriteAsync(client, "nginx-web", "/tmp/large.txt", content);
+
+            var text = result.Content.OfType<TextContentBlock>().Single().Text;
+            using var envelope = JsonDocument.Parse(text);
+            envelope.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(text);
+            using var summary = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+            summary.RootElement.GetProperty("bytesWritten").GetInt32().Should().Be(Encoding.UTF8.GetByteCount(content));
+
+            driver.ExecShellCalls.Should().HaveCountGreaterThan(3);
+            driver.ExecShellCalls.Select(call => call.Command.Length).Should().OnlyContain(length => length < 30000);
+
+            var chunks = driver.ExecShellCalls
+                .Select(call => Regex.Match(call.Command, @"printf '%s' '([A-Za-z0-9+/=]*)' \| base64 -d >>"))
+                .Where(match => match.Success)
+                .Select(match => match.Groups[1].Value)
+                .ToList();
+            chunks.Should().HaveCountGreaterThan(1);
+            Convert.FromBase64String(string.Concat(chunks)).Should().Equal(Encoding.UTF8.GetBytes(content));
+            driver.ExecShellCalls[^1].Command.Should().Contain("mv -f");
+        });
+    }
+
+    [Fact]
+    public async Task ServiceHost_WriteContainerFile_ShouldRejectDirectoryTarget()
+    {
+        var driver = new IntegrationRecordingDriver
+        {
+            InspectContainerJson = RunningInspectJson,
+            ExecShellResult = "WINCONTAINER_WRITE_FAILED_TARGET_DIRECTORY"
+        };
+
+        await WithHostAsync(driver, allow: true, _ => { }, async client =>
+        {
+            var result = await CallWriteAsync(client, "nginx-web", "/tmp/output", "content");
+
+            var text = result.Content.OfType<TextContentBlock>().Single().Text;
+            using var envelope = JsonDocument.Parse(text);
+            envelope.RootElement.GetProperty("success").GetBoolean().Should().BeFalse(text);
+            envelope.RootElement.GetProperty("failure").GetProperty("reason").GetString()
+                .Should().Be("target_is_directory");
+            text.Should().Contain("directory");
             driver.ExecShellCalls.Should().ContainSingle();
-            var call = driver.ExecShellCalls.Single();
-            call.Id.Should().Be("abc123def456");
-            call.Shell.Should().Be("/bin/sh");
-            call.Command.Should().Contain(Convert.ToBase64String(Encoding.UTF8.GetBytes(content)));
-            call.Command.Should().NotContain("$(touch /tmp/pwned)");
-            call.Command.Should().Contain("mv -f");
         });
     }
 

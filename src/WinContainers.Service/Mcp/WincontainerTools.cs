@@ -579,7 +579,31 @@ public class WincontainerTools
 
     private const int MaxContainerFileWriteBytes = 1024 * 1024;
 
+    private const int MaxExecCommandLineChars = 30000;
+
+    private const int ContainerFileWriteChunkChars = 24 * 1024;
+
     private const string ContainerFileWriteOkMarker = "WINCONTAINER_WRITE_OK";
+
+    private const string ContainerFileWriteFailedMarker = "WINCONTAINER_WRITE_FAILED";
+
+    private const string ContainerFileWriteTargetDirectoryMarker = "WINCONTAINER_WRITE_FAILED_TARGET_DIRECTORY";
+
+    private const string ContainerFileWriteTargetNotFileMarker = "WINCONTAINER_WRITE_FAILED_TARGET_NOT_FILE";
+
+    private const string ContainerFileWriteMissingDirectoryMarker = "WINCONTAINER_WRITE_FAILED_MISSING_DIR";
+
+    private const string ContainerFileWriteMkdirMarker = "WINCONTAINER_WRITE_FAILED_MKDIR";
+
+    private const string ContainerFileWriteBackupMarker = "WINCONTAINER_WRITE_FAILED_BACKUP";
+
+    private const string ContainerFileWriteStageMarker = "WINCONTAINER_WRITE_FAILED_WRITE";
+
+    private const string ContainerFileWriteModeMarker = "WINCONTAINER_WRITE_FAILED_MODE";
+
+    private const string ContainerFileWriteOwnershipMarker = "WINCONTAINER_WRITE_FAILED_OWNERSHIP";
+
+    private const string ContainerFileWriteMoveMarker = "WINCONTAINER_WRITE_FAILED_MOVE";
 
     private sealed record ResolvedContainerTarget(string Id, string Name);
 
@@ -689,38 +713,125 @@ public class WincontainerTools
         }
     }
 
-    private static string BuildContainerFileWriteScript(
+    private static string BuildContainerFileStageScript(
         string path,
         string directory,
         string temporaryPath,
-        string base64Content,
         bool createDirectories,
         bool backup)
     {
         var quotedPath = WslcCommands.ShellQuote(path);
         var quotedDirectory = WslcCommands.ShellQuote(directory);
         var quotedTemporaryPath = WslcCommands.ShellQuote(temporaryPath);
-        var commands = new List<string>();
+        var commands = new List<string>
+        {
+            $"if [ -d {quotedPath} ]; then echo {ContainerFileWriteTargetDirectoryMarker}; exit 1; fi;",
+            $"if [ -e {quotedPath} ] && [ ! -f {quotedPath} ]; then echo {ContainerFileWriteTargetNotFileMarker}; exit 1; fi;"
+        };
 
         if (createDirectories)
         {
-            commands.Add($"mkdir -p {quotedDirectory} || {{ echo WINCONTAINER_WRITE_FAILED_MKDIR; exit 1; }};");
+            commands.Add($"mkdir -p {quotedDirectory} || {{ echo {ContainerFileWriteMkdirMarker}; exit 1; }};");
         }
         else
         {
-            commands.Add($"if [ ! -d {quotedDirectory} ]; then echo WINCONTAINER_WRITE_FAILED_MISSING_DIR; exit 1; fi;");
+            commands.Add($"if [ ! -d {quotedDirectory} ]; then echo {ContainerFileWriteMissingDirectoryMarker}; exit 1; fi;");
         }
 
         if (backup)
         {
-            commands.Add($"if [ -e {quotedPath} ]; then cp -p {quotedPath} {WslcCommands.ShellQuote(path + ".bak")} || {{ echo WINCONTAINER_WRITE_FAILED_BACKUP; exit 1; }}; fi;");
+            commands.Add($"if [ -e {quotedPath} ]; then cp -p {quotedPath} {WslcCommands.ShellQuote(path + ".bak")} || {{ echo {ContainerFileWriteBackupMarker}; exit 1; }}; fi;");
         }
 
-        commands.Add($"printf '%s' {WslcCommands.ShellQuote(base64Content)} | base64 -d > {quotedTemporaryPath} || {{ rm -f {quotedTemporaryPath}; echo WINCONTAINER_WRITE_FAILED_WRITE; exit 1; }};");
-        commands.Add($"mv -f {quotedTemporaryPath} {quotedPath} || {{ rm -f {quotedTemporaryPath}; echo WINCONTAINER_WRITE_FAILED_MOVE; exit 1; }};");
-        commands.Add($"echo {ContainerFileWriteOkMarker}");
+        commands.Add($"umask 077; : > {quotedTemporaryPath} || {{ echo {ContainerFileWriteStageMarker}; exit 1; }};");
 
         return string.Join(" ", commands);
+    }
+
+    private static string BuildContainerFileChunkScript(string temporaryPath, string chunk)
+    {
+        var quotedTemporaryPath = WslcCommands.ShellQuote(temporaryPath);
+        return $"printf '%s' {WslcCommands.ShellQuote(chunk)} | base64 -d >> {quotedTemporaryPath} || {{ rm -f {quotedTemporaryPath}; exit 1; }}";
+    }
+
+    private static string BuildContainerFileCommitScript(string path, string temporaryPath)
+    {
+        var quotedPath = WslcCommands.ShellQuote(path);
+        var quotedTemporaryPath = WslcCommands.ShellQuote(temporaryPath);
+        return
+            $"if [ -d {quotedPath} ]; then rm -f {quotedTemporaryPath}; echo {ContainerFileWriteTargetDirectoryMarker}; exit 1; fi; " +
+            $"if [ -e {quotedPath} ]; then " +
+            $"chmod --reference={quotedPath} {quotedTemporaryPath} 2>/dev/null || {{ mode=$(stat -c '%a' {quotedPath}) && chmod \"$mode\" {quotedTemporaryPath}; }} || {{ rm -f {quotedTemporaryPath}; echo {ContainerFileWriteModeMarker}; exit 1; }}; " +
+            $"chown --reference={quotedPath} {quotedTemporaryPath} 2>/dev/null || {{ owner=$(stat -c '%u:%g' {quotedPath}) && chown \"$owner\" {quotedTemporaryPath}; }} || {{ rm -f {quotedTemporaryPath}; echo {ContainerFileWriteOwnershipMarker}; exit 1; }}; " +
+            "fi; " +
+            $"mv -f {quotedTemporaryPath} {quotedPath} || {{ rm -f {quotedTemporaryPath}; echo {ContainerFileWriteMoveMarker}; exit 1; }}; " +
+            $"echo {ContainerFileWriteOkMarker}";
+    }
+
+    private static int ResolveContainerFileChunkChars(string containerId, string temporaryPath)
+    {
+        var emptyChunkScript = BuildContainerFileChunkScript(temporaryPath, string.Empty);
+        var overhead = WslcCommands.ContainerExecShell(containerId, emptyChunkScript, "/bin/sh").Length;
+        var available = MaxExecCommandLineChars - overhead;
+        return available < 4 ? 0 : Math.Min(ContainerFileWriteChunkChars, available / 4 * 4);
+    }
+
+    private static (string Reason, string Message)? DescribeContainerFileWriteFailure(
+        string path,
+        string containerName,
+        string output)
+    {
+        if (IsWslcError(output))
+        {
+            return ("write_failed", output);
+        }
+
+        if (!output.Contains(ContainerFileWriteFailedMarker, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (output.Contains(ContainerFileWriteTargetDirectoryMarker, StringComparison.Ordinal))
+        {
+            return ("target_is_directory", $"File write failed: '{path}' in container '{containerName}' is an existing directory, not a file.");
+        }
+
+        if (output.Contains(ContainerFileWriteTargetNotFileMarker, StringComparison.Ordinal))
+        {
+            return ("target_not_regular_file", $"File write failed: '{path}' in container '{containerName}' exists and is not a regular file.");
+        }
+
+        if (output.Contains(ContainerFileWriteMissingDirectoryMarker, StringComparison.Ordinal))
+        {
+            return ("write_failed", $"File write failed: the parent directory of '{path}' does not exist in container '{containerName}'. Pass createDirectories=true to create it.");
+        }
+
+        if (output.Contains(ContainerFileWriteMkdirMarker, StringComparison.Ordinal))
+        {
+            return ("write_failed", $"File write failed: the parent directory of '{path}' could not be created in container '{containerName}'.");
+        }
+
+        if (output.Contains(ContainerFileWriteBackupMarker, StringComparison.Ordinal))
+        {
+            return ("write_failed", $"File write failed: the existing '{path}' could not be backed up in container '{containerName}'.");
+        }
+
+        if (output.Contains(ContainerFileWriteModeMarker, StringComparison.Ordinal))
+        {
+            return ("write_failed", $"File write failed: the permissions of the existing '{path}' could not be preserved in container '{containerName}'.");
+        }
+
+        if (output.Contains(ContainerFileWriteOwnershipMarker, StringComparison.Ordinal))
+        {
+            return ("write_failed", $"File write failed: the ownership of the existing '{path}' could not be preserved in container '{containerName}'.");
+        }
+
+        if (output.Contains(ContainerFileWriteMoveMarker, StringComparison.Ordinal))
+        {
+            return ("write_failed", $"File write failed: the staged file could not be moved into place at '{path}' in container '{containerName}'.");
+        }
+
+        return ("write_failed", $"File write failed inside container '{containerName}'. Runtime output: {SafeDisplayValue(output)}");
     }
 
     [McpServerTool, Description("Write or update a UTF-8 text file inside a running container. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation before execution. The container reference must resolve to exactly one running container, the path must be absolute with no '..' traversal, and content is limited to 1 MiB (1048576 bytes). Content is base64-encoded and staged to a temporary file in the target directory before being moved into place.")]
@@ -776,10 +887,56 @@ public class WincontainerTools
                 failure: new { reason = "container_unresolved", container = SafeDisplayValue(id) });
         }
 
+        var directory = path[..path.LastIndexOf('/')];
+        if (directory.Length == 0)
+        {
+            directory = "/";
+        }
+
+        var temporaryPath = $"{directory.TrimEnd('/')}/.wincontainer-{Guid.NewGuid():N}.tmp";
+        var base64Content = Convert.ToBase64String(contentBytes);
+        var chunkChars = ResolveContainerFileChunkChars(target.Id, temporaryPath);
+        if (chunkChars == 0)
+        {
+            return Wrap(
+                "write_container_file",
+                false,
+                "Validation error: the target path is too long for a chunked write.",
+                failure: new { reason = "command_too_long", path = SafeDisplayValue(path) });
+        }
+
+        var chunkCount = (base64Content.Length + chunkChars - 1) / chunkChars;
+        var scripts = new List<string>(chunkCount + 2)
+        {
+            BuildContainerFileStageScript(path, directory, temporaryPath, createDirectories, backup)
+        };
+
+        for (var offset = 0; offset < base64Content.Length; offset += chunkChars)
+        {
+            scripts.Add(BuildContainerFileChunkScript(
+                temporaryPath,
+                base64Content.Substring(offset, Math.Min(chunkChars, base64Content.Length - offset))));
+        }
+
+        scripts.Add(BuildContainerFileCommitScript(path, temporaryPath));
+
+        foreach (var script in scripts)
+        {
+            if (WslcCommands.ContainerExecShell(target.Id, script, "/bin/sh").Length > MaxExecCommandLineChars)
+            {
+                return Wrap(
+                    "write_container_file",
+                    false,
+                    "Validation error: the write command would exceed the runtime command-line limit.",
+                    failure: new { reason = "command_too_long", path = SafeDisplayValue(path) });
+            }
+        }
+
         var sha256 = Convert.ToHexString(SHA256.HashData(contentBytes)).ToLowerInvariant();
         var confirmation = await RequestHumanApprovalAsync(
             "write_container_file",
-            $"Write {contentBytes.Length} bytes to '{SafeDisplayValue(path)}' in container '{target.Name}' (id: {SafeDisplayValue(target.Id)}). Content SHA-256: {sha256}." +
+            $"Write {contentBytes.Length} bytes to '{SafeDisplayValue(path)}' in container '{target.Name}' (id: {SafeDisplayValue(target.Id)}). Content SHA-256: {sha256}. " +
+            $"The content is staged in {chunkCount} chunk(s) beside the target and moved into place atomically; an existing file keeps its permissions and ownership." +
             (backup ? " An existing file is backed up to '<path>.bak' first." : string.Empty) +
             (createDirectories ? " Missing parent directories are created." : string.Empty),
             server,
@@ -791,39 +948,31 @@ public class WincontainerTools
 
         ct.ThrowIfCancellationRequested();
 
-        var directory = path[..path.LastIndexOf('/')];
-        if (directory.Length == 0)
+        for (var index = 0; index < scripts.Count; index++)
         {
-            directory = "/";
-        }
+            ct.ThrowIfCancellationRequested();
+            var output = await driver.ExecShellAsync(target.Id, scripts[index], "/bin/sh", ct);
+            var failure = DescribeContainerFileWriteFailure(path, target.Name, output);
+            if (failure is not null)
+            {
+                return Wrap(
+                    "write_container_file",
+                    false,
+                    failure.Value.Message,
+                    guidance: "Confirm the target is a writable file path (or pass createDirectories=true) and that the image provides /bin/sh, base64, chmod, chown and mv.",
+                    failure: new { reason = failure.Value.Reason, container = target.Name, containerId = target.Id, path });
+            }
 
-        var temporaryPath = $"{directory.TrimEnd('/')}/.wincontainer-{Guid.NewGuid():N}.tmp";
-        var script = BuildContainerFileWriteScript(
-            path,
-            directory,
-            temporaryPath,
-            Convert.ToBase64String(contentBytes),
-            createDirectories,
-            backup);
-
-        var output = await driver.ExecShellAsync(target.Id, script, "/bin/sh", ct);
-        if (IsWslcError(output))
-        {
-            return Wrap(
-                "write_container_file",
-                false,
-                output,
-                failure: new { reason = "write_failed", container = target.Name, containerId = target.Id, path });
-        }
-
-        if (!output.Contains(ContainerFileWriteOkMarker, StringComparison.Ordinal))
-        {
-            return Wrap(
-                "write_container_file",
-                false,
-                $"File write failed inside container '{target.Name}'. Runtime output: {SafeDisplayValue(output)}",
-                guidance: "Confirm the target directory exists (or pass createDirectories=true) and that the image provides /bin/sh, base64 and mv.",
-                failure: new { reason = "write_failed", container = target.Name, containerId = target.Id, path });
+            var isCommit = index == scripts.Count - 1;
+            if (isCommit && !output.Contains(ContainerFileWriteOkMarker, StringComparison.Ordinal))
+            {
+                return Wrap(
+                    "write_container_file",
+                    false,
+                    $"File write failed inside container '{target.Name}'. Runtime output: {SafeDisplayValue(output)}",
+                    guidance: "Confirm the target directory exists (or pass createDirectories=true) and that the image provides /bin/sh, base64 and mv.",
+                    failure: new { reason = "write_failed", container = target.Name, containerId = target.Id, path });
+            }
         }
 
         var summary = JsonSerializer.Serialize(new

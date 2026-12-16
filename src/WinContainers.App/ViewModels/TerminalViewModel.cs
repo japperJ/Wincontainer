@@ -665,7 +665,7 @@ public partial class TerminalViewModel : ViewModelBase
         var rows = containers
             .Select(c => new[] { c.Name, c.Image, c.Status, c.Ports })
             .ToList();
-        return BuildTable(["NAME", "IMAGE", "STATUS", "PORTS"], rows);
+        return BuildTable(new[] { "NAME", "IMAGE", "STATUS", "PORTS" }, rows);
     }
 
     private static string BuildContainerCsv(List<ContainerCardData> containers)
@@ -689,7 +689,7 @@ public partial class TerminalViewModel : ViewModelBase
             })
             .ToList();
 
-        var table = BuildTable(["NAME", "CPU%", "MEM USAGE", "MEM%"], rows);
+        var table = BuildTable(new[] { "NAME", "CPU%", "MEM USAGE", "MEM%" }, rows);
         return $"{table}{Environment.NewLine}{Environment.NewLine}{DescribeRuntimeStats(stats)}";
     }
 

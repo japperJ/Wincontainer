@@ -42,9 +42,11 @@ available for the server-to-client prompt and its response.
 Summaries are made from safe identifiers only. Remove operations show the
 action and target. Redeploy shows the web container, replacement image, and
 counts or presence flags for optional settings. It never includes environment
-values, tar data, or complete volume mount strings. User-controlled display
-values are trimmed, control characters are removed, and long values are
-bounded.
+values, tar data, or complete volume mount strings. For `write_container_file`
+the summary reports the byte count, sanitized target path, content SHA-256,
+staged chunk count, and whether backup or directory creation was requested; it
+never includes file content. User-controlled display values are trimmed,
+control characters are removed, and long values are bounded.
 
 ### Client-owned approval prompt
 
