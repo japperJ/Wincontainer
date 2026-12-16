@@ -1,0 +1,96 @@
+using System.ComponentModel;
+using FluentAssertions;
+using WinContainers.Runtime;
+
+namespace WinContainers.Tests.Unit;
+
+public class WslcDriverErrorHandlingTests
+{
+    [Fact]
+    public async Task LoadImageAsync_ShouldRejectInvalidBase64()
+    {
+        var driver = new WslcDriver();
+
+        (await driver.LoadImageAsync(null, "not-base64", CancellationToken.None))
+            .Should().Be("Validation error: tarData is not valid base64.");
+    }
+
+    [Fact]
+    public void ExceedsEncodedBase64Limit_ShouldAccountForBase64ExpansionAndPadding()
+    {
+        WslcDriver.MaxImageBase64Chars.Should().Be(715827884);
+
+        WslcDriver.ExceedsEncodedBase64Limit("AAAA", 3).Should().BeFalse();
+        WslcDriver.ExceedsEncodedBase64Limit("AAAAA", 3).Should().BeTrue();
+        WslcDriver.ExceedsEncodedBase64Limit("AAAAAAAAA", 4).Should().BeTrue();
+    }
+
+    [Fact]
+    public void LoadImageAsync_ShouldCheckEncodedSizeBeforeDecoding()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.Runtime/WslcDriver.cs"));
+        var source = File.ReadAllText(path);
+
+        var sizeCheckIndex = source.IndexOf("ExceedsEncodedBase64Limit(base64, MaxImageTarBytes)", StringComparison.Ordinal);
+        var decodeIndex = source.IndexOf("Convert.FromBase64String(base64)", StringComparison.Ordinal);
+
+        sizeCheckIndex.Should().BeGreaterThanOrEqualTo(0);
+        decodeIndex.Should().BeGreaterThan(sizeCheckIndex);
+        source.Should().Contain("Validation error: tarData exceeds 512 MB after decoding.");
+        source.Should().Contain("decodedBytes.LongLength > MaxImageTarBytes");
+    }
+
+    [Fact]
+    public void FormatStartFailure_ShouldFormatWin32Exception()
+    {
+        var exception = new Win32Exception(2, "The system cannot find the file specified.");
+
+        WslcDriver.FormatStartFailure(exception)
+            .Should().Be($"wslc error (-1): {exception.Message}");
+    }
+
+    [Fact]
+    public void FormatStartFailure_ShouldFormatInvalidOperationException()
+    {
+        var exception = new InvalidOperationException("No process is associated with this object.");
+
+        WslcDriver.FormatStartFailure(exception)
+            .Should().Be("wslc error (-1): No process is associated with this object.");
+    }
+
+    [Fact]
+    public void RunAndCaptureAsync_ShouldConvertProcessStartFailuresButNotSwallowCancellation()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.Runtime/WslcDriver.cs"));
+        var source = File.ReadAllText(path);
+
+        var start = source.IndexOf("private static async Task<string> RunAndCaptureAsync", StringComparison.Ordinal);
+        var end = source.IndexOf("private static async Task<RunResult> RunAsync", StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0);
+        end.Should().BeGreaterThan(start);
+
+        var methodSource = source[start..end];
+        methodSource.Should().Contain("catch (Win32Exception ex)");
+        methodSource.Should().Contain("catch (InvalidOperationException ex)");
+        methodSource.Should().Contain("return FormatStartFailure(ex);");
+        methodSource.Should().Contain("catch (FileNotFoundException ex) when");
+        methodSource.Should().NotContain("OperationCanceledException");
+    }
+
+    [Fact]
+    public void ServiceHost_ShouldBoundMaxRequestBodySize()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.Service/Host/ServiceHost.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("private const long MaxImageLoadRequestBodyBytes = 768L * 1024 * 1024;");
+        source.Should().Contain("options.Limits.MaxRequestBodySize = MaxImageLoadRequestBodyBytes;");
+        source.Should().NotContain("options.Limits.MaxRequestBodySize = null;");
+    }
+}

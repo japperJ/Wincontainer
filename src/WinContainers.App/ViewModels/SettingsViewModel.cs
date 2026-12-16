@@ -277,7 +277,7 @@ public partial class SettingsViewModel : ViewModelBase
                 : UpdateService.StableChannel;
             PortText = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT") ?? "5123";
             TokenText = ServiceEndpointResolver.ResolveToken();
-            StatusText = $"Current endpoint: {ServiceEndpointResolver.Resolve()}";
+            StatusText = $"Current endpoint: {_serviceClient.BaseUrl}";
 
             AiProviderKind = string.Equals(settings.AiProviderKind, "Ollama", StringComparison.OrdinalIgnoreCase)
                 ? "Ollama"
@@ -315,7 +315,7 @@ public partial class SettingsViewModel : ViewModelBase
     {
         var port = string.IsNullOrWhiteSpace(PortText) ? "5123" : PortText.Trim();
         Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", port);
-        StatusText = $"Updated endpoint: {ServiceEndpointResolver.Resolve()}";
+        StatusText = $"Port saved. Restart WinContainers to apply endpoint {ServiceEndpointResolver.Resolve()}. Current endpoint: {_serviceClient.BaseUrl}";
     }
 
     public void ApplyToken()
@@ -327,7 +327,7 @@ public partial class SettingsViewModel : ViewModelBase
         settings.ApiToken = token;
         _settingsService.Save(settings);
 
-        StatusText = $"Updated endpoint: {ServiceEndpointResolver.Resolve()}";
+        StatusText = $"Token updated and takes effect immediately. Current endpoint: {_serviceClient.BaseUrl}";
     }
 
     public void SaveLoggingSettings()

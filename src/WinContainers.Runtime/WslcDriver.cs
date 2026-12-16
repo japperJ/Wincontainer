@@ -12,6 +12,7 @@ public sealed class WslcDriver : IWslcDriver
     private const int SlowTimeoutMs = 120000;
     private const int OutputCleanupTimeoutMs = 5000;
     private const long MaxImageTarBytes = 512L * 1024 * 1024;
+    internal const long MaxImageBase64Chars = ((MaxImageTarBytes + 2) / 3) * 4;
     public async Task<bool> IsAvailableAsync(CancellationToken ct)
     {
         try
@@ -79,6 +80,11 @@ public sealed class WslcDriver : IWslcDriver
         }
 
         var base64 = tarData!;
+        if (ExceedsEncodedBase64Limit(base64, MaxImageTarBytes))
+        {
+            return "Validation error: tarData exceeds 512 MB after decoding.";
+        }
+
         byte[] decodedBytes;
         try
         {
@@ -170,7 +176,15 @@ public sealed class WslcDriver : IWslcDriver
         }
         catch (FileNotFoundException ex) when (string.Equals(Path.GetFileName(ex.FileName), "wslc.exe", StringComparison.OrdinalIgnoreCase))
         {
-            return $"wslc error (-1): {ex.Message}";
+            return FormatStartFailure(ex);
+        }
+        catch (Win32Exception ex)
+        {
+            return FormatStartFailure(ex);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return FormatStartFailure(ex);
         }
 
         if (result.ExitCode != 0)
@@ -221,6 +235,12 @@ public sealed class WslcDriver : IWslcDriver
 
     private static bool IsValidTarPath(string tarPath) =>
         File.Exists(tarPath) && string.Equals(Path.GetExtension(tarPath), ".tar", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool ExceedsEncodedBase64Limit(string base64, long maxDecodedBytes) =>
+        base64.Length > ((maxDecodedBytes + 2) / 3) * 4;
+
+    internal static string FormatStartFailure(Exception ex) =>
+        $"wslc error (-1): {ex.Message}";
 
     private static void TryDeleteFile(string path)
     {

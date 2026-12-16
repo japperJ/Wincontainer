@@ -4,6 +4,7 @@ namespace WinContainers_App.Services;
 
 public interface IWslcServiceClient
 {
+    string BaseUrl { get; }
     Task<bool> IsHealthyAsync();
     Task<string> GetVersionAsync();
     Task<string> GetContainersAsync();

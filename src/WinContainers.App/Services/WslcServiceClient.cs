@@ -21,6 +21,8 @@ public sealed class WslcServiceClient : IWslcServiceClient
         _output = output;
     }
 
+    public string BaseUrl => _baseUrl;
+
     private void ApplyAuth(HttpRequestMessage request)
     {
         var token = ServiceEndpointResolver.ResolveToken();
