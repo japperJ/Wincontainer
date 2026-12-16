@@ -360,7 +360,8 @@ public class WincontainerTools
         {
             foreach (var entry in ports.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                if (PortBindingConverter.TryParse(entry, out _, out var containerPort, out _, out _)
+                if (PortBindingConverter.TryParse(entry, out _, out var containerPort, out var protocol, out _)
+                    && (string.IsNullOrWhiteSpace(protocol) || string.Equals(protocol, "tcp", StringComparison.OrdinalIgnoreCase))
                     && containerPort is >= 1 and <= 65535)
                 {
                     return containerPort;

@@ -94,6 +94,24 @@ public sealed class RunContainerHealthProbeTests
     }
 
     [Fact]
+    public async Task RunContainer_HealthProbe_SkipsUdpMappingsWhenSelectingHttpPort()
+    {
+        var driver = new ProbeRecordingDriver();
+
+        var response = await WincontainerTools.RunContainer(
+            "nginx:latest",
+            name: "probe-udp-skip-test",
+            ports: "5353:53/udp,8080:8080/tcp",
+            driver: driver,
+            ct: CancellationToken.None);
+
+        driver.ExecShellCalls.Should().ContainSingle();
+        driver.ExecShellCalls[0].Command.Should().Contain("http://127.0.0.1:8080/");
+        driver.ExecShellCalls[0].Command.Should().NotContain(":53/");
+        ReadHttpHealth(response).Should().Be("reachable");
+    }
+
+    [Fact]
     public async Task RunContainer_HealthProbe_DefaultsToPort80WhenNoPortsSupplied()
     {
         var driver = new ProbeRecordingDriver();

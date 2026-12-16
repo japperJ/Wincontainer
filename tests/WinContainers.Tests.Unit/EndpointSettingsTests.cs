@@ -45,8 +45,30 @@ public sealed class EndpointSettingsTests
 
         var methodSource = source.Substring(methodStart, methodEnd - methodStart);
         methodSource.Should().Contain("Environment.SetEnvironmentVariable(\"WINCONTAINERS_SERVICE_PORT\", port);");
+        methodSource.Should().Contain("settings.ApiPort = port;");
+        methodSource.Should().Contain("_settingsService.Save(settings);");
         methodSource.Should().Contain("Port saved. Restart WinContainers to apply endpoint {ServiceEndpointResolver.Resolve()}. Current endpoint: {_serviceClient.BaseUrl}");
         methodSource.Should().NotContain("Updated endpoint:");
+    }
+
+    [Fact]
+    public void AppSettings_ShouldPersistApiPort()
+    {
+        var settings = ReadAppSource("Services/AppSettings.cs");
+
+        settings.Should().Contain("public string? ApiPort { get; set; }");
+    }
+
+    [Fact]
+    public void AppStartup_ShouldApplyPersistedApiPortBeforeConstructingTheService()
+    {
+        var source = ReadAppSource("App.xaml.cs");
+
+        var applyIndex = source.IndexOf("Environment.SetEnvironmentVariable(\"WINCONTAINERS_SERVICE_PORT\", startupSettings.ApiPort);", StringComparison.Ordinal);
+        applyIndex.Should().BeGreaterThanOrEqualTo(0);
+        source.Should().Contain("if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(\"WINCONTAINERS_SERVICE_PORT\"))");
+        source.IndexOf("ServiceHost.Build(", StringComparison.Ordinal).Should().BeGreaterThan(applyIndex);
+        source.IndexOf("new MainWindow()", StringComparison.Ordinal).Should().BeGreaterThan(applyIndex);
     }
 
     [Fact]

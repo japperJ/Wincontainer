@@ -275,7 +275,9 @@ public partial class SettingsViewModel : ViewModelBase
             UpdateChannel = string.Equals(settings.UpdateChannel, UpdateService.BetaChannel, StringComparison.OrdinalIgnoreCase)
                 ? UpdateService.BetaChannel
                 : UpdateService.StableChannel;
-            PortText = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT") ?? "5123";
+            PortText = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT")
+                ?? settings.ApiPort
+                ?? "5123";
             TokenText = ServiceEndpointResolver.ResolveToken();
             StatusText = $"Current endpoint: {_serviceClient.BaseUrl}";
 
@@ -314,7 +316,21 @@ public partial class SettingsViewModel : ViewModelBase
     public void ApplyPort()
     {
         var port = string.IsNullOrWhiteSpace(PortText) ? "5123" : PortText.Trim();
+        if (!int.TryParse(port, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedPort)
+            || parsedPort is < 1 or > 65535)
+        {
+            StatusText = "Port must be a number between 1 and 65535.";
+            return;
+        }
+
+        port = parsedPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        PortText = port;
         Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", port);
+
+        var settings = _settingsService.Load();
+        settings.ApiPort = port;
+        _settingsService.Save(settings);
+
         StatusText = $"Port saved. Restart WinContainers to apply endpoint {ServiceEndpointResolver.Resolve()}. Current endpoint: {_serviceClient.BaseUrl}";
     }
 
