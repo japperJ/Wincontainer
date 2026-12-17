@@ -22,6 +22,7 @@ public sealed partial class AiPage : Page
         InitializeComponent();
         _viewModel = ViewModelLocator.AiViewModel;
         MessageList.ItemsSource = _viewModel.Messages;
+        SessionList.ItemsSource = _viewModel.Sessions;
 
         _viewModel.Messages.CollectionChanged += OnMessagesCollectionChanged;
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -118,6 +119,41 @@ public sealed partial class AiPage : Page
     }
 
     private void CopyButton_Click(object sender, RoutedEventArgs e) => _viewModel.CopyAsMarkdown();
+
+    private void SessionsButton_Click(object sender, RoutedEventArgs e)
+        => SessionsSplitView.IsPaneOpen = !SessionsSplitView.IsPaneOpen;
+
+    private async void SessionList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not ChatSessionItem session)
+        {
+            return;
+        }
+
+        SessionsSplitView.IsPaneOpen = false;
+        await _viewModel.SwitchSessionAsync(session.Id);
+        UpdateUiState();
+        RefreshMarkdown();
+    }
+
+    private async void NewSessionButton_Click(object sender, RoutedEventArgs e)
+    {
+        SessionsSplitView.IsPaneOpen = false;
+        await _viewModel.NewSessionAsync();
+        UpdateUiState();
+    }
+
+    private async void DeleteSessionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: ChatSessionItem session })
+        {
+            return;
+        }
+
+        await _viewModel.DeleteSessionAsync(session.Id);
+        UpdateUiState();
+        RefreshMarkdown();
+    }
 
     private async void SettingsButton_Click(object sender, RoutedEventArgs e) => await ShowSetupDialogAsync();
 

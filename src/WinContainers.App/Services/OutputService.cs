@@ -99,6 +99,7 @@ public sealed class OutputService : IOutputService, IApiRequestLogger
         }
 
         var suffix = string.IsNullOrWhiteSpace(outcome) ? string.Empty : $" -> {outcome}";
-        Write($"[MCP][Remote:{isRemote}] {methodInfo} from {remoteIp}{suffix}", LogLevel.Info);
+        var timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        Write($"[MCP][Remote:{isRemote}] {timestamp} {methodInfo} from {remoteIp}{suffix}", LogLevel.Info);
     }
 }

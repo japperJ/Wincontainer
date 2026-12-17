@@ -42,6 +42,7 @@ public class ContainerAgentTests
         result.Text.Should().Be("No containers need changes.");
         history.Should().NotContain(m => m.Role == ChatRole.System);
         history.Should().ContainSingle(m => m.Role == ChatRole.User);
+        history.Should().ContainSingle(m => m.Role == ChatRole.Assistant && m.Text == result.Text);
     }
 
     [Fact]
@@ -307,10 +308,12 @@ public class ContainerAgentTests
             client.EnqueueToolCall($"call-{i}", "list_containers");
         }
 
-        var result = await agent.RunTurnAsync(new List<ChatMessage>(), "Do it forever.", CancellationToken.None);
+        var history = new List<ChatMessage>();
+        var result = await agent.RunTurnAsync(history, "Do it forever.", CancellationToken.None);
 
         result.Text.Should().Contain("maximum number of steps");
         client.CallCount.Should().BeLessThanOrEqualTo(12);
+        history.Should().ContainSingle(m => m.Role == ChatRole.Assistant && m.Text == result.Text);
     }
 
     [Fact]
@@ -326,10 +329,12 @@ public class ContainerAgentTests
         }
         client.EnqueueText("I collected the information you asked for.");
 
-        var result = await agent.RunTurnAsync(new List<ChatMessage>(), "Do it forever.", CancellationToken.None);
+        var history = new List<ChatMessage>();
+        var result = await agent.RunTurnAsync(history, "Do it forever.", CancellationToken.None);
 
         result.Text.Should().Be("I collected the information you asked for.");
         client.CallCount.Should().Be(11);
+        history.Should().ContainSingle(m => m.Role == ChatRole.Assistant && m.Text == result.Text);
     }
 
     [Fact]

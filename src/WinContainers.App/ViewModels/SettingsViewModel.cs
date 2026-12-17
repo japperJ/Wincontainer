@@ -4,6 +4,7 @@ using WinContainers.Core.Models;
 using WinContainers_App.Services;
 using LogLevel = WinContainers_App.Services.LogLevel;
 using Velopack;
+using System.Collections.ObjectModel;
 
 namespace WinContainers_App.ViewModels;
 
@@ -14,6 +15,7 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly WslcUpdateService _wslcUpdateService;
     private readonly IWslcServiceClient _serviceClient;
     private readonly ChatHistoryStore _chatHistory;
+    private readonly StorageUsageService _storageUsage;
 
     private bool _isCheckingWslcUpdate;
     public bool IsCheckingWslcUpdate
@@ -251,13 +253,81 @@ public partial class SettingsViewModel : ViewModelBase
         set => SetProperty(ref _aiStatusText, value);
     }
 
-    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient, ChatHistoryStore chatHistory)
+    public ObservableCollection<TemplateCatalogSourceSetting> TemplateSources { get; } = [];
+
+    private string _templateSourceStatusText = "";
+    public string TemplateSourceStatusText
+    {
+        get => _templateSourceStatusText;
+        set => SetProperty(ref _templateSourceStatusText, value);
+    }
+
+    public ObservableCollection<StorageLocation> StorageLocations { get; } = [];
+
+    private bool _isMeasuringStorage;
+    public bool IsMeasuringStorage
+    {
+        get => _isMeasuringStorage;
+        private set => SetProperty(ref _isMeasuringStorage, value);
+    }
+
+    private string _storageSummaryText = "Storage has not been measured yet.";
+    public string StorageSummaryText
+    {
+        get => _storageSummaryText;
+        private set => SetProperty(ref _storageSummaryText, value);
+    }
+
+    private string _storageDetailText = "";
+    public string StorageDetailText
+    {
+        get => _storageDetailText;
+        private set => SetProperty(ref _storageDetailText, value);
+    }
+
+    private bool _storageWarningVisible;
+    public bool StorageWarningVisible
+    {
+        get => _storageWarningVisible;
+        private set => SetProperty(ref _storageWarningVisible, value);
+    }
+
+    private string _storageWarningTitle = "";
+    public string StorageWarningTitle
+    {
+        get => _storageWarningTitle;
+        private set => SetProperty(ref _storageWarningTitle, value);
+    }
+
+    private string _storageWarningMessage = "";
+    public string StorageWarningMessage
+    {
+        get => _storageWarningMessage;
+        private set => SetProperty(ref _storageWarningMessage, value);
+    }
+
+    private double _storageWarnFreeSpaceGb = StorageUsageService.DefaultWarnFreeSpaceGb;
+    public double StorageWarnFreeSpaceGb
+    {
+        get => _storageWarnFreeSpaceGb;
+        set => SetProperty(ref _storageWarnFreeSpaceGb, value);
+    }
+
+    private double _storageWarnStoreSizeGb = StorageUsageService.DefaultWarnStoreSizeGb;
+    public double StorageWarnStoreSizeGb
+    {
+        get => _storageWarnStoreSizeGb;
+        set => SetProperty(ref _storageWarnStoreSizeGb, value);
+    }
+
+    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient, ChatHistoryStore chatHistory, StorageUsageService storageUsage)
     {
         _output = output;
         _settingsService = settingsService;
         _wslcUpdateService = wslcUpdateService;
         _serviceClient = serviceClient;
         _chatHistory = chatHistory;
+        _storageUsage = storageUsage;
     }
 
     private bool _isLoading;
@@ -292,6 +362,22 @@ public partial class SettingsViewModel : ViewModelBase
             AiApiKey = settings.AiApiKey;
             AiConfirmDestructiveActions = settings.AiConfirmDestructiveActions;
             McpDestructiveConfirmationEnabled = settings.McpDestructiveConfirmationEnabled;
+            StorageWarnFreeSpaceGb = settings.StorageWarnFreeSpaceGb;
+            StorageWarnStoreSizeGb = settings.StorageWarnStoreSizeGb;
+
+            TemplateSources.Clear();
+            foreach (var source in settings.TemplateCatalogSources)
+            {
+                TemplateSources.Add(new TemplateCatalogSourceSetting
+                {
+                    Kind = string.Equals(source.Kind, "Folder", StringComparison.OrdinalIgnoreCase) ? "Folder" : "Http",
+                    Location = source.Location,
+                });
+            }
+
+            TemplateSourceStatusText = TemplateSources.Count == 0
+                ? "No extra Template Catalog sources configured."
+                : $"{TemplateSources.Count} extra Template Catalog source(s) configured.";
 
             try
             {
@@ -306,6 +392,8 @@ public partial class SettingsViewModel : ViewModelBase
                 VersionText = "WSLC: unavailable";
                 ServiceStatusText = "Failed to connect to WSLC service";
             }
+
+            await RefreshStorageAsync();
         }
         finally
         {
@@ -395,6 +483,61 @@ public partial class SettingsViewModel : ViewModelBase
         settings.McpDestructiveConfirmationEnabled = McpDestructiveConfirmationEnabled;
         _settingsService.Save(settings);
         AiStatusText = "AI assistant settings saved.";
+    }
+
+    public void AddTemplateSource(string kind, string location)
+    {
+        kind = string.Equals(kind, "Folder", StringComparison.OrdinalIgnoreCase) ? "Folder" : "Http";
+        location = (location ?? string.Empty).Trim();
+
+        if (string.IsNullOrWhiteSpace(location))
+        {
+            TemplateSourceStatusText = "Enter an HTTP(S) URL or folder path.";
+            return;
+        }
+
+        if (kind == "Http")
+        {
+            if (!Uri.TryCreate(location, UriKind.Absolute, out var uri)
+                || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                TemplateSourceStatusText = "Enter a valid HTTP(S) URL.";
+                return;
+            }
+        }
+        else if (!Path.IsPathFullyQualified(location))
+        {
+            TemplateSourceStatusText = "Enter a full folder path.";
+            return;
+        }
+
+        if (TemplateSources.Any(source =>
+                string.Equals(source.Kind, kind, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(source.Location, location, StringComparison.OrdinalIgnoreCase)))
+        {
+            TemplateSourceStatusText = "That source is already configured.";
+            return;
+        }
+
+        TemplateSources.Add(new TemplateCatalogSourceSetting { Kind = kind, Location = location });
+        SaveTemplateSources();
+        TemplateSourceStatusText = "Source added. Restart WinContainers to load it.";
+    }
+
+    public void RemoveTemplateSource(TemplateCatalogSourceSetting source)
+    {
+        if (!TemplateSources.Remove(source))
+            return;
+
+        SaveTemplateSources();
+        TemplateSourceStatusText = "Source removed. Restart WinContainers to apply.";
+    }
+
+    private void SaveTemplateSources()
+    {
+        var settings = _settingsService.Load();
+        settings.TemplateCatalogSources = [.. TemplateSources];
+        _settingsService.Save(settings);
     }
 
     public async Task CheckAppUpdateAsync()
@@ -526,5 +669,91 @@ public partial class SettingsViewModel : ViewModelBase
         {
             IsCheckingWslcUpdate = false;
         }
+    }
+
+    public async Task RefreshStorageAsync()
+    {
+        if (IsMeasuringStorage)
+        {
+            return;
+        }
+
+        IsMeasuringStorage = true;
+        try
+        {
+            var settings = _settingsService.Load();
+            var report = await _storageUsage.MeasureAsync(
+                settings.StorageWarnFreeSpaceGb,
+                settings.StorageWarnStoreSizeGb,
+                CancellationToken.None);
+            ApplyStorageReport(report);
+        }
+        catch (Exception ex)
+        {
+            StorageSummaryText = "WSLC storage could not be measured.";
+            StorageDetailText = ex.Message;
+            StorageWarningTitle = "WSLC storage";
+            StorageWarningMessage = $"Storage could not be measured: {ex.Message}";
+            StorageWarningVisible = true;
+        }
+        finally
+        {
+            IsMeasuringStorage = false;
+        }
+    }
+
+    public void ApplyStorageThresholds()
+    {
+        var settings = _settingsService.Load();
+        settings.StorageWarnFreeSpaceGb = ToThresholdGb(StorageWarnFreeSpaceGb);
+        settings.StorageWarnStoreSizeGb = ToThresholdGb(StorageWarnStoreSizeGb);
+        _settingsService.Save(settings);
+        StorageWarnFreeSpaceGb = settings.StorageWarnFreeSpaceGb;
+        StorageWarnStoreSizeGb = settings.StorageWarnStoreSizeGb;
+    }
+
+    private static int ToThresholdGb(double value)
+    {
+        if (!double.IsFinite(value) || value <= 0)
+        {
+            return 0;
+        }
+
+        return (int)Math.Min(int.MaxValue, Math.Round(value));
+    }
+
+    private void ApplyStorageReport(StorageUsageReport report)
+    {
+        StorageSummaryText = report.StoreMeasured
+            ? $"WSLC store: {report.StoreText}"
+            : "WSLC store: not found";
+
+        var detailParts = new List<string> { report.DriveText };
+        if (report.DriveRoot is not null)
+        {
+            detailParts.Add($"Drive {report.DriveRoot}");
+        }
+
+        if (report.WarnFreeBytes > 0)
+        {
+            detailParts.Add($"warn below {StorageSizeFormatter.Format(report.WarnFreeBytes)} free");
+        }
+
+        if (report.WarnStoreBytes > 0)
+        {
+            detailParts.Add($"warn above {StorageSizeFormatter.Format(report.WarnStoreBytes)} store");
+        }
+
+        StorageDetailText = string.Join(" · ", detailParts);
+
+        StorageLocations.Clear();
+        foreach (var location in report.Locations)
+        {
+            StorageLocations.Add(location);
+        }
+
+        StorageWarningTitle = report.WarningTitle;
+        StorageWarningMessage = report.WarningMessage;
+        StorageWarningVisible = report.HasWarning;
     }
 }

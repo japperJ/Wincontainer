@@ -84,7 +84,23 @@ public sealed partial class ImagesPage : Page
 
         var result = await ShowDialogAsync(dlg);
         if (result == ContentDialogResult.Primary)
-            await _viewModel.DeleteImageAsync(image);
+        {
+            try
+            {
+                await _viewModel.DeleteImageAsync(image);
+            }
+            catch (Exception ex)
+            {
+                var errDlg = new ContentDialog
+                {
+                    Title = "Delete failed",
+                    Content = ex.Message,
+                    CloseButtonText = "OK",
+                    XamlRoot = XamlRoot
+                };
+                await ShowDialogAsync(errDlg);
+            }
+        }
     }
 
     private async void DeleteSelectedImage_Click(object sender, RoutedEventArgs e)
@@ -103,7 +119,23 @@ public sealed partial class ImagesPage : Page
 
             var result = await ShowDialogAsync(dlg);
             if (result == ContentDialogResult.Primary)
-                await _viewModel.DeleteImageAsync(_viewModel.SelectedImage);
+            {
+                try
+                {
+                    await _viewModel.DeleteImageAsync(_viewModel.SelectedImage);
+                }
+                catch (Exception ex)
+                {
+                    var errDlg = new ContentDialog
+                    {
+                        Title = "Delete failed",
+                        Content = ex.Message,
+                        CloseButtonText = "OK",
+                        XamlRoot = XamlRoot
+                    };
+                    await ShowDialogAsync(errDlg);
+                }
+            }
         }
     }
 

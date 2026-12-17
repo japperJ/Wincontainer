@@ -39,6 +39,12 @@ public sealed class TemplateCatalogOptions
     public Func<string, CancellationToken, Task<string>>? FetchAsync { get; init; }
 
     /// <summary>
+    /// Additional catalog sources merged after the first-party entries. Entries are
+    /// deduplicated by template identity; first-party entries win on duplicates.
+    /// </summary>
+    public IReadOnlyList<TemplateCatalogSource> ExtraSources { get; init; } = [];
+
+    /// <summary>
     /// When false, loading from cache does not schedule a background refresh.
     /// </summary>
     public bool EnableBackgroundRefresh { get; init; } = true;

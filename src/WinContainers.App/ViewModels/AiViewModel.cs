@@ -28,7 +28,10 @@ public sealed class AiViewModel : ViewModelBase
 
     public ObservableCollection<object> Messages { get; } = [];
 
+    public ObservableCollection<ChatSessionItem> Sessions { get; } = [];
+
     private CancellationTokenSource? _cts;
+    private TaskCompletionSource? _turnCompleted;
     private AssistantChatMessage? _assistantBubble;
     private readonly Dictionary<string, StepCardMessage> _stepCards = new();
     private ThinkingChatMessage? _thinkingItem;
@@ -142,6 +145,17 @@ public sealed class AiViewModel : ViewModelBase
 
         IsInitialized = true;
         RefreshStatus();
+        _history.EnsureActiveSession();
+        LoadActiveSession();
+    }
+
+    /// <summary>Reloads the active session's messages and refreshes the sidebar.</summary>
+    private void LoadActiveSession()
+    {
+        Messages.Clear();
+        _stepCards.Clear();
+        _assistantBubble = null;
+        _thinkingItem = null;
 
         foreach (var record in _history.Load())
         {
@@ -155,7 +169,99 @@ public sealed class AiViewModel : ViewModelBase
             }
         }
 
+        RefreshSessionList();
         OnPropertyChanged(nameof(CanClear));
+    }
+
+    /// <summary>
+    /// Opens another session. An in-flight turn is cancelled first and its
+    /// completion awaited, so streamed text and the history save stay in the
+    /// session that started the turn.
+    /// </summary>
+    public async Task SwitchSessionAsync(string sessionId)
+    {
+        if (sessionId == _history.ActiveSessionId)
+        {
+            return;
+        }
+
+        await CancelCurrentTurnAsync();
+        _history.SetActiveSession(sessionId);
+        LoadActiveSession();
+    }
+
+    public async Task NewSessionAsync()
+    {
+        await CancelCurrentTurnAsync();
+        _history.CreateSession();
+        LoadActiveSession();
+    }
+
+    public async Task DeleteSessionAsync(string sessionId)
+    {
+        var isActive = sessionId == _history.ActiveSessionId;
+        if (isActive)
+        {
+            await CancelCurrentTurnAsync();
+        }
+
+        _history.DeleteSession(sessionId);
+
+        if (isActive)
+        {
+            LoadActiveSession();
+        }
+        else
+        {
+            RefreshSessionList();
+        }
+    }
+
+    private async Task CancelCurrentTurnAsync()
+    {
+        if (!IsBusy)
+        {
+            return;
+        }
+
+        CancelTurn();
+        var completion = _turnCompleted;
+        if (completion is not null)
+        {
+            await completion.Task;
+        }
+    }
+
+    private void RefreshSessionList()
+    {
+        var activeSessionId = _history.ActiveSessionId;
+        var sessions = _history.GetSessions();
+
+        for (var i = Sessions.Count - 1; i >= 0; i--)
+        {
+            if (!sessions.Any(s => s.Id == Sessions[i].Id))
+            {
+                Sessions.RemoveAt(i);
+            }
+        }
+
+        for (var i = 0; i < sessions.Count; i++)
+        {
+            var info = sessions[i];
+            var item = Sessions.FirstOrDefault(s => s.Id == info.Id);
+            if (item is null)
+            {
+                item = new ChatSessionItem(info.Id, info.Title, info.UpdatedUtc);
+                Sessions.Insert(Math.Min(i, Sessions.Count), item);
+            }
+            else
+            {
+                item.Title = info.Title;
+                item.UpdatedUtc = info.UpdatedUtc;
+            }
+
+            item.IsActive = info.Id == activeSessionId;
+        }
     }
 
     public void RefreshStatus()
@@ -188,8 +294,9 @@ public sealed class AiViewModel : ViewModelBase
         var history = BuildHistory();
         Messages.Add(new UserChatMessage(text));
 
-        IsBusy = true;
         _cts = new CancellationTokenSource();
+        _turnCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IsBusy = true;
 
         ContainerAgent agent;
         try
@@ -202,6 +309,8 @@ public sealed class AiViewModel : ViewModelBase
             AddSystemMessage($"The AI assistant could not start: {ex.Message}");
             _cts.Dispose();
             _cts = null;
+            _turnCompleted?.TrySetResult();
+            _turnCompleted = null;
             IsBusy = false;
             return;
         }
@@ -231,6 +340,8 @@ public sealed class AiViewModel : ViewModelBase
         {
             _cts?.Dispose();
             _cts = null;
+            _turnCompleted?.TrySetResult();
+            _turnCompleted = null;
             IsBusy = false;
         }
     }
@@ -249,6 +360,7 @@ public sealed class AiViewModel : ViewModelBase
         _assistantBubble = null;
         _thinkingItem = null;
         _history.Save([]);
+        RefreshSessionList();
         OnPropertyChanged(nameof(CanClear));
     }
 
@@ -516,6 +628,7 @@ public sealed class AiViewModel : ViewModelBase
             .Select(m => new ChatRecord(m.Role == ChatRole.User ? "user" : "assistant", m.Text!))
             .ToList();
         _history.Save(records);
+        RefreshSessionList();
     }
 
     private static string BuildStatusText(AiProviderConfig config)

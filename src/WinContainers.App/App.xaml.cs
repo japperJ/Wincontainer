@@ -41,6 +41,7 @@ public partial class App : Application
 
         services.AddSingleton<IOutputService>(_ => OutputService.Instance);
         services.AddSingleton<AppSettingsService>();
+        services.AddSingleton<StorageUsageService>();
         services.AddSingleton<INavigationService, NavigationService>();
         services.AddSingleton<IDialogService>(sp =>
             new DialogService(() => (_window as MainWindow)?.Content?.XamlRoot));
@@ -64,15 +65,8 @@ public partial class App : Application
         services.AddSingleton<TemplateCatalogService>(sp =>
         {
             var output = sp.GetRequiredService<IOutputService>();
-            return new TemplateCatalogService(new TemplateCatalog(new TemplateCatalogOptions
-            {
-                Log = (message, level) => output.Write(message, level switch
-                {
-                    TemplateCatalogLogLevel.Warning => WinContainers_App.Services.LogLevel.Warning,
-                    TemplateCatalogLogLevel.Error => WinContainers_App.Services.LogLevel.Error,
-                    _ => WinContainers_App.Services.LogLevel.Info,
-                }),
-            }));
+            var settings = sp.GetRequiredService<AppSettingsService>().Load();
+            return new TemplateCatalogService(new TemplateCatalog(CreateTemplateCatalogOptions(settings, output)));
         });
         services.AddSingleton<WslcUpdateService>(sp =>
         {
@@ -130,6 +124,18 @@ public partial class App : Application
     }
 
     public Window? GetMainWindow() => _window;
+
+    private static TemplateCatalogOptions CreateTemplateCatalogOptions(AppSettings settings, IOutputService output) =>
+        new()
+        {
+            ExtraSources = settings.TemplateCatalogSources.Select(source => source.ToCatalogSource()).ToList(),
+            Log = (message, level) => output.Write(message, level switch
+            {
+                TemplateCatalogLogLevel.Warning => WinContainers_App.Services.LogLevel.Warning,
+                TemplateCatalogLogLevel.Error => WinContainers_App.Services.LogLevel.Error,
+                _ => WinContainers_App.Services.LogLevel.Info,
+            }),
+        };
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
@@ -210,7 +216,7 @@ public partial class App : Application
                     ServiceEndpointResolver.SetToken(settings.ApiToken);
                 }
 
-                ServiceHost.Build([], OutputService.Instance).Run();
+                ServiceHost.Build([], OutputService.Instance, templateCatalogOptions: CreateTemplateCatalogOptions(settings, OutputService.Instance)).Run();
             }
             catch (Exception ex)
             {

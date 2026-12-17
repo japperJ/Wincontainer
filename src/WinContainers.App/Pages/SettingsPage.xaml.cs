@@ -60,6 +60,12 @@ public sealed partial class SettingsPage : Page
             AiKeyBox.Password = _viewModel.AiApiKey ?? string.Empty;
             AiConfirmToggle.IsOn = _viewModel.AiConfirmDestructiveActions;
             AiStatusText.Text = _viewModel.AiStatusText;
+            TemplateSourcesList.ItemsSource = _viewModel.TemplateSources;
+            TemplateSourceStatusText.Text = _viewModel.TemplateSourceStatusText;
+            StorageLocationsList.ItemsSource = _viewModel.StorageLocations;
+            StorageFreeWarnBox.Value = _viewModel.StorageWarnFreeSpaceGb;
+            StorageStoreWarnBox.Value = _viewModel.StorageWarnStoreSizeGb;
+            UpdateStorageDisplay();
             UpdateStatusDisplay();
         }
         finally
@@ -83,6 +89,34 @@ public sealed partial class SettingsPage : Page
         WslcUpdateStatusText.Text = _viewModel.WslcUpdateStatus;
         UpdateWslcButton.IsEnabled = _viewModel.WslcUpdateAvailable && !_viewModel.IsCheckingWslcUpdate;
         CheckWslcUpdateButton.IsEnabled = !_viewModel.IsCheckingWslcUpdate;
+    }
+
+    private void UpdateStorageDisplay()
+    {
+        StorageSummaryText.Text = _viewModel.StorageSummaryText;
+        StorageDetailText.Text = _viewModel.StorageDetailText;
+        StorageWarningBar.Title = _viewModel.StorageWarningTitle;
+        StorageWarningBar.Message = _viewModel.StorageWarningMessage;
+        StorageWarningBar.IsOpen = _viewModel.StorageWarningVisible;
+        RefreshStorageButton.IsEnabled = !_viewModel.IsMeasuringStorage;
+    }
+
+    private async void RefreshStorageButton_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshStorageButton.IsEnabled = false;
+        await _viewModel.RefreshStorageAsync();
+        UpdateStorageDisplay();
+    }
+
+    private async void ApplyStorageThresholdsButton_Click(object sender, RoutedEventArgs e)
+    {
+        _viewModel.StorageWarnFreeSpaceGb = StorageFreeWarnBox.Value;
+        _viewModel.StorageWarnStoreSizeGb = StorageStoreWarnBox.Value;
+        _viewModel.ApplyStorageThresholds();
+        StorageFreeWarnBox.Value = _viewModel.StorageWarnFreeSpaceGb;
+        StorageStoreWarnBox.Value = _viewModel.StorageWarnStoreSizeGb;
+        await _viewModel.RefreshStorageAsync();
+        UpdateStorageDisplay();
     }
 
     private void ApplyPortButton_Click(object sender, RoutedEventArgs e)
@@ -202,5 +236,26 @@ public sealed partial class SettingsPage : Page
         _viewModel.AiConfirmDestructiveActions = AiConfirmToggle.IsOn;
         _viewModel.SaveAiSettings();
         AiStatusText.Text = _viewModel.AiStatusText;
+    }
+
+    private void AddTemplateSourceButton_Click(object sender, RoutedEventArgs e)
+    {
+        var kind = (TemplateSourceKindBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "Http";
+        _viewModel.AddTemplateSource(kind, TemplateSourceLocationBox.Text);
+        if (_viewModel.TemplateSourceStatusText.StartsWith("Source added", StringComparison.Ordinal))
+        {
+            TemplateSourceLocationBox.Text = string.Empty;
+        }
+
+        TemplateSourceStatusText.Text = _viewModel.TemplateSourceStatusText;
+    }
+
+    private void RemoveTemplateSourceButton_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is TemplateCatalogSourceSetting source)
+        {
+            _viewModel.RemoveTemplateSource(source);
+            TemplateSourceStatusText.Text = _viewModel.TemplateSourceStatusText;
+        }
     }
 }

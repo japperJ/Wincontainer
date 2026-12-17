@@ -263,6 +263,7 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `stop_container` | Stop a running container |
 | `remove_container` | Delete a container — requires in-request human Allow/Deny elicitation (pass `force` to remove a running container) |
 | `exec_command` | Execute a command inside a running container |
+| `write_container_file` | Write or update a UTF-8 text file inside a running container — requires in-request human Allow/Deny elicitation. Inputs: `id`, absolute `path` (no `..` traversal), `content` (maximum 1 MiB), optional `createDirectories` and `backup`. Resolves the reference to exactly one running container, base64-encodes the content into a script-free write, stages a temporary file in the target directory and moves it into place, returning the container name and ID, path, bytes written and SHA-256. |
 | `get_container_logs` | Retrieve recent container logs |
 | `pull_image` | Pull an image from a registry |
 | `list_images` | List downloaded images |

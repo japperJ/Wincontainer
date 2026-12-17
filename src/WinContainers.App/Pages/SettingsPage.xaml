@@ -143,6 +143,101 @@
 
             <Border Padding="24" CornerRadius="16" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                 <StackPanel Spacing="12">
+                    <TextBlock Text="Template Sources" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBlock Text="Add extra HTTP(S) catalog URLs or local folders. First-party templates stay available and duplicate templates are ignored."
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               TextWrapping="Wrap" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <ComboBox x:Name="TemplateSourceKindBox" Header="Type" SelectedIndex="0" Width="180" VerticalAlignment="Bottom">
+                            <ComboBoxItem Content="HTTP(S) URL" Tag="Http" />
+                            <ComboBoxItem Content="Local folder" Tag="Folder" />
+                        </ComboBox>
+                        <TextBox x:Name="TemplateSourceLocationBox" Header="Source" PlaceholderText="https://example.com/templates.yaml or C:\templates" Width="360" />
+                        <Button x:Name="AddTemplateSourceButton" Content="Add" Click="AddTemplateSourceButton_Click" VerticalAlignment="Bottom" />
+                    </StackPanel>
+
+                    <ItemsControl x:Name="TemplateSourcesList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ColumnSpacing="8" Padding="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="80" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Kind}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Location}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    <Button Grid.Column="2" Content="Remove" Click="RemoveTemplateSourceButton_Click" AutomationProperties.Name="Remove template source" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock x:Name="TemplateSourceStatusText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="Source changes take effect after restarting WinContainers."
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <Border Padding="24" CornerRadius="16" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="WSLC Storage" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <TextBlock Text="Shows the size of the WSLC session store, related WSL disks, and the free space on the drive. The scan runs in the background and skips folders it cannot read."
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               TextWrapping="Wrap" />
+
+                    <InfoBar x:Name="StorageWarningBar"
+                             Severity="Warning"
+                             IsClosable="True"
+                             IsOpen="False"
+                             Title="WSLC storage needs attention" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock x:Name="StorageSummaryText" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                        <Button x:Name="RefreshStorageButton" Content="Refresh" Click="RefreshStorageButton_Click" />
+                    </StackPanel>
+                    <TextBlock x:Name="StorageDetailText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+
+                    <ItemsControl x:Name="StorageLocationsList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ColumnSpacing="12" Padding="0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="170" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="{Binding Label}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Path}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Path}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding SizeText}" />
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding DetailText}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <NumberBox x:Name="StorageFreeWarnBox" Header="Warn below free space (GB)" Minimum="0" Maximum="100000" SpinButtonPlacementMode="Compact" Width="220" />
+                        <NumberBox x:Name="StorageStoreWarnBox" Header="Warn above store size (GB)" Minimum="0" Maximum="100000" SpinButtonPlacementMode="Compact" Width="220" />
+                        <Button Content="Apply thresholds" Click="ApplyStorageThresholdsButton_Click" VerticalAlignment="Bottom" />
+                    </StackPanel>
+                    <TextBlock Text="Set a threshold to 0 to disable that warning."
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Border Padding="24" CornerRadius="16" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <StackPanel Spacing="12">
                     <TextBlock Text="Runtime Status" Style="{StaticResource SubtitleTextBlockStyle}" />
 
                      <Grid ColumnSpacing="12" RowSpacing="8">

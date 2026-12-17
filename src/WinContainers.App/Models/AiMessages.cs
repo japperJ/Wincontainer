@@ -153,3 +153,54 @@ public sealed class RetryWaitChatMessage : ObservableObject
 public sealed class ThinkingChatMessage
 {
 }
+
+/// <summary>One chat session row in the AI page sidebar.</summary>
+public sealed class ChatSessionItem : ObservableObject
+{
+    private string _title;
+    private DateTimeOffset _updatedUtc;
+    private bool _isActive;
+
+    public ChatSessionItem(string id, string title, DateTimeOffset updatedUtc)
+    {
+        Id = id;
+        _title = title;
+        _updatedUtc = updatedUtc;
+    }
+
+    public string Id { get; }
+
+    public string Title
+    {
+        get => _title;
+        set => SetProperty(ref _title, value);
+    }
+
+    public DateTimeOffset UpdatedUtc
+    {
+        get => _updatedUtc;
+        set
+        {
+            if (SetProperty(ref _updatedUtc, value))
+            {
+                OnPropertyChanged(nameof(UpdatedDisplay));
+            }
+        }
+    }
+
+    public string UpdatedDisplay => _updatedUtc.ToLocalTime().ToString("g");
+
+    public bool IsActive
+    {
+        get => _isActive;
+        set
+        {
+            if (SetProperty(ref _isActive, value))
+            {
+                OnPropertyChanged(nameof(ActiveVisibility));
+            }
+        }
+    }
+
+    public Visibility ActiveVisibility => _isActive ? Visibility.Visible : Visibility.Collapsed;
+}

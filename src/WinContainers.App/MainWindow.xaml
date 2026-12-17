@@ -42,14 +42,25 @@
                 <RowDefinition x:Name="BottomContentRow" Height="0" />
             </Grid.RowDefinitions>
 
-        <InfoBar Grid.Row="0"
-                 Grid.ColumnSpan="3"
-                 x:Name="AdminWarningBar"
-                 IsClosable="False"
-                 Severity="Warning"
-                 Title="Not running as Administrator"
-                 Message="Some features (e.g. WSLC operations) may require elevated privileges. Right-click the app and select 'Run as administrator' for full functionality."
-                 Visibility="Collapsed" />
+        <StackPanel Grid.Row="0" Grid.ColumnSpan="3">
+            <InfoBar x:Name="AdminWarningBar"
+                     IsClosable="False"
+                     Severity="Warning"
+                     Title="Not running as Administrator"
+                     Message="Some features (e.g. WSLC operations) may require elevated privileges. Right-click the app and select 'Run as administrator' for full functionality."
+                     Visibility="Collapsed" />
+
+            <InfoBar x:Name="StorageWarningBar"
+                     Severity="Warning"
+                     IsClosable="True"
+                     IsOpen="False"
+                     Title="WSLC storage needs attention"
+                     Visibility="Collapsed">
+                <InfoBar.ActionButton>
+                    <Button Content="Storage settings" Click="StorageWarningBar_ActionButton_Click" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
 
         <NavigationView
             x:Name="RootNavigation"

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using WinContainers.Core;
+using WinContainers.Runtime.Models;
 
 namespace WinContainers.Runtime;
 
@@ -42,7 +43,7 @@ public sealed class WslcDriver : IWslcDriver
         RunAndCaptureAsync(WslcCommands.ContainerStop(id), DefaultTimeoutMs, ct);
 
     public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ContainerRename(id, name), DefaultTimeoutMs, ct);
+        Task.FromResult("Container rename is not supported by WSLC.");
 
     public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default) =>
         RunAndCaptureAsync(WslcCommands.ContainerRemove(id, force), DefaultTimeoutMs, ct);
@@ -318,4 +319,104 @@ public sealed class WslcDriver : IWslcDriver
     }
 
     private readonly record struct RunResult(int ExitCode, string Stdout, string Stderr);
+}
+
+public sealed record WslcProcessStats(
+    int ProcessCount,
+    TimeSpan TotalCpuTime,
+    long WorkingSetBytes,
+    long PrivateMemoryBytes,
+    double? CpuPercent)
+{
+    public string CpuDisplay => CpuPercent is { } percent
+        ? $"{percent:0.0}%"
+        : $"{TotalCpuTime.TotalSeconds:0.0}s CPU time";
+
+    public string WorkingSetDisplay => ContainerStatsFormatter.FormatBytes(WorkingSetBytes);
+
+    public string PrivateMemoryDisplay => ContainerStatsFormatter.FormatBytes(PrivateMemoryBytes);
+
+    public string Summary =>
+        $"WSLC runtime-wide (not per container): CPU {CpuDisplay} · working set {WorkingSetDisplay} · private {PrivateMemoryDisplay} · {ProcessCount} wslc process(es) measured";
+}
+
+public static class WslcProcessStatsCollector
+{
+    internal static readonly TimeSpan DefaultCpuSampleWindow = TimeSpan.FromMilliseconds(500);
+
+    public static async Task<WslcProcessStats?> CaptureAsync(TimeSpan? cpuSampleWindow = null, CancellationToken ct = default)
+    {
+        var first = CaptureSnapshot();
+        if (first.ProcessCount == 0)
+            return null;
+
+        var window = cpuSampleWindow ?? DefaultCpuSampleWindow;
+        if (window > TimeSpan.Zero)
+            await Task.Delay(window, ct).ConfigureAwait(false);
+
+        var second = CaptureSnapshot();
+        if (second.ProcessCount == 0)
+            return null;
+
+        double? cpuPercent = null;
+        if (window > TimeSpan.Zero)
+        {
+            var cpuDelta = second.TotalCpuTime - first.TotalCpuTime;
+            if (cpuDelta < TimeSpan.Zero)
+                cpuDelta = TimeSpan.Zero;
+
+            var capacityMs = window.TotalMilliseconds * Environment.ProcessorCount;
+            if (capacityMs > 0)
+                cpuPercent = Math.Round(cpuDelta.TotalMilliseconds / capacityMs * 100, 1);
+        }
+
+        return new WslcProcessStats(
+            second.ProcessCount,
+            second.TotalCpuTime,
+            second.WorkingSetBytes,
+            second.PrivateMemoryBytes,
+            cpuPercent);
+    }
+
+    private static WslcProcessSnapshot CaptureSnapshot()
+    {
+        var count = 0;
+        var cpu = TimeSpan.Zero;
+        long workingSet = 0;
+        long privateMemory = 0;
+
+        foreach (var process in Process.GetProcesses())
+        {
+            using (process)
+            {
+                try
+                {
+                    if (!process.ProcessName.StartsWith("wslc", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var processCpu = process.TotalProcessorTime;
+                    var processWorkingSet = process.WorkingSet64;
+                    var processPrivateMemory = process.PrivateMemorySize64;
+
+                    count++;
+                    cpu += processCpu;
+                    workingSet += processWorkingSet;
+                    privateMemory += processPrivateMemory;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+                {
+                    // A process that exited or is protected has no readable metrics.
+                    Trace.WriteLine($"[WslcProcessStatsCollector] Skipping process metrics: {ex.Message}");
+                }
+            }
+        }
+
+        return new WslcProcessSnapshot(count, cpu, workingSet, privateMemory);
+    }
+
+    private readonly record struct WslcProcessSnapshot(
+        int ProcessCount,
+        TimeSpan TotalCpuTime,
+        long WorkingSetBytes,
+        long PrivateMemoryBytes);
 }
