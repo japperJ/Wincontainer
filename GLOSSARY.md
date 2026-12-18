@@ -74,3 +74,17 @@ _Avoid_: Verification script, health command
 **Template Provenance**:
 A non-secret record linking an installed workload to the exact **Installable Template**, catalog revision, and applied **Install Parameters** from which it was created.
 _Avoid_: Template history, install metadata
+
+## Privilege terms
+
+**Install-Time Elevation**:
+The administrator/UAC approvals requested only while installing or onboarding Wincontainer for WSL and WSLC prerequisites, or for a user-initiated, explicitly confirmed WSLC update. Wincontainer never runs with administrator privileges during normal operation.
+_Avoid_: admin mode, elevated session, run as administrator
+
+**Elevation-Derived Session**:
+The WSLC session store selected from the elevation level of the calling process: an elevated process uses `wslc-cli-admin-<user>`, a non-elevated process uses `wslc-cli-<user>`. Each session is an independent VHD-backed store, so containers created in one are not visible in the other.
+_Avoid_: admin session, user session
+
+**Elevated Installer Staging**:
+The administrator-owned staging directory under `%ProgramData%` used only by the installer, onboarding prerequisite helper, and consent-gated WSLC update to hand files to an elevated step. It is never used during normal application operation.
+_Avoid_: elevated cache, runtime staging

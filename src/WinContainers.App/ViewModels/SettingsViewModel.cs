@@ -660,6 +660,11 @@ public partial class SettingsViewModel : ViewModelBase
             _availableWslcUpdate = null;
             await LoadAsync();
         }
+        catch (OperationCanceledException)
+        {
+            WslcUpdateStatus = "Update cancelled.";
+            _output.Write(WslcUpdateStatus, LogLevel.Info);
+        }
         catch (Exception ex)
         {
             WslcUpdateStatus = $"WSLC update failed: {ex.Message}";

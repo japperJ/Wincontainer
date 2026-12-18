@@ -221,6 +221,21 @@ public sealed partial class SettingsPage : Page
 
     private async void UpdateWslcButton_Click(object sender, RoutedEventArgs e)
     {
+        var dialog = new ContentDialog
+        {
+            Title = "Update WSLC",
+            Content = "Updating WSLC runs an elevated installer and will request administrator approval. Continue?",
+            PrimaryButtonText = "Continue",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
         CheckWslcUpdateButton.IsEnabled = false;
         UpdateWslcButton.IsEnabled = false;
         await _viewModel.UpdateWslcAsync();

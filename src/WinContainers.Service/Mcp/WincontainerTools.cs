@@ -1085,7 +1085,7 @@ public class WincontainerTools
         if (hasPath == hasData)
             return "Validation error: provide exactly one of tarPath or tarData.";
 
-        var guidance = "Use tar save/load for portable deploy flow. Avoid bind mounts in admin session; prefer named volumes.";
+        var guidance = "Use tar save/load for portable deploy flow. Avoid bind mounts in the default session; prefer named volumes.";
         var result = await driver.LoadImageAsync(tarPath, tarData, ct);
         if (IsWslcError(result) && result.Contains("image", StringComparison.OrdinalIgnoreCase))
         {

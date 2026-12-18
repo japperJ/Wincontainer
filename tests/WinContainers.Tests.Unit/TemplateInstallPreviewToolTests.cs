@@ -417,6 +417,69 @@ public class TemplateInstallPreviewToolTests
     }
 
     [Fact]
+    public async Task PreviewTemplateInstall_ForAHostPortBelow1024_ShouldNotEmitThePrivilegedHostPortWarning()
+    {
+        var harness = new Harness();
+
+        var response = await harness.Preview(
+            "postgres",
+            Harness.Parameters("""{"port":"80"}"""));
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean()
+            .Should().BeTrue(envelope.RootElement.GetRawText());
+
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        var preview = result.RootElement;
+
+        var port = preview.GetProperty("service").GetProperty("ports").EnumerateArray().Single();
+        port.GetProperty("hostPort").GetInt32().Should().Be(80);
+        response.Should().NotContain("privileged_host_port");
+        preview.GetProperty("warnings").EnumerateArray().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void TemplateInstallPreviewFactory_ShouldPassCallerSuppliedWarningsThroughUnchanged()
+    {
+        var entry = InstallablePostgresEntry();
+        var snapshot = new TemplateCatalogSnapshot(CatalogIdentity, CatalogRevision, [entry]);
+        var evaluation = TemplateInstallValidator.Evaluate(snapshot, entry);
+        evaluation.IsInstallable.Should().BeTrue(evaluation.Reason);
+
+        var resolution = TemplateInstallParameterResolver.Resolve(
+            evaluation.Plan!,
+            Harness.Parameters("""{"port":"80"}"""));
+        resolution.IsSuccess.Should().BeTrue();
+
+        var callerWarnings = new[]
+        {
+            new TemplateInstallPreviewWarning("caller_warning_one", "First caller-supplied warning."),
+            new TemplateInstallPreviewWarning("caller_warning_two", "Second caller-supplied warning."),
+        };
+
+        var draft = TemplateInstallPreviewFactory.Create(
+            evaluation.Plan!,
+            resolution.Values,
+            new TemplateInstallPreviewCatalog(CatalogIdentity, CatalogRevision),
+            callerWarnings);
+
+        draft.Warnings.Should().Equal(callerWarnings);
+    }
+
+    [Fact]
+    public void TemplateInstallPreviewFactory_ShouldNotContainThePrivilegedHostPortWarning()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.Service/Templates/TemplateInstallPreviewFactory.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().NotContain("privileged_host_port");
+        source.Should().NotContain("PrivilegedPortWarnings");
+        source.Should().NotContain("may require elevation");
+    }
+
+    [Fact]
     public void Resolve_ReportsEveryMissingRequiredParameterInsteadOfDefaultingIt()
     {
         var plan = RequiredParametersPlan();

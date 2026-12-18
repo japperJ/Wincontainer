@@ -8,7 +8,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using Windows.Graphics;
 using WinContainers.AI;
 using WinContainers.Core;
@@ -42,8 +41,6 @@ public sealed partial class MainWindow : Window
     private int _storageWarnStoreSizeGb;
     private nint _mainHwnd;
 
-    public bool IsRunningAsAdmin { get; }
-
     public MainWindow()
     {
         InitializeComponent();
@@ -52,25 +49,14 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
 
-        var identity = WindowsIdentity.GetCurrent();
-        var principal = new WindowsPrincipal(identity);
-        IsRunningAsAdmin = principal.IsInRole(WindowsBuiltInRole.Administrator);
-
         _settingsService = App.Services.GetRequiredService<AppSettingsService>();
         _settings = _settingsService.Load();
+        ShowAdministratorSessionNoticeIfNeeded();
         _storageWarnFreeSpaceGb = _settings.StorageWarnFreeSpaceGb;
         _storageWarnStoreSizeGb = _settings.StorageWarnStoreSizeGb;
         _chatHistory = App.Services.GetRequiredService<ChatHistoryStore>();
         _settingsService.SettingsSaved += OnSettingsSaved;
         _ = MeasureStorageWarningAsync();
-
-        System.Diagnostics.Debug.WriteLine($"[MainWindow] IsRunningAsAdmin={IsRunningAsAdmin}");
-
-        if (!IsRunningAsAdmin)
-        {
-            AdminWarningBar.Visibility = Visibility.Visible;
-            AdminWarningBar.IsOpen = true;
-        }
 
         _navigation = ViewModelLocator.NavigationService;
         _output = ViewModelLocator.OutputService;
@@ -112,6 +98,30 @@ public sealed partial class MainWindow : Window
         });
 
         TrayService.Start();
+    }
+
+    private void ShowAdministratorSessionNoticeIfNeeded()
+    {
+        if (_settings.AdministratorSessionNoticeShown)
+        {
+            return;
+        }
+
+        if (!Directory.Exists(GetAdministratorSessionDirectory()))
+        {
+            return;
+        }
+
+        _settings.AdministratorSessionNoticeShown = true;
+        _settingsService.Save(_settings);
+        AdminSessionNoticeBar.Visibility = Visibility.Visible;
+        AdminSessionNoticeBar.IsOpen = true;
+    }
+
+    private static string GetAdministratorSessionDirectory()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(localAppData, "wslc", "sessions", $"wslc-cli-admin-{Environment.UserName}");
     }
 
     [DllImport("user32.dll")]

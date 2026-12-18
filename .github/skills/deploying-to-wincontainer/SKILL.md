@@ -8,11 +8,11 @@ description: Use when deploying websites, apps, or static sites as containers on
 ## Overview
 
 Wincontainer runs Windows Subsystem for Linux containers through `wslc`. The Wincontainer
-MCP and UI use the elevated admin session. A normal shell can create a separate session
-with a different image and container store.
+UI, in-process service, MCP server, and a normal non-elevated shell share the
+non-elevated default `wslc-cli-<user>` session.
 
-**Core rule:** containers must run in the elevated admin session to appear in the
-Wincontainer UI.
+**Core rule:** containers must run in the non-elevated default session to appear in the
+Wincontainer UI. Deployments should not elevate.
 
 ## Sessions
 
@@ -21,8 +21,8 @@ hard-code a name from another installation.
 
 | Invocation | Session name | Visible in Wincontainer |
 |---|---|---|
-| Elevated admin shell or MCP | The admin session name shown by WSLC | Yes |
-| Non-elevated shell | The non-elevated session name shown by WSLC | No |
+| Non-elevated shell, Wincontainer UI, or MCP | `wslc-cli-<user>` (non-elevated default) | Yes |
+| Elevated shell | `wslc-cli-admin-<user>` (old administrator store) | No |
 
 Check sessions:
 
@@ -30,34 +30,39 @@ Check sessions:
 & 'C:\Program Files\WSL\wslc.exe' system session list
 ```
 
-Use the session list from the current installation. The session used by the elevated
-admin shell or Wincontainer MCP is the one whose containers appear in the UI.
+Use the session list from the current installation. The non-elevated `wslc-cli-<user>`
+session is shared by Wincontainer and normal non-elevated shells, and its containers
+appear in the UI.
 
 ### Why elevation decides the session
 
-WSLC picks the session from the **elevation level of the calling process**. There is no
-`--session` flag on `wslc container list` or `wslc run` to override it. Each session is
-a separate VHD-backed store under `%LOCALAPPDATA%\wslc\sessions\`:
+WSLC picks the session from the **elevation level of the calling process**. Each session
+is an **Elevation-Derived Session** with its own VHD-backed store under
+`%LOCALAPPDATA%\wslc\sessions\`:
 
 | Calling process | Session directory |
 |---|---|
-| Elevated | `wslc-cli-admin-<user>` |
 | Non-elevated | `wslc-cli-<user>` |
+| Elevated | `wslc-cli-admin-<user>` |
 
-The two stores are independent and invisible to each other. A container created from a
-normal shell simply does not exist as far as the elevated Wincontainer UI is concerned —
-which is the root cause of "the site works locally but Wincontainer is empty."
+The two stores are independent and invisible to each other. A container created from an
+elevated shell lands in the `wslc-cli-admin-<user>` store and does not exist as far as
+the non-elevated Wincontainer UI is concerned — which is the root cause of "the site
+works locally but Wincontainer is empty."
 
-Elevation is needed for two separate reasons:
+`wslc --session <name>` exists and validates session names, but from a non-elevated
+process targeting the old administrator store `wslc-cli-admin-<user>` fails with
+`ERROR_ELEVATION_REQUIRED`. To reach old administrator-store containers, use an elevated
+shell with `wslc --session`:
 
-1. **Session identity** — container operations must land in the same session as the rest
-   of your tooling. This is a WSLC design constraint, not a Windows privilege need.
-2. **Privileged setup** — enabling WSL2 and installing the WSLC MSI require
-   administrator rights.
+```powershell
+& 'C:\Program Files\WSL\wslc.exe' --session "wslc-cli-admin-$env:USERNAME" container list -a
+```
 
-Docker Desktop avoids elevating its UI by putting privileged work in a LocalSystem
-service and running the engine unprivileged inside the WSL2 distro. Wincontainer runs
-its service in-process, so the app process itself carries the elevation today.
+Containers in the old administrator session store are not migrated and are not visible
+in Wincontainer. Wincontainer never elevates for container operations; elevation is
+needed only for install-time setup (enabling WSL2 and installing or updating the WSLC
+MSI during onboarding, and a user-confirmed WSLC update from Settings).
 
 ### Diagnosing session problems
 
@@ -70,7 +75,7 @@ Get-ChildItem "$env:LOCALAPPDATA\wslc\sessions"
 ```
 
 A session directory that holds a `swap.vhdx` but no `storage.vhdx` is a broken leftover
-from an interrupted first run. `wslc` at that elevation level then fails with:
+from an interrupted first run. `wslc` in that Elevation-Derived Session then fails with:
 
 ```text
 Cannot use '...\wslc\sessions\wslc-cli-<user>' as session storage because the directory is not empty
@@ -82,7 +87,7 @@ contains no `storage.vhdx` before removing it — that file is the container sto
 
 ## Deployment workflow
 
-1. Build the image from a normal shell:
+1. Build the image from a normal non-elevated shell:
 
    ```powershell
    & 'C:\Program Files\WSL\wslc.exe' build -t my-site:latest 'C:\path\to\site'
@@ -94,23 +99,21 @@ contains no `storage.vhdx` before removing it — that file is the container sto
    & 'C:\Program Files\WSL\wslc.exe' save my-site:latest -o "$env:TEMP\my-site.tar"
    ```
 
-3. Load the tar and run the container in the admin session.
+3. Load the tar and run the container in the same normal non-elevated shell:
 
-`wslc load` and `wslc run` do not count against the volume-mount limit. An elevated
-PowerShell command can load and run the image:
+   ```powershell
+   & 'C:\Program Files\WSL\wslc.exe' load -i "$env:TEMP\my-site.tar"
+   & 'C:\Program Files\WSL\wslc.exe' run --detach --name my-site -p 5230:80 my-site:latest
+   ```
 
-```powershell
-$script = "$env:TEMP\wslc-deploy.ps1"
-@'
-& 'C:\Program Files\WSL\wslc.exe' load -i 'C:\Users\me\AppData\Local\Temp\my-site.tar'
-& 'C:\Program Files\WSL\wslc.exe' run --detach --name my-site -p 5230:80 my-site:latest
-'@ | Set-Content $script
-Start-Process powershell.exe -ArgumentList '-ExecutionPolicy','Bypass','-File',"`"$script`"" -Verb RunAs -Wait
-```
+`wslc load` and `wslc run` do not count against the volume-mount limit. Because the
+non-elevated shell, the Wincontainer UI, and the MCP server share the `wslc-cli-<user>`
+session, the container appears in the UI without elevating.
 
-After the image is loaded in the admin session, the MCP `run_container` tool can run it.
-Pass `network="my-network"` when the container must communicate with other containers
-on a named WSLC network. Create or list the network first with the network MCP tools.
+After the image is loaded in the non-elevated session, the MCP `run_container` tool can
+run it. Pass `network="my-network"` when the container must communicate with other
+containers on a named WSLC network. Create or list the network first with the network MCP
+tools.
 
 ## MCP image import
 
@@ -153,13 +156,13 @@ Limits and lifecycle:
 
 ## Verification
 
-Check the admin session:
+Check the non-elevated default session:
 
 ```text
 Wincontainer-list_containers
 ```
 
-or:
+or, from a normal non-elevated shell:
 
 ```powershell
 & 'C:\Program Files\WSL\wslc.exe' container list
@@ -175,9 +178,9 @@ Invoke-WebRequest -Uri 'http://localhost:5230' -UseBasicParsing
 
 | Problem | Fix |
 |---|---|
-| Site works locally but Wincontainer is empty | The container is in the non-elevated session. Load and run it in the admin session. |
+| Site works locally but Wincontainer is empty | The container is in a different Elevation-Derived Session. Run it from a normal non-elevated shell so it lands in `wslc-cli-<user>`. Containers in the old administrator store `wslc-cli-admin-<user>` are not migrated and are not shown; they can only be reached from an elevated shell with `wslc --session`. |
 | `Cannot use ... as session storage because the directory is not empty` | A stale session directory is missing `storage.vhdx`. Remove it so WSLC recreates the session. |
-| `Too many volumes have been mounted (limit: 15)` | Build in a normal shell, then use `save`, elevated `load`, and `run`. |
-| MCP reports `Image not found` | Load the image into the admin session first, or use `pull_image` for a public image. |
+| `Too many volumes have been mounted (limit: 15)` | Build in a normal non-elevated shell, then use `save`, `load`, and `run` in that non-elevated session. |
+| MCP reports `Image not found` | Load the image into the non-elevated `wslc-cli-<user>` session first, or use `pull_image` for a public image. |
 | Host bind mount consumes the limit | Bake site files into the image with a Dockerfile. |
 | Upload ID is rejected | Extract the `uploadId` property from the start response. |

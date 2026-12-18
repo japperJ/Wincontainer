@@ -247,7 +247,7 @@ public class RuntimeContractTests
     {
         var path = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
-            "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
+            "../../../../../src/WinContainers.App/Services/ElevatedCommandRunner.cs"));
         var source = File.ReadAllText(path);
 
         source.Should().Contain("var invocationDir = Path.Combine");
@@ -327,7 +327,7 @@ public class RuntimeContractTests
 
         source.Should().Contain("\"wsl --update\"");
         source.Should().Contain("\"wsl --install --no-distribution\"");
-        source.Should().Contain("await RunElevatedCommandAsync(");
+        source.Should().Contain("await ElevatedCommandRunner.RunAsync(");
         source.Should().Contain("await CheckWsl2Async();");
         source.Should().Contain("await RecheckWsl2Async();");
         source.Should().Contain("await RecheckWslcAsync();");

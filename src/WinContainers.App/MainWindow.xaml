@@ -43,11 +43,11 @@
             </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Grid.ColumnSpan="3">
-            <InfoBar x:Name="AdminWarningBar"
-                     IsClosable="False"
-                     Severity="Warning"
-                     Title="Not running as Administrator"
-                     Message="Some features (e.g. WSLC operations) may require elevated privileges. Right-click the app and select 'Run as administrator' for full functionality."
+            <InfoBar x:Name="AdminSessionNoticeBar"
+                     IsClosable="True"
+                     Severity="Informational"
+                     Title="Containers from the administrator session store are not shown"
+                     Message="Containers created while WinContainers ran elevated remain in the administrator session store and are not shown by the non-elevated app. Nothing was deleted."
                      Visibility="Collapsed" />
 
             <InfoBar x:Name="StorageWarningBar"

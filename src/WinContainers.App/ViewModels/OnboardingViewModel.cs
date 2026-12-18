@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using WinContainers.Core;
 using WinContainers.Runtime;
 using WinContainers_App.Services;
@@ -323,7 +322,7 @@ public partial class OnboardingViewModel : ViewModelBase
         var succeeded = false;
         try
         {
-            var result = await RunElevatedCommandAsync(
+            var result = await ElevatedCommandRunner.RunAsync(
                 flow.ElevatedStart +
                 "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User'); " +
                 $"{flow.Command}; $wslExitCode = $LASTEXITCODE; " +
@@ -392,7 +391,7 @@ public partial class OnboardingViewModel : ViewModelBase
 
         try
         {
-            var result = await RunElevatedCommandAsync(
+            var result = await ElevatedCommandRunner.RunAsync(
                  ElevatedInstallerStaging.PrepareScript +
                  $"$url = '{EscapePowerShellString(release.DownloadUrl)}'; " +
                  "$path = Join-Path $stageDir 'wslc.msi'; " +
@@ -563,108 +562,6 @@ public partial class OnboardingViewModel : ViewModelBase
 
         var output = string.IsNullOrEmpty(stderr) ? stdout : $"{stdout}\n{stderr}";
         return (process.ExitCode, output.Trim());
-    }
-
-    private static async Task<(int ExitCode, string Output)> RunElevatedCommandAsync(string command, int timeoutSeconds)
-    {
-        var scriptDir = Path.Combine(Path.GetTempPath(), "WinContainers");
-        var runId = Guid.NewGuid().ToString("N");
-        var invocationDir = Path.Combine(scriptDir, $"elevated-{runId}");
-        Directory.CreateDirectory(invocationDir);
-        var logPath = Path.Combine(invocationDir, "output.log");
-
-        try
-        {
-            var escapedLogPath = EscapePowerShellString(logPath);
-            var encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
-            var launcher = "$ErrorActionPreference = 'Stop'; " +
-                "try {\n" +
-            $"    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '{encodedScript}' *> '{escapedLogPath}'\n" +
-                "    exit $LASTEXITCODE\n" +
-            "} catch {\n" +
-            $"    $_ | Out-File -FilePath '{escapedLogPath}' -Append\n" +
-            "    exit 1\n" +
-            "}\n";
-            var encodedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(launcher));
-
-            var elevatedCommand = $"$launcher = '{encodedLauncher}'; try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$launcher) -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ $_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1223 }}";
-
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            startInfo.ArgumentList.Add("-NoProfile");
-            startInfo.ArgumentList.Add("-NonInteractive");
-            startInfo.ArgumentList.Add("-ExecutionPolicy");
-            startInfo.ArgumentList.Add("Bypass");
-            startInfo.ArgumentList.Add("-Command");
-            startInfo.ArgumentList.Add(elevatedCommand);
-
-            using var process = new Process { StartInfo = startInfo };
-
-            process.Start();
-
-            var stdoutTask = process.StandardOutput.ReadToEndAsync();
-            var stderrTask = process.StandardError.ReadToEndAsync();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-                await Task.WhenAll(stdoutTask, stderrTask);
-            }
-            catch (OperationCanceledException)
-            {
-            try
-            {
-                if (!process.HasExited)
-                    process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException ex)
-            {
-                Debug.WriteLine($"[Onboarding] Elevated timed-out process already exited: {ex.Message}");
-            }
-            catch (System.ComponentModel.Win32Exception ex)
-            {
-                Debug.WriteLine($"[Onboarding] Failed to kill elevated timed-out process: {ex.Message}");
-            }
-
-            return (-1, $"Command timed out after {timeoutSeconds} seconds.");
-            }
-
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            var logOutput = File.Exists(logPath) ? await File.ReadAllTextAsync(logPath) : "";
-            var combined = string.IsNullOrWhiteSpace(logOutput)
-                ? (string.IsNullOrEmpty(stderr) ? stdout : $"{stdout}\n{stderr}")
-                : logOutput;
-
-            return (process.ExitCode, combined.Trim());
-        }
-        finally
-        {
-            TryDeleteTempDirectory(invocationDir);
-        }
-    }
-
-    private static void TryDeleteTempDirectory(string path)
-    {
-        try
-        {
-            Directory.Delete(path, recursive: true);
-        }
-        catch (IOException ex)
-        {
-            Debug.WriteLine($"[Onboarding] Failed to delete temp directory '{path}': {ex.Message}");
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            Debug.WriteLine($"[Onboarding] No permission to delete temp directory '{path}': {ex.Message}");
-        }
     }
 
     private static string EscapePowerShellString(string value) =>
