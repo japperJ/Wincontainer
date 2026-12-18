@@ -18,7 +18,7 @@ A focused Windows desktop manager for containers running through Microsoft's WSL
 ## Requirements
 
 - Windows 11.
-- WSL2 and virtualization enabled.
+- WSL 2.9.3 or higher with virtualization enabled (run `wsl --update` to update WSL).
 - WSLC (`wslc.exe`) for container operations.
 - Administrator approval when installing WSL2 or WSLC.
 

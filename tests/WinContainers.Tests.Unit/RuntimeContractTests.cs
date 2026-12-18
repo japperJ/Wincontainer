@@ -273,6 +273,69 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void OnboardingViewModel_ShouldGateContinueOnParsedWslVersion()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().NotContain("Default Version: 2");
+        source.Should().Contain("WslVersionParser");
+        source.Should().Contain("WslVersionParser.MinimumVersion");
+        source.Should().NotContain("2.9.3");
+        source.Should().Contain("wsl --update");
+        source.Should().Contain("WSL not installed");
+        source.Should().Contain("Could not determine WSL version");
+        source.Should().Contain("wsl --version");
+        source.Should().Contain("wsl --status");
+        source.Should().Contain("IsWslInstalledAsync");
+    }
+
+    [Fact]
+    public void OnboardingViewModel_ShouldSwitchWslActionBetweenInstallAndUpdate()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("Wsl2UpdateRequired = false");
+        source.Should().Contain("Wsl2UpdateRequired = true");
+        source.Should().NotContain("OnPropertyChanged(nameof(Wsl2ActionLabel))");
+        source.Should().Contain("public string Wsl2ActionLabel => Wsl2UpdateRequired ? \"Update\" : \"Install\";");
+    }
+
+    [Fact]
+    public void OnboardingPage_ShouldRenderWslActionLabelFromViewModel()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/OnboardingPage.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("InstallWsl2Button.Content = _viewModel.Wsl2ActionLabel;");
+    }
+
+    [Fact]
+    public void OnboardingViewModel_ShouldRunElevatedWslUpdateAndRecheckAfterAction()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("\"wsl --update\"");
+        source.Should().Contain("\"wsl --install --no-distribution\"");
+        source.Should().Contain("await RunElevatedCommandAsync(");
+        source.Should().Contain("await CheckWsl2Async();");
+        source.Should().Contain("await RecheckWsl2Async();");
+        source.Should().Contain("await RecheckWslcAsync();");
+        source.Should().Contain("$wslExitCode = $LASTEXITCODE");
+        source.Should().Contain("exit $wslExitCode");
+    }
+
+    [Fact]
     public void WslcUpdateService_ShouldIgnorePrereleasesAndMatchAssetsExactly()
     {
         var path = Path.GetFullPath(Path.Combine(
@@ -1001,6 +1064,107 @@ public class RuntimeContractTests
     public void WslcVersionFormatter_ShouldExtractWslcVersion()
     {
         WslcVersionFormatter.Format("wslc 2.9.4.0").Should().Be("2.9.4.0");
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldExposeMinimumVersion()
+    {
+        WslVersionParser.MinimumVersion.Should().Be(new Version(2, 9, 3));
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldAcceptSupportedVersions()
+    {
+        const string minimumOutput = """
+            WSL version: 2.9.3
+            Kernel version: 6.6.87.2-1
+            """;
+        const string newerOutput = """
+            WSL version: 2.9.3.0
+            Kernel version: 6.6.87.2-1
+            """;
+
+        WslVersionParser.Parse(minimumOutput).Should().Be(new Version(2, 9, 3));
+        WslVersionParser.IsSupported(WslVersionParser.Parse(minimumOutput)).Should().BeTrue();
+        WslVersionParser.Parse(newerOutput).Should().Be(new Version(2, 9, 3, 0));
+        WslVersionParser.IsSupported(WslVersionParser.Parse(newerOutput)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldRejectTooOldVersion()
+    {
+        const string output = """
+            WSL version: 2.1.5.0
+            Kernel version: 5.15.153.1
+            """;
+
+        WslVersionParser.Parse(output).Should().Be(new Version(2, 1, 5, 0));
+        WslVersionParser.IsSupported(WslVersionParser.Parse(output)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldParseFourPartVersion()
+    {
+        WslVersionParser.Parse("WSL version: 2.9.3.0").Should().Be(new Version(2, 9, 3, 0));
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldParseLocalizedOutputWhoseLineBeginsWithWsl()
+    {
+        const string output = """
+            WSL 版本: 2.9.3.0
+            内核版本: 6.6.87.2-1
+            """;
+
+        WslVersionParser.Parse(output).Should().Be(new Version(2, 9, 3, 0));
+        WslVersionParser.IsSupported(WslVersionParser.Parse(output)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldNotTreatWslgAsWslLabel()
+    {
+        const string output = """
+            WSLg version: 1.0.66
+            WSL version: 2.9.3.0
+            """;
+
+        WslVersionParser.Parse(output).Should().Be(new Version(2, 9, 3, 0));
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldPreferWslLabeledVersionOverEarlierTokens()
+    {
+        const string output = """
+            Kernel version: 6.6.87.2-1
+            WSL version: 2.9.3.0
+            Windows version: 10.0.26100.3916
+            """;
+
+        WslVersionParser.Parse(output).Should().Be(new Version(2, 9, 3, 0));
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldFallBackToFirstSemanticVersionToken()
+    {
+        WslVersionParser.Parse("Installed runtime version: 2.9.4.0").Should().Be(new Version(2, 9, 4, 0));
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldNotParseHelpOrUnparseableOutput()
+    {
+        WslVersionParser.Parse("Usage: wsl.exe [Argument] [Options...]").Should().BeNull();
+        WslVersionParser.Parse("Invalid command line option: --version").Should().BeNull();
+        WslVersionParser.IsSupported(WslVersionParser.Parse("Usage: wsl.exe [Argument] [Options...]")).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void WslVersionParser_ShouldNotParseEmptyInput(string? output)
+    {
+        WslVersionParser.Parse(output).Should().BeNull();
+        WslVersionParser.IsSupported(WslVersionParser.Parse(output)).Should().BeFalse();
     }
 
     [Fact]
