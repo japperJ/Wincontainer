@@ -29,12 +29,7 @@ public static class WslVersionParser
         foreach (var line in lines)
         {
             var trimmed = TrimLine(line);
-            if (!trimmed.StartsWith("WSL", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (trimmed.Length > 3 && char.IsLetterOrDigit(trimmed[3]))
+            if (!HasWslLabel(trimmed))
             {
                 continue;
             }
@@ -56,10 +51,19 @@ public static class WslVersionParser
         return null;
     }
 
-    public static bool IsSupported(string? versionOutput) => IsSupported(Parse(versionOutput));
-
     public static bool IsSupported(Version? version) =>
         version is not null && version >= MinimumVersion;
+
+    private static bool HasWslLabel(string line)
+    {
+        const string label = "WSL";
+        if (!line.StartsWith(label, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return line.Length == label.Length || !char.IsLetterOrDigit(line[label.Length]);
+    }
 
     private static bool TryParseFirstVersion(string line, out Version? version)
     {
