@@ -124,17 +124,32 @@ public partial class OnboardingViewModel : ViewModelBase
     {
         try
         {
-            var result = await RunPowerShellCommandAsync("wsl --status");
+            if (string.IsNullOrEmpty(RuntimeTools.ResolveExecutablePath("wsl")))
+            {
+                Wsl2Available = false;
+                Wsl2Status = "WSL not installed";
+                return;
+            }
+
+            var result = await RunPowerShellCommandAsync("wsl --version");
             var output = NormalizeCommandOutput(result.Output);
-            Wsl2Available = result.ExitCode == 0 && output.Contains("Default Version: 2", StringComparison.OrdinalIgnoreCase);
+            var version = result.ExitCode == 0 ? WslVersionParser.Parse(output) : null;
+            if (version is null)
+            {
+                Wsl2Available = false;
+                Wsl2Status = "Could not determine WSL version — update WSL";
+                return;
+            }
+
+            Wsl2Available = WslVersionParser.IsSupported(version);
             Wsl2Status = Wsl2Available
-                ? "WSL2 is installed and configured"
-                : $"WSL2 is not installed or not configured as default ({output})";
+                ? $"WSL {version} detected"
+                : $"WSL {version} is older than 2.9.3 — update required (run wsl --update)";
         }
         catch
         {
             Wsl2Available = false;
-            Wsl2Status = "WSL2 is not available";
+            Wsl2Status = "Could not determine WSL version — update WSL";
         }
     }
 
