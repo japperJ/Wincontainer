@@ -35,6 +35,7 @@ public sealed partial class OnboardingPage : Page
 
         // WSL2
         Wsl2Status.Text = _viewModel.Wsl2Status;
+        InstallWsl2Button.Content = _viewModel.Wsl2ActionLabel;
         if (_viewModel.Wsl2Available)
         {
             Wsl2Icon.Visibility = Visibility.Visible;
