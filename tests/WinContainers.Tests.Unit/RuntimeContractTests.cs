@@ -288,6 +288,8 @@ public class RuntimeContractTests
         source.Should().Contain("WSL not installed");
         source.Should().Contain("Could not determine WSL version");
         source.Should().Contain("wsl --version");
+        source.Should().Contain("wsl --status");
+        source.Should().Contain("IsWslInstalledAsync");
     }
 
     [Fact]
@@ -328,6 +330,9 @@ public class RuntimeContractTests
         source.Should().Contain("await RunElevatedCommandAsync(");
         source.Should().Contain("await CheckWsl2Async();");
         source.Should().Contain("await RecheckWsl2Async();");
+        source.Should().Contain("await RecheckWslcAsync();");
+        source.Should().Contain("$wslExitCode = $LASTEXITCODE");
+        source.Should().Contain("exit $wslExitCode");
     }
 
     [Fact]

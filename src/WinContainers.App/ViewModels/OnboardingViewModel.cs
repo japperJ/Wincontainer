@@ -135,9 +135,7 @@ public partial class OnboardingViewModel : ViewModelBase
         {
             if (string.IsNullOrEmpty(RuntimeTools.ResolveExecutablePath("wsl")))
             {
-                Wsl2Available = false;
-                Wsl2UpdateRequired = false;
-                Wsl2Status = "WSL not installed";
+                MarkWslNotInstalled();
                 return;
             }
 
@@ -146,6 +144,12 @@ public partial class OnboardingViewModel : ViewModelBase
             var version = result.ExitCode == 0 ? WslVersionParser.Parse(output) : null;
             if (version is null)
             {
+                if (!await IsWslInstalledAsync())
+                {
+                    MarkWslNotInstalled();
+                    return;
+                }
+
                 MarkWslVersionUndetermined();
                 return;
             }
@@ -160,6 +164,19 @@ public partial class OnboardingViewModel : ViewModelBase
         {
             MarkWslVersionUndetermined();
         }
+    }
+
+    private async Task<bool> IsWslInstalledAsync()
+    {
+        var status = await RunPowerShellCommandAsync("wsl --status");
+        return status.ExitCode == 0;
+    }
+
+    private void MarkWslNotInstalled()
+    {
+        Wsl2Available = false;
+        Wsl2UpdateRequired = false;
+        Wsl2Status = "WSL not installed";
     }
 
     private void MarkWslVersionUndetermined()
@@ -180,6 +197,12 @@ public partial class OnboardingViewModel : ViewModelBase
             MarkWslVersionUndetermined();
         }
 
+        OnPropertyChanged(nameof(AllPrerequisitesMet));
+    }
+
+    private async Task RecheckWslcAsync()
+    {
+        await CheckWslcAsync();
         OnPropertyChanged(nameof(AllPrerequisitesMet));
     }
 
@@ -303,8 +326,8 @@ public partial class OnboardingViewModel : ViewModelBase
             var result = await RunElevatedCommandAsync(
                 flow.ElevatedStart +
                 "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User'); " +
-                $"{flow.Command}; " +
-                flow.ElevatedCompletion, 600);
+                $"{flow.Command}; $wslExitCode = $LASTEXITCODE; " +
+                flow.ElevatedCompletion + "; exit $wslExitCode", 600);
             _output.Write(result.Output, LogLevel.Info);
 
             if (result.ExitCode == 0)
@@ -328,6 +351,7 @@ public partial class OnboardingViewModel : ViewModelBase
         finally
         {
             await RecheckWsl2Async();
+            await RecheckWslcAsync();
             if (succeeded)
             {
                 _output.Write(flow.SuccessLog, LogLevel.Info);
@@ -391,7 +415,7 @@ public partial class OnboardingViewModel : ViewModelBase
             {
                 InstallProgress = "WSLC installed. Checking status...";
                 await CheckWslcAsync();
-                OnPropertyChanged(nameof(AllPrerequisitesMet));
+                await RecheckWsl2Async();
                 _output.Write("WSLC installation completed. Restart Windows if wslc is not available yet.", LogLevel.Info);
             }
             else
