@@ -38,15 +38,15 @@ public sealed partial class OnboardingPage : Page
         // WSL2
         Wsl2Status.Text = _viewModel.Wsl2Status;
         InstallWsl2Button.Content = _viewModel.Wsl2ActionLabel;
-        if (_viewModel.Wsl2Available)
-        {
-            Wsl2Icon.Visibility = Visibility.Visible;
-            InstallWsl2Button.Visibility = Visibility.Collapsed;
-        }
-        else
+        if (_viewModel.Wsl2NeedsAction)
         {
             Wsl2Icon.Visibility = Visibility.Collapsed;
             InstallWsl2Button.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            Wsl2Icon.Visibility = Visibility.Visible;
+            InstallWsl2Button.Visibility = Visibility.Collapsed;
         }
 
         // WSLC (ships with WSL; only a status check, no separate install action)

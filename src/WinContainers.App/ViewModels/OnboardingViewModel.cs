@@ -12,16 +12,17 @@ public partial class OnboardingViewModel : ViewModelBase
     private bool _hcsServiceUnavailable;
     private bool _virtualizationFeaturesKnown;
     private bool _virtualMachinePlatformEnabled = true;
-    private bool _wslOptionalFeatureEnabled = true;
+    private bool _wslcRequiresWslUpdate;
 
     public bool VirtualizationNeedsAction => _hcsServiceUnavailable
-        || (_virtualizationFeaturesKnown
-            && (!_virtualMachinePlatformEnabled || !_wslOptionalFeatureEnabled));
+        || (_virtualizationFeaturesKnown && !_virtualMachinePlatformEnabled);
 
     public string VirtualizationActionLabel =>
-        _virtualizationFeaturesKnown && _virtualMachinePlatformEnabled && _wslOptionalFeatureEnabled
+        _virtualizationFeaturesKnown && _virtualMachinePlatformEnabled
             ? "Repair"
             : "Enable";
+
+    public bool Wsl2NeedsAction => !Wsl2Available || _wslcRequiresWslUpdate;
 
     private bool _wsl2Available;
     public bool Wsl2Available
@@ -44,7 +45,7 @@ public partial class OnboardingViewModel : ViewModelBase
         set => SetProperty(ref _wsl2UpdateRequired, value);
     }
 
-    public string Wsl2ActionLabel => Wsl2UpdateRequired ? "Update" : "Install";
+    public string Wsl2ActionLabel => Wsl2UpdateRequired || _wslcRequiresWslUpdate ? "Update" : "Install";
 
     private bool _wslcAvailable;
     public bool WslcAvailable
@@ -220,12 +221,14 @@ public partial class OnboardingViewModel : ViewModelBase
     private async Task CheckWslcAsync()
     {
         _hcsServiceUnavailable = false;
+        _wslcRequiresWslUpdate = false;
         try
         {
             var wslcPath = RuntimeTools.ResolveExecutablePath("wslc");
             if (string.IsNullOrEmpty(wslcPath))
             {
                 WslcAvailable = false;
+                _wslcRequiresWslUpdate = true;
                 WslcStatus = "wslc is not available - update WSL from the WSL card (wslc is included with WSL)";
                 return;
             }
@@ -235,6 +238,7 @@ public partial class OnboardingViewModel : ViewModelBase
             if (result.ExitCode != 0)
             {
                 WslcAvailable = false;
+                _wslcRequiresWslUpdate = true;
                 WslcStatus = $"wslc is not available ({output}) - update WSL from the WSL card";
                 return;
             }
@@ -284,7 +288,6 @@ public partial class OnboardingViewModel : ViewModelBase
             if (features.Known)
             {
                 _virtualMachinePlatformEnabled = features.VirtualMachinePlatformEnabled;
-                _wslOptionalFeatureEnabled = features.WslFeatureEnabled;
             }
 
             if (firmwareDisabled)
@@ -301,11 +304,6 @@ public partial class OnboardingViewModel : ViewModelBase
             {
                 VirtualizationAvailable = false;
                 VirtualizationStatus = "Virtual Machine Platform is disabled - enable it and restart Windows";
-            }
-            else if (features.Known && !features.WslFeatureEnabled)
-            {
-                VirtualizationAvailable = false;
-                VirtualizationStatus = "Windows Subsystem for Linux feature is disabled - enable it and restart Windows";
             }
             else if (_hcsServiceUnavailable)
             {
@@ -325,28 +323,25 @@ public partial class OnboardingViewModel : ViewModelBase
         }
     }
 
-    private static async Task<(bool Known, bool VirtualMachinePlatformEnabled, bool WslFeatureEnabled)> CheckWindowsVirtualizationFeaturesAsync()
+    private static async Task<(bool Known, bool VirtualMachinePlatformEnabled)> CheckWindowsVirtualizationFeaturesAsync()
     {
         var script =
-            "$names = 'VirtualMachinePlatform','Microsoft-Windows-Subsystem-Linux'; " +
-            "foreach ($name in $names) { " +
-            "$feature = Get-CimInstance -ClassName Win32_OptionalFeature -Filter ('Name=''' + $name + '''') -ErrorAction SilentlyContinue; " +
-            "if ($null -eq $feature) { Write-Output ($name + '=Absent') } else { Write-Output ($name + '=' + $feature.InstallState) } }";
+            "$feature = Get-CimInstance -ClassName Win32_OptionalFeature -Filter 'Name=''VirtualMachinePlatform''' -ErrorAction SilentlyContinue; " +
+            "if ($null -eq $feature) { Write-Output 'VirtualMachinePlatform=Absent' } else { Write-Output ('VirtualMachinePlatform=' + $feature.InstallState) }";
         var result = await RunPowerShellCommandAsync(script);
         if (result.ExitCode != 0)
         {
-            return (false, true, true);
+            return (false, true);
         }
 
         var output = NormalizeCommandOutput(result.Output);
         var vmpState = ParseFeatureState(output, "VirtualMachinePlatform");
-        var wslState = ParseFeatureState(output, "Microsoft-Windows-Subsystem-Linux");
-        if (vmpState is null || wslState is null)
+        if (vmpState is null)
         {
-            return (false, true, true);
+            return (false, true);
         }
 
-        return (true, vmpState == "1", wslState == "1");
+        return (true, vmpState == "1");
     }
 
     private static string? ParseFeatureState(string output, string featureName)
@@ -410,7 +405,7 @@ public partial class OnboardingViewModel : ViewModelBase
 
     public async Task InstallWsl2Async()
     {
-        var flow = Wsl2UpdateRequired ? UpdateWslFlow : InstallWsl2Flow;
+        var flow = Wsl2UpdateRequired || _wslcRequiresWslUpdate ? UpdateWslFlow : InstallWsl2Flow;
         IsInstalling = true;
         InstallProgress = flow.StartProgress;
         _output.Write(flow.StartLog, LogLevel.Info);
@@ -458,11 +453,11 @@ public partial class OnboardingViewModel : ViewModelBase
     public async Task FixVirtualizationAsync()
     {
         var repairOnlyVirtualMachinePlatform =
-            _virtualizationFeaturesKnown && _virtualMachinePlatformEnabled && _wslOptionalFeatureEnabled;
+            _virtualizationFeaturesKnown && _virtualMachinePlatformEnabled;
         IsInstalling = true;
         InstallProgress = repairOnlyVirtualMachinePlatform
             ? "Repairing Virtual Machine Platform (this may take several minutes)..."
-            : "Enabling Virtual Machine Platform and Windows Subsystem for Linux features...";
+            : "Enabling Virtual Machine Platform...";
         _output.Write(InstallProgress, LogLevel.Info);
 
         try
@@ -476,10 +471,8 @@ public partial class OnboardingViewModel : ViewModelBase
                   "if ($enable -in @(0, 3010)) { exit 0 }; exit $enable"
                 : "$ErrorActionPreference = 'Continue'; " +
                   "$out = & dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart 2>&1 | Out-String; $vmp = $LASTEXITCODE; " +
-                  "if ($vmp -notin @(0, 3010)) { Write-Output $out; exit $vmp }; " +
-                  "$out = & dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart 2>&1 | Out-String; $wsl = $LASTEXITCODE; " +
-                  "Write-Output ('DISM exit codes: VirtualMachinePlatform=' + $vmp + ', WSL=' + $wsl); if ($wsl -notin @(0, 3010)) { Write-Output $out }; " +
-                  "if ($wsl -in @(0, 3010)) { exit 0 }; exit $wsl";
+                  "Write-Output ('DISM exit code: VirtualMachinePlatform=' + $vmp); if ($vmp -notin @(0, 3010)) { Write-Output $out; exit $vmp }; " +
+                  "exit 0";
             var result = await ElevatedCommandRunner.RunAsync(script, 600);
             _output.Write(result.Output, LogLevel.Info);
 

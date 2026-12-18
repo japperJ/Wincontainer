@@ -27,26 +27,30 @@ internal static class ElevatedCommandRunner
             var escapedCancelFlagPath = EscapePowerShellString(cancelFlagPath);
             var encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
 
-            // Timeout and cancellation are enforced inside the elevated launcher because the
-            // non-elevated caller cannot terminate elevated descendants. The launcher waits for
-            // the child tree to exit before returning, so the caller's cleanup runs afterward.
-            // The child is started directly from the elevated launcher: nesting one more base64
-            // indirection here would triple the UTF-16 encoding and push the outer powershell
-            // command line past Windows' 32,767-character CreateProcess limit.
+            // The child redirects its own streams to the log so the elevated supervisor never
+            // blocks on stdout/stderr pipe EOF when a descendant inherits those handles. Timeout
+            // and cancellation are enforced inside the elevated launcher because the non-elevated
+            // caller cannot terminate elevated descendants. The child is started directly from
+            // the elevated launcher: nesting one more base64 indirection here would triple the
+            // UTF-16 encoding and push the outer powershell command line past Windows'
+            // 32,767-character CreateProcess limit.
+            var childCommand =
+                "try { & ([ScriptBlock]::Create([System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('" + encodedScript + "')))) *> '" + escapedLogPath + "' } " +
+                "catch { $_ | Out-File -FilePath '" + escapedLogPath + "' -Append; exit 1 }";
+            var escapedChildCommand = childCommand
+                .Replace("`", "``", StringComparison.Ordinal)
+                .Replace("\"", "`\"", StringComparison.Ordinal)
+                .Replace("$", "`$", StringComparison.Ordinal);
             var launcher =
                 "$ErrorActionPreference = 'Stop'; " +
                 $"$deadline = [DateTime]::UtcNow.AddSeconds({timeoutSeconds}); " +
                 "try { " +
                 "$psi = New-Object System.Diagnostics.ProcessStartInfo; " +
                 "$psi.FileName = 'powershell.exe'; " +
-                $"$psi.Arguments = \"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encodedScript}\"; " +
+                "$psi.Arguments = \"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `\"" + escapedChildCommand + "`\"\"; " +
                 "$psi.UseShellExecute = $false; " +
                 "$psi.CreateNoWindow = $true; " +
-                "$psi.RedirectStandardOutput = $true; " +
-                "$psi.RedirectStandardError = $true; " +
                 "$child = [System.Diagnostics.Process]::Start($psi); " +
-                "$outTask = $child.StandardOutput.ReadToEndAsync(); " +
-                "$errTask = $child.StandardError.ReadToEndAsync(); " +
                 "while (-not $child.HasExited) { " +
                 $"if (Test-Path -LiteralPath '{escapedCancelFlagPath}') {{ " +
                 "& taskkill.exe /PID $child.Id /T /F | Out-Null; " +
@@ -55,11 +59,6 @@ internal static class ElevatedCommandRunner
                 "& taskkill.exe /PID $child.Id /T /F | Out-Null; " +
                 "$child.WaitForExit(10000) | Out-Null; exit 124 } " +
                 "Start-Sleep -Milliseconds 100 }; " +
-                "$child.WaitForExit(); " +
-                "$out = $outTask.GetAwaiter().GetResult(); " +
-                "$err = $errTask.GetAwaiter().GetResult(); " +
-                "if ($err) { if ($out) { $out = $out + [Environment]::NewLine + $err } else { $out = $err } }; " +
-                $"if ($out) {{ [System.IO.File]::WriteAllText('{escapedLogPath}', $out) }}; " +
                 "exit $child.ExitCode " +
                 "} catch { " +
                 $"$_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1 " +

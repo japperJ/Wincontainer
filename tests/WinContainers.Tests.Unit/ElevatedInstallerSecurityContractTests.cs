@@ -106,6 +106,7 @@ public sealed class ElevatedInstallerSecurityContractTests
         viewModel.Should().Contain("Win32_OptionalFeature");
         viewModel.Should().Contain("HCS_E_SERVICE_NOT_AVAILABLE");
         viewModel.Should().Contain("FixVirtualizationAsync");
+        viewModel.Should().NotContain("Microsoft-Windows-Subsystem-Linux");
     }
 
     [Fact]

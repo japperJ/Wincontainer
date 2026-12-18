@@ -325,7 +325,25 @@ public class RuntimeContractTests
         source.Should().Contain("Wsl2UpdateRequired = false");
         source.Should().Contain("Wsl2UpdateRequired = true");
         source.Should().NotContain("OnPropertyChanged(nameof(Wsl2ActionLabel))");
-        source.Should().Contain("public string Wsl2ActionLabel => Wsl2UpdateRequired ? \"Update\" : \"Install\";");
+        source.Should().Contain("public string Wsl2ActionLabel => Wsl2UpdateRequired || _wslcRequiresWslUpdate ? \"Update\" : \"Install\";");
+    }
+
+    [Fact]
+    public void OnboardingViewModel_ShouldOfferWslUpdateWhenWslcIsMissing()
+    {
+        var viewModelPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
+        var pagePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/OnboardingPage.xaml.cs"));
+        var viewModel = File.ReadAllText(viewModelPath);
+        var page = File.ReadAllText(pagePath);
+
+        viewModel.Should().Contain("_wslcRequiresWslUpdate = true");
+        viewModel.Should().Contain("public bool Wsl2NeedsAction => !Wsl2Available || _wslcRequiresWslUpdate;");
+        viewModel.Should().Contain("Wsl2UpdateRequired || _wslcRequiresWslUpdate ? UpdateWslFlow : InstallWsl2Flow");
+        page.Should().Contain("_viewModel.Wsl2NeedsAction");
     }
 
     [Fact]
