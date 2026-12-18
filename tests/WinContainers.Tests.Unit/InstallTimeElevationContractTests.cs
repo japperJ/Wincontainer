@@ -116,7 +116,7 @@ public sealed class InstallTimeElevationContractTests
     {
         var appRoot = GetRepositoryPath("src", "WinContainers.App");
         var elevationPattern = new Regex(
-            "(?i)(-Verb\\s+RunAs|Verb\\s*=\\s*\"runas\")",
+            "(?i)(-Verb\\s+RunAs|Verb\\s*=\\s*['\"]runas['\"])",
             RegexOptions.Compiled);
         var matches = Directory.EnumerateFiles(appRoot, "*.cs", SearchOption.AllDirectories)
             .Where(path => !IsBuildOutput(path))
