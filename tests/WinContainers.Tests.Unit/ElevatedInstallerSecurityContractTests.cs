@@ -21,9 +21,9 @@ public sealed class ElevatedInstallerSecurityContractTests
     }
 
     [Fact]
-    public void OnboardingMsiInstall_ShouldStageUnderRestrictedProgramDataDirectoryAndHoldReadHandle()
+    public void WslcUpdateMsiInstall_ShouldStageUnderRestrictedProgramDataDirectoryAndHoldReadHandle()
     {
-        var source = ReadSource("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
+        var source = ReadSource("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
         var staging = ReadSource("src", "WinContainers.App", "Services", "ElevatedInstallerStaging.cs");
 
         source.Should().Contain("ElevatedInstallerStaging.PrepareScript");
@@ -50,7 +50,7 @@ public sealed class ElevatedInstallerSecurityContractTests
 
         runner.Should().Contain("-EncodedCommand");
         runner.Should().Contain("$p.WaitForExit()");
-        runner.Should().Contain("-PassThru");
+        runner.Should().Contain("$child = [System.Diagnostics.Process]::Start($psi)");
         runner.Should().Contain("exit $p.ExitCode");
         runner.Should().Contain("File.ReadAllTextAsync(logPath)");
         runner.Should().Contain("TryDeleteTempDirectory(invocationDir)");
@@ -73,10 +73,10 @@ public sealed class ElevatedInstallerSecurityContractTests
         var source = ReadSource("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
         var runner = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
         var installWsl2 = ExtractMethod(source, "InstallWsl2Async");
-        var installWslc = ExtractMethod(source, "InstallWslcAsync");
+        var fixVirtualization = ExtractMethod(source, "FixVirtualizationAsync");
 
         installWsl2.Should().Contain("await ElevatedCommandRunner.RunAsync(");
-        installWslc.Should().Contain("await ElevatedCommandRunner.RunAsync(");
+        fixVirtualization.Should().Contain("await ElevatedCommandRunner.RunAsync(");
         source.Should().NotContain("-Verb RunAs");
         source.Should().NotContain("-EncodedCommand");
         source.Should().NotContain("RunElevatedCommandAsync");
@@ -91,6 +91,33 @@ public sealed class ElevatedInstallerSecurityContractTests
 
         Regex.Matches(source, @"\bElevatedCommandRunner\.RunAsync\s*\(").Count
             .Should().Be(2, "the shared helper is called only by the two prerequisite install actions");
+    }
+
+    [Fact]
+    public void OnboardingPage_ShouldNotOfferSeparateWslcInstall()
+    {
+        var page = ReadSource("src", "WinContainers.App", "Pages", "OnboardingPage.xaml");
+        var pageCode = ReadSource("src", "WinContainers.App", "Pages", "OnboardingPage.xaml.cs");
+        var viewModel = ReadSource("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
+
+        page.Should().NotContain("InstallWslcButton");
+        pageCode.Should().NotContain("InstallWslc");
+        viewModel.Should().NotContain("InstallWslcAsync");
+        viewModel.Should().Contain("Win32_OptionalFeature");
+        viewModel.Should().Contain("HCS_E_SERVICE_NOT_AVAILABLE");
+        viewModel.Should().Contain("FixVirtualizationAsync");
+        viewModel.Should().NotContain("Microsoft-Windows-Subsystem-Linux");
+    }
+
+    [Fact]
+    public void ElevatedCommandRunner_ShouldEncodeOnlyTwoScriptLayers()
+    {
+        var source = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+
+        source.Should().NotContain("elevatedLauncher");
+        source.Should().NotContain("encodedElevatedLauncher");
+        Regex.Matches(source, @"Convert\.ToBase64String\(").Count
+            .Should().Be(2, "triple base64 encoding pushes the outer powershell command line past Windows' 32,767-character limit");
     }
 
     [Fact]

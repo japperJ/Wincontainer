@@ -26,26 +26,31 @@ internal static class ElevatedCommandRunner
             var escapedLogPath = EscapePowerShellString(logPath);
             var escapedCancelFlagPath = EscapePowerShellString(cancelFlagPath);
             var encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
-            var launcher = "$ErrorActionPreference = 'Stop'; " +
-                "try {\n" +
-                $"    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '{encodedScript}' *> '{escapedLogPath}'\n" +
-                "    exit $LASTEXITCODE\n" +
-                "} catch {\n" +
-                $"    $_ | Out-File -FilePath '{escapedLogPath}' -Append\n" +
-                "    exit 1\n" +
-                "}\n";
-            var encodedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(launcher));
 
-            // Timeout and cancellation are enforced inside the elevated launcher because the
-            // non-elevated caller cannot terminate elevated descendants. The launcher waits for
-            // the child tree to exit before returning, so the caller's cleanup runs afterward.
-            var elevatedLauncher =
+            // The child redirects its own streams to the log so the elevated supervisor never
+            // blocks on stdout/stderr pipe EOF when a descendant inherits those handles. Timeout
+            // and cancellation are enforced inside the elevated launcher because the non-elevated
+            // caller cannot terminate elevated descendants. The child is started directly from
+            // the elevated launcher: nesting one more base64 indirection here would triple the
+            // UTF-16 encoding and push the outer powershell command line past Windows'
+            // 32,767-character CreateProcess limit.
+            var childCommand =
+                "try { & ([ScriptBlock]::Create([System.Text.Encoding]::Unicode.GetString([System.Convert]::FromBase64String('" + encodedScript + "')))) *> '" + escapedLogPath + "' } " +
+                "catch { $_ | Out-File -FilePath '" + escapedLogPath + "' -Append; exit 1 }";
+            var escapedChildCommand = childCommand
+                .Replace("`", "``", StringComparison.Ordinal)
+                .Replace("\"", "`\"", StringComparison.Ordinal)
+                .Replace("$", "`$", StringComparison.Ordinal);
+            var launcher =
                 "$ErrorActionPreference = 'Stop'; " +
                 $"$deadline = [DateTime]::UtcNow.AddSeconds({timeoutSeconds}); " +
                 "try { " +
-                "$child = Start-Process -FilePath 'powershell.exe' " +
-                $"-ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encodedLauncher}') " +
-                "-PassThru -WindowStyle Hidden -ErrorAction Stop; " +
+                "$psi = New-Object System.Diagnostics.ProcessStartInfo; " +
+                "$psi.FileName = 'powershell.exe'; " +
+                "$psi.Arguments = \"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `\"" + escapedChildCommand + "`\"\"; " +
+                "$psi.UseShellExecute = $false; " +
+                "$psi.CreateNoWindow = $true; " +
+                "$child = [System.Diagnostics.Process]::Start($psi); " +
                 "while (-not $child.HasExited) { " +
                 $"if (Test-Path -LiteralPath '{escapedCancelFlagPath}') {{ " +
                 "& taskkill.exe /PID $child.Id /T /F | Out-Null; " +
@@ -58,10 +63,10 @@ internal static class ElevatedCommandRunner
                 "} catch { " +
                 $"$_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1 " +
                 "}";
-            var encodedElevatedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(elevatedLauncher));
+            var encodedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(launcher));
 
             var elevatedCommand =
-                $"$launcher = '{encodedElevatedLauncher}'; " +
+                $"$launcher = '{encodedLauncher}'; " +
                 "$psi = New-Object System.Diagnostics.ProcessStartInfo; " +
                 "$psi.FileName = 'powershell.exe'; " +
                 "$psi.Arguments = \"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $launcher\"; " +

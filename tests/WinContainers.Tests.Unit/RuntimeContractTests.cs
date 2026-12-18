@@ -213,6 +213,21 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void WslcDriver_ShouldExplainHcsServiceNotAvailableErrors()
+    {
+        var message = WslcDriver.FormatError(
+            1,
+            "The operation could not be started because a required feature is not installed.\nError code: HCS_E_SERVICE_NOT_AVAILABLE");
+
+        message.Should().StartWith("wslc error (1):");
+        message.Should().Contain("HCS_E_SERVICE_NOT_AVAILABLE");
+        message.Should().Contain("Virtual Machine Platform");
+
+        WslcDriver.FormatError(1, "manifest not found")
+            .Should().NotContain("Virtual Machine Platform");
+    }
+
+    [Fact]
     public void WslcDriver_ShouldBoundOutputCleanupAfterTimeout()
     {
         var path = Path.GetFullPath(Path.Combine(
@@ -257,19 +272,26 @@ public class RuntimeContractTests
     }
 
     [Fact]
-    public void OnboardingViewModel_ShouldResolveLatestWslcReleaseInsteadOfHardcodingAnMsi()
+    public void WslcUpdateService_ShouldResolveLatestWslcReleaseInsteadOfHardcodingAnMsi()
     {
-        var path = Path.GetFullPath(Path.Combine(
+        var onboardingPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
             "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
-        var source = File.ReadAllText(path);
+        var updatePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Services/WslcUpdateService.cs"));
+        var onboarding = File.ReadAllText(onboardingPath);
+        var update = File.ReadAllText(updatePath);
 
-        // A pinned MSI would hand new users a stale preview build instead of the current GA release.
-        source.Should().NotContain("github.com/microsoft/WSL/releases/download/");
-        source.Should().NotMatch(@"wsl\.\d+\.\d+\.\d+\.x64\.msi");
-        source.Should().Contain("GetLatestReleaseAsync()");
-        source.Should().Contain("release.DownloadUrl");
-        source.Should().Contain("release.Sha256");
+        // wslc ships with WSL; onboarding installs WSL only, and the settings update resolves the
+        // latest MSI from the GitHub API instead of hardcoding a pinned preview build.
+        onboarding.Should().NotContain("InstallWslcAsync");
+        onboarding.Should().NotContain("github.com/microsoft/WSL/releases/download/");
+        update.Should().NotContain("github.com/microsoft/WSL/releases/download/");
+        update.Should().NotMatch(@"wsl\.\d+\.\d+\.\d+\.x64\.msi");
+        update.Should().Contain("GetLatestReleaseAsync");
+        update.Should().Contain("update.DownloadUrl");
+        update.Should().Contain("update.Sha256");
     }
 
     [Fact]
@@ -303,7 +325,25 @@ public class RuntimeContractTests
         source.Should().Contain("Wsl2UpdateRequired = false");
         source.Should().Contain("Wsl2UpdateRequired = true");
         source.Should().NotContain("OnPropertyChanged(nameof(Wsl2ActionLabel))");
-        source.Should().Contain("public string Wsl2ActionLabel => Wsl2UpdateRequired ? \"Update\" : \"Install\";");
+        source.Should().Contain("public string Wsl2ActionLabel => Wsl2UpdateRequired || _wslcRequiresWslUpdate ? \"Update\" : \"Install\";");
+    }
+
+    [Fact]
+    public void OnboardingViewModel_ShouldOfferWslUpdateWhenWslcIsMissing()
+    {
+        var viewModelPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
+        var pagePath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/OnboardingPage.xaml.cs"));
+        var viewModel = File.ReadAllText(viewModelPath);
+        var page = File.ReadAllText(pagePath);
+
+        viewModel.Should().Contain("_wslcRequiresWslUpdate = true");
+        viewModel.Should().Contain("public bool Wsl2NeedsAction => !Wsl2Available || _wslcRequiresWslUpdate;");
+        viewModel.Should().Contain("Wsl2UpdateRequired || _wslcRequiresWslUpdate ? UpdateWslFlow : InstallWsl2Flow");
+        page.Should().Contain("_viewModel.Wsl2NeedsAction");
     }
 
     [Fact]

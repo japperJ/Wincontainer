@@ -9,7 +9,20 @@ namespace WinContainers_App.ViewModels;
 public partial class OnboardingViewModel : ViewModelBase
 {
     private readonly IOutputService _output;
-    private readonly WslcUpdateService _wslcUpdates;
+    private bool _hcsServiceUnavailable;
+    private bool _virtualizationFeaturesKnown;
+    private bool _virtualMachinePlatformEnabled = true;
+    private bool _wslcRequiresWslUpdate;
+
+    public bool VirtualizationNeedsAction => _hcsServiceUnavailable
+        || (_virtualizationFeaturesKnown && !_virtualMachinePlatformEnabled);
+
+    public string VirtualizationActionLabel =>
+        _virtualizationFeaturesKnown && _virtualMachinePlatformEnabled
+            ? "Repair"
+            : "Enable";
+
+    public bool Wsl2NeedsAction => !Wsl2Available || _wslcRequiresWslUpdate;
 
     private bool _wsl2Available;
     public bool Wsl2Available
@@ -32,7 +45,7 @@ public partial class OnboardingViewModel : ViewModelBase
         set => SetProperty(ref _wsl2UpdateRequired, value);
     }
 
-    public string Wsl2ActionLabel => Wsl2UpdateRequired ? "Update" : "Install";
+    public string Wsl2ActionLabel => Wsl2UpdateRequired || _wslcRequiresWslUpdate ? "Update" : "Install";
 
     private bool _wslcAvailable;
     public bool WslcAvailable
@@ -99,10 +112,9 @@ public partial class OnboardingViewModel : ViewModelBase
 
     public bool AllPrerequisitesMet => Wsl2Available && WslcAvailable;
 
-    public OnboardingViewModel(IOutputService output, WslcUpdateService wslcUpdates)
+    public OnboardingViewModel(IOutputService output)
     {
         _output = output;
-        _wslcUpdates = wslcUpdates;
     }
 
     public async Task CheckAllAsync()
@@ -202,18 +214,22 @@ public partial class OnboardingViewModel : ViewModelBase
     private async Task RecheckWslcAsync()
     {
         await CheckWslcAsync();
+        await CheckVirtualizationAsync();
         OnPropertyChanged(nameof(AllPrerequisitesMet));
     }
 
     private async Task CheckWslcAsync()
     {
+        _hcsServiceUnavailable = false;
+        _wslcRequiresWslUpdate = false;
         try
         {
             var wslcPath = RuntimeTools.ResolveExecutablePath("wslc");
             if (string.IsNullOrEmpty(wslcPath))
             {
                 WslcAvailable = false;
-                WslcStatus = "WSLC is not installed or not on PATH";
+                _wslcRequiresWslUpdate = true;
+                WslcStatus = "wslc is not available - update WSL from the WSL card (wslc is included with WSL)";
                 return;
             }
 
@@ -222,15 +238,23 @@ public partial class OnboardingViewModel : ViewModelBase
             if (result.ExitCode != 0)
             {
                 WslcAvailable = false;
-                WslcStatus = $"WSLC is not installed ({output})";
+                _wslcRequiresWslUpdate = true;
+                WslcStatus = $"wslc is not available ({output}) - update WSL from the WSL card";
                 return;
             }
 
             var runtimeResult = await RunCommandAsync($"\"{wslcPath}\" {WslcCommands.ContainerPs()}");
             var runtimeOutput = NormalizeCommandOutput(runtimeResult.Output);
             WslcAvailable = runtimeResult.ExitCode == 0;
-            WslcStatus = WslcAvailable
-                ? FormatWslcStatus(output)
+            if (WslcAvailable)
+            {
+                WslcStatus = FormatWslcStatus(output);
+                return;
+            }
+
+            _hcsServiceUnavailable = IsHcsServiceUnavailable(runtimeOutput);
+            WslcStatus = _hcsServiceUnavailable
+                ? "WSLC is installed with WSL, but the Host Compute Service is unavailable. Enable or repair Virtual Machine Platform, restart Windows, then check again. (HCS_E_SERVICE_NOT_AVAILABLE)"
                 : $"WSLC runtime is unavailable ({runtimeOutput})";
         }
         catch
@@ -239,6 +263,11 @@ public partial class OnboardingViewModel : ViewModelBase
             WslcStatus = "WSLC is not available";
         }
     }
+
+    private static bool IsHcsServiceUnavailable(string output) =>
+        output.Contains("HCS_E_SERVICE_NOT_AVAILABLE", StringComparison.OrdinalIgnoreCase)
+        || output.Contains("required feature is not installed", StringComparison.OrdinalIgnoreCase)
+        || output.Contains("0x80370114", StringComparison.OrdinalIgnoreCase);
 
     private static string FormatWslcStatus(string output) =>
         $"WSLC is installed: version {WslcVersionFormatter.Format(output)}";
@@ -252,19 +281,81 @@ public partial class OnboardingViewModel : ViewModelBase
             var firmwareDisabled = output.Contains("Virtualization Enabled In Firmware: No", StringComparison.OrdinalIgnoreCase);
             var firmwareEnabled = output.Contains("Virtualization Enabled In Firmware: Yes", StringComparison.OrdinalIgnoreCase);
             var platformReady = output.Contains("A hypervisor has been detected", StringComparison.OrdinalIgnoreCase);
+            var hardwareReady = !firmwareDisabled && (firmwareEnabled || platformReady);
 
-            VirtualizationAvailable = !firmwareDisabled && (firmwareEnabled || platformReady);
-            VirtualizationStatus = firmwareDisabled
-                ? "Virtualization is disabled in firmware/BIOS"
-                : VirtualizationAvailable
-                    ? "Virtualization is enabled"
-                    : "Virtualization is not available; enable Virtual Machine Platform and BIOS virtualization";
+            var features = await CheckWindowsVirtualizationFeaturesAsync();
+            _virtualizationFeaturesKnown = features.Known;
+            if (features.Known)
+            {
+                _virtualMachinePlatformEnabled = features.VirtualMachinePlatformEnabled;
+            }
+
+            if (firmwareDisabled)
+            {
+                VirtualizationAvailable = false;
+                VirtualizationStatus = "Virtualization is disabled in firmware/BIOS";
+            }
+            else if (!hardwareReady)
+            {
+                VirtualizationAvailable = false;
+                VirtualizationStatus = "Virtualization is not available; enable Virtual Machine Platform and BIOS virtualization";
+            }
+            else if (features.Known && !features.VirtualMachinePlatformEnabled)
+            {
+                VirtualizationAvailable = false;
+                VirtualizationStatus = "Virtual Machine Platform is disabled - enable it and restart Windows";
+            }
+            else if (_hcsServiceUnavailable)
+            {
+                VirtualizationAvailable = false;
+                VirtualizationStatus = "Host Compute Service unavailable - restart Windows or repair Virtual Machine Platform";
+            }
+            else
+            {
+                VirtualizationAvailable = true;
+                VirtualizationStatus = "Virtualization is enabled";
+            }
         }
         catch
         {
             VirtualizationAvailable = false;
             VirtualizationStatus = "Unable to check virtualization status";
         }
+    }
+
+    private static async Task<(bool Known, bool VirtualMachinePlatformEnabled)> CheckWindowsVirtualizationFeaturesAsync()
+    {
+        var script =
+            "$feature = Get-CimInstance -ClassName Win32_OptionalFeature -Filter 'Name=''VirtualMachinePlatform''' -ErrorAction SilentlyContinue; " +
+            "if ($null -eq $feature) { Write-Output 'VirtualMachinePlatform=Absent' } else { Write-Output ('VirtualMachinePlatform=' + $feature.InstallState) }";
+        var result = await RunPowerShellCommandAsync(script);
+        if (result.ExitCode != 0)
+        {
+            return (false, true);
+        }
+
+        var output = NormalizeCommandOutput(result.Output);
+        var vmpState = ParseFeatureState(output, "VirtualMachinePlatform");
+        if (vmpState is null)
+        {
+            return (false, true);
+        }
+
+        return (true, vmpState == "1");
+    }
+
+    private static string? ParseFeatureState(string output, string featureName)
+    {
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var prefix = featureName + "=";
+            if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return line[prefix.Length..].Trim();
+            }
+        }
+
+        return null;
     }
 
     private void CheckWindowsVersion()
@@ -314,7 +405,7 @@ public partial class OnboardingViewModel : ViewModelBase
 
     public async Task InstallWsl2Async()
     {
-        var flow = Wsl2UpdateRequired ? UpdateWslFlow : InstallWsl2Flow;
+        var flow = Wsl2UpdateRequired || _wslcRequiresWslUpdate ? UpdateWslFlow : InstallWsl2Flow;
         IsInstalling = true;
         InstallProgress = flow.StartProgress;
         _output.Write(flow.StartLog, LogLevel.Info);
@@ -359,77 +450,51 @@ public partial class OnboardingViewModel : ViewModelBase
         }
     }
 
-    public async Task InstallWslcAsync()
+    public async Task FixVirtualizationAsync()
     {
+        var repairOnlyVirtualMachinePlatform =
+            _virtualizationFeaturesKnown && _virtualMachinePlatformEnabled;
         IsInstalling = true;
-        InstallProgress = "Looking up the latest WSLC release...";
-        _output.Write("Resolving the latest generally available WSLC release...", LogLevel.Info);
-
-        WslcUpdateInfo? release;
-        try
-        {
-            release = await _wslcUpdates.GetLatestReleaseAsync();
-        }
-        catch (Exception ex)
-        {
-            IsInstalling = false;
-            InstallProgress = "Could not check for a WSLC release. Check your internet connection.";
-            _output.Write($"WSLC release lookup failed: {ex.Message}", LogLevel.Error);
-            return;
-        }
-
-        if (release is null)
-        {
-            IsInstalling = false;
-            InstallProgress = "No generally available WSLC release was found.";
-            _output.Write("No generally available WSLC release was found on GitHub.", LogLevel.Error);
-            return;
-        }
-
-        InstallProgress = $"Installing WSLC {release.Version} (download + install can take several minutes)...";
-        _output.Write($"Installing WSLC {release.Version} (WSL Containers)...", LogLevel.Info);
+        InstallProgress = repairOnlyVirtualMachinePlatform
+            ? "Repairing Virtual Machine Platform (this may take several minutes)..."
+            : "Enabling Virtual Machine Platform...";
+        _output.Write(InstallProgress, LogLevel.Info);
 
         try
         {
-            var result = await ElevatedCommandRunner.RunAsync(
-                 ElevatedInstallerStaging.PrepareScript +
-                 $"$url = '{EscapePowerShellString(release.DownloadUrl)}'; " +
-                 "$path = Join-Path $stageDir 'wslc.msi'; " +
-                 "try { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }; " +
-                 $"$expected = '{release.Sha256.ToUpperInvariant()}'; " +
-                 $"Write-Output 'Downloading WSL {release.Version} MSI...'; Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $path; " +
-                 "$file = [System.IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read); " +
-                 "try { $hashAlgorithm = [System.Security.Cryptography.SHA256]::Create(); " +
-                 "try { $hash = [BitConverter]::ToString($hashAlgorithm.ComputeHash($file)).Replace('-', '') } finally { $hashAlgorithm.Dispose() }; " +
-                 "if ($hash -ne $expected) { throw 'WSLC installer hash verification failed.' }; " +
-                 $"Write-Output 'Installing WSL {release.Version} MSI (this can take several minutes)...'; " +
-                "$log = Join-Path $env:LOCALAPPDATA 'WinContainers\\wsl-install.log'; " +
-                "$installer = Start-Process msiexec.exe -ArgumentList '/i', $path, '/qn', '/norestart', '/l*v', $log -Wait -PassThru; " +
-                "if ($installer.ExitCode -notin @(0, 3010)) { exit $installer.ExitCode }; " +
-                  $"Write-Output ('WSL {release.Version} installed. MSI exit code: ' + $installer.ExitCode); Write-Output ('MSI log: ' + $log); " +
-                 "} finally { $file.Dispose() } } finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }", 1200);
+            var script = repairOnlyVirtualMachinePlatform
+                ? "$ErrorActionPreference = 'Continue'; " +
+                  "$out = & dism.exe /online /disable-feature /featurename:VirtualMachinePlatform /norestart 2>&1 | Out-String; $disable = $LASTEXITCODE; " +
+                  "if ($disable -notin @(0, 3010)) { Write-Output $out; exit $disable }; " +
+                  "$out = & dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart 2>&1 | Out-String; $enable = $LASTEXITCODE; " +
+                  "Write-Output ('Virtual Machine Platform repair exit code: ' + $enable); if ($enable -notin @(0, 3010)) { Write-Output $out }; " +
+                  "if ($enable -in @(0, 3010)) { exit 0 }; exit $enable"
+                : "$ErrorActionPreference = 'Continue'; " +
+                  "$out = & dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart 2>&1 | Out-String; $vmp = $LASTEXITCODE; " +
+                  "Write-Output ('DISM exit code: VirtualMachinePlatform=' + $vmp); if ($vmp -notin @(0, 3010)) { Write-Output $out; exit $vmp }; " +
+                  "exit 0";
+            var result = await ElevatedCommandRunner.RunAsync(script, 600);
             _output.Write(result.Output, LogLevel.Info);
 
             if (result.ExitCode == 0)
             {
-                InstallProgress = "WSLC installed. Checking status...";
-                await CheckWslcAsync();
-                await RecheckWsl2Async();
-                _output.Write("WSLC installation completed. Restart Windows if wslc is not available yet.", LogLevel.Info);
+                InstallProgress = "Windows virtualization features updated. Restart Windows, then click Check Again.";
+                _output.Write("Windows virtualization features updated. Restart Windows before using containers.", LogLevel.Info);
             }
             else
             {
-                InstallProgress = "WSLC installation failed. Check output for details.";
-                _output.Write($"WSLC installation failed (exit {result.ExitCode}): {result.Output}", LogLevel.Error);
+                InstallProgress = "Windows virtualization feature change failed. Check output for details.";
+                _output.Write($"Windows virtualization feature change failed (exit {result.ExitCode}): {result.Output}", LogLevel.Error);
             }
         }
         catch (Exception ex)
         {
-            InstallProgress = $"Installation error: {ex.Message}";
-            _output.Write($"WSLC installation error: {ex.Message}", LogLevel.Error);
+            InstallProgress = $"Windows virtualization feature error: {ex.Message}";
+            _output.Write($"Windows virtualization feature error: {ex.Message}", LogLevel.Error);
         }
         finally
         {
+            await RecheckWslcAsync();
             IsInstalling = false;
         }
     }
@@ -563,9 +628,6 @@ public partial class OnboardingViewModel : ViewModelBase
         var output = string.IsNullOrEmpty(stderr) ? stdout : $"{stdout}\n{stderr}";
         return (process.ExitCode, output.Trim());
     }
-
-    private static string EscapePowerShellString(string value) =>
-        value.Replace("'", "''", StringComparison.Ordinal);
 
     private static string NormalizeCommandOutput(string output) =>
         output.Replace("\0", string.Empty, StringComparison.Ordinal).Trim();

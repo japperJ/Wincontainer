@@ -82,8 +82,16 @@
                             x:Name="VirtualizationStatus"
                             Text="Checking..."
                             Style="{ThemeResource CaptionTextBlockStyle}"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            TextWrapping="Wrap" />
                     </StackPanel>
+                    <Button
+                        Grid.Column="2"
+                        x:Name="FixVirtualizationButton"
+                        Content="Enable"
+                        Click="FixVirtualization_Click"
+                        Visibility="Collapsed"
+                        VerticalAlignment="Center" />
                     <FontIcon
                         Grid.Column="2"
                         x:Name="VirtualizationIcon"
@@ -163,15 +171,9 @@
                             x:Name="WslcStatus"
                             Text="Checking..."
                             Style="{ThemeResource CaptionTextBlockStyle}"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            TextWrapping="Wrap" />
                     </StackPanel>
-                    <Button
-                        Grid.Column="2"
-                        x:Name="InstallWslcButton"
-                        Content="Install"
-                        Click="InstallWslc_Click"
-                        Visibility="Collapsed"
-                        VerticalAlignment="Center" />
                     <FontIcon
                         Grid.Column="2"
                         x:Name="WslcIcon"

@@ -101,10 +101,10 @@ public sealed class InstallTimeElevationContractTests
     {
         var source = ReadSource("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
         var installWsl2 = ExtractMethod(source, "InstallWsl2Async");
-        var installWslc = ExtractMethod(source, "InstallWslcAsync");
+        var fixVirtualization = ExtractMethod(source, "FixVirtualizationAsync");
 
         installWsl2.Should().Contain("await ElevatedCommandRunner.RunAsync(");
-        installWslc.Should().Contain("await ElevatedCommandRunner.RunAsync(");
+        fixVirtualization.Should().Contain("await ElevatedCommandRunner.RunAsync(");
         source.Should().NotContain("-Verb RunAs");
         source.Should().NotContain("-EncodedCommand");
         source.Should().NotContain("RunElevatedCommandAsync");
