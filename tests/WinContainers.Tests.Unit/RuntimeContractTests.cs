@@ -290,6 +290,44 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void OnboardingViewModel_ShouldSwitchWslActionBetweenInstallAndUpdate()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("Wsl2UpdateRequired = false");
+        source.Should().Contain("Wsl2UpdateRequired = true");
+        source.Should().Contain("OnPropertyChanged(nameof(Wsl2ActionLabel))");
+        source.Should().Contain("public string Wsl2ActionLabel => Wsl2UpdateRequired ? \"Update\" : \"Install\";");
+    }
+
+    [Fact]
+    public void OnboardingPage_ShouldRenderWslActionLabelFromViewModel()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Pages/OnboardingPage.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("InstallWsl2Button.Content = _viewModel.Wsl2ActionLabel;");
+    }
+
+    [Fact]
+    public void OnboardingViewModel_ShouldRunElevatedWslUpdateAndRecheckAfterAction()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("var wslCommand = updateWsl ? \"wsl --update\" : \"wsl --install --no-distribution\";");
+        source.Should().Contain("await RunElevatedCommandAsync(");
+        source.Should().Contain("await CheckWsl2Async();");
+    }
+
+    [Fact]
     public void WslcUpdateService_ShouldIgnorePrereleasesAndMatchAssetsExactly()
     {
         var path = Path.GetFullPath(Path.Combine(
