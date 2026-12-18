@@ -32,6 +32,8 @@ public sealed partial class OnboardingPage : Page
         // Virtualization
         VirtualizationStatus.Text = _viewModel.VirtualizationStatus;
         VirtualizationIcon.Visibility = _viewModel.VirtualizationAvailable ? Visibility.Visible : Visibility.Collapsed;
+        FixVirtualizationButton.Content = _viewModel.VirtualizationActionLabel;
+        FixVirtualizationButton.Visibility = _viewModel.VirtualizationNeedsAction ? Visibility.Visible : Visibility.Collapsed;
 
         // WSL2
         Wsl2Status.Text = _viewModel.Wsl2Status;
@@ -47,18 +49,9 @@ public sealed partial class OnboardingPage : Page
             InstallWsl2Button.Visibility = Visibility.Visible;
         }
 
-        // WSLC
+        // WSLC (ships with WSL; only a status check, no separate install action)
         WslcStatus.Text = _viewModel.WslcStatus;
-        if (_viewModel.WslcAvailable)
-        {
-            WslcIcon.Visibility = Visibility.Visible;
-            InstallWslcButton.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            WslcIcon.Visibility = Visibility.Collapsed;
-            InstallWslcButton.Visibility = Visibility.Visible;
-        }
+        WslcIcon.Visibility = _viewModel.WslcAvailable ? Visibility.Visible : Visibility.Collapsed;
 
         // Continue button
         ContinueButton.IsEnabled = _viewModel.AllPrerequisitesMet;
@@ -81,21 +74,21 @@ public sealed partial class OnboardingPage : Page
     private async void InstallWsl2_Click(object sender, RoutedEventArgs e)
     {
         InstallWsl2Button.IsEnabled = false;
-        InstallWslcButton.IsEnabled = false;
+        FixVirtualizationButton.IsEnabled = false;
         await _viewModel.InstallWsl2Async();
         UpdateUI();
         InstallWsl2Button.IsEnabled = true;
-        InstallWslcButton.IsEnabled = true;
+        FixVirtualizationButton.IsEnabled = true;
     }
 
-    private async void InstallWslc_Click(object sender, RoutedEventArgs e)
+    private async void FixVirtualization_Click(object sender, RoutedEventArgs e)
     {
         InstallWsl2Button.IsEnabled = false;
-        InstallWslcButton.IsEnabled = false;
-        await _viewModel.InstallWslcAsync();
+        FixVirtualizationButton.IsEnabled = false;
+        await _viewModel.FixVirtualizationAsync();
         UpdateUI();
         InstallWsl2Button.IsEnabled = true;
-        InstallWslcButton.IsEnabled = true;
+        FixVirtualizationButton.IsEnabled = true;
     }
 
     private void Continue_Click(object sender, RoutedEventArgs e)

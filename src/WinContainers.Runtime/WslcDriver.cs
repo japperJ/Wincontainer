@@ -191,9 +191,22 @@ public sealed class WslcDriver : IWslcDriver
         if (result.ExitCode != 0)
         {
             var error = string.IsNullOrWhiteSpace(result.Stderr) ? result.Stdout : result.Stderr;
-            return $"wslc error ({result.ExitCode}): {error.Trim()}";
+            return FormatError(result.ExitCode, error);
         }
         return result.Stdout;
+    }
+
+    internal static string FormatError(int exitCode, string error)
+    {
+        var message = $"wslc error ({exitCode}): {error.Trim()}";
+        if (error.Contains("HCS_E_SERVICE_NOT_AVAILABLE", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("required feature is not installed", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("0x80370114", StringComparison.OrdinalIgnoreCase))
+        {
+            message += " Hint: the Host Compute Service (HCS) is unavailable. Enable or repair the Virtual Machine Platform Windows feature, restart Windows, then try again.";
+        }
+
+        return message;
     }
 
     private static async Task<RunResult> RunAsync(string arguments, int timeoutMs, CancellationToken ct)
