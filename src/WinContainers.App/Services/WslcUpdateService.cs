@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using WinContainers.Core;
 using WinContainers.Core.Models;
@@ -126,8 +124,10 @@ public sealed class WslcUpdateService
 
     public async Task InstallAsync(WslcUpdateInfo update, CancellationToken cancellationToken = default)
     {
-        // Download, verify, and install in one elevated process inside an admin-only staging
-        // directory so the unprivileged process never stages an installer that is later elevated.
+        // Download, verify, and install in one elevated child process inside Elevated Installer
+        // Staging so the unprivileged process never stages an installer that is later elevated.
+        // The shared elevated helper starts the outer PowerShell as the calling user; only its
+        // Start-Process child requests elevation.
         var script =
             ElevatedInstallerStaging.PrepareScript +
             "$path = Join-Path $stageDir 'wslc.msi'; " +
@@ -142,20 +142,19 @@ public sealed class WslcUpdateService
             "if ($installer.ExitCode -notin @(0, 3010)) { throw ('WSLC installation failed with exit code ' + $installer.ExitCode + '.') } " +
             "} finally { $file.Dispose() } " +
             "} finally { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }; if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue } }";
-        var encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
 
-        using var installer = Process.Start(new ProcessStartInfo
+        var result = await ElevatedCommandRunner.RunAsync(script, 1200, cancellationToken);
+        if (result.ExitCode == 1223)
         {
-            FileName = "powershell.exe",
-            UseShellExecute = true,
-            Verb = "runas",
-            Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encodedCommand}"
-        }) ?? throw new InvalidOperationException("Could not start the WSLC installer.");
+            throw new OperationCanceledException("Update cancelled.");
+        }
 
-        await installer.WaitForExitAsync(cancellationToken);
-        if (installer.ExitCode is not (0 or 3010))
+        if (result.ExitCode is not (0 or 3010))
         {
-            throw new InvalidOperationException($"WSLC installation failed with exit code {installer.ExitCode}.");
+            throw new InvalidOperationException(
+                string.IsNullOrWhiteSpace(result.Output)
+                    ? $"WSLC installation failed with exit code {result.ExitCode}."
+                    : $"WSLC installation failed with exit code {result.ExitCode}: {result.Output}");
         }
     }
 

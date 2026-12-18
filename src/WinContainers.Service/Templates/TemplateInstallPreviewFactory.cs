@@ -52,9 +52,7 @@ public static class TemplateInstallPreviewFactory
             plan.Readiness.Path,
             plan.Readiness.ExpectedStatus);
 
-        var previewWarnings = warnings
-            .Concat(PrivilegedPortWarnings(hostPorts))
-            .ToArray();
+        var previewWarnings = warnings.ToArray();
 
         return new TemplateInstallPreviewRequest(
             plan.TemplateId,
@@ -145,16 +143,5 @@ public static class TemplateInstallPreviewFactory
         }
 
         return volumes;
-    }
-
-    private static IEnumerable<TemplateInstallPreviewWarning> PrivilegedPortWarnings(
-        IReadOnlyDictionary<int, int> hostPorts)
-    {
-        foreach (var hostPort in hostPorts.Values.Where(port => port is > 0 and < 1024).Order())
-        {
-            yield return new TemplateInstallPreviewWarning(
-                "privileged_host_port",
-                $"Host port {hostPort} is below 1024 and may require elevation to bind.");
-        }
     }
 }

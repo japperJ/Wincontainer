@@ -52,6 +52,9 @@ public sealed class AppSettings
     /// <summary>When true, destructive MCP actions require a confirmation round-trip before execution.</summary>
     public bool McpDestructiveConfirmationEnabled { get; set; } = true;
 
+    /// <summary>When true, the one-time administrator-session notice has been shown.</summary>
+    public bool AdministratorSessionNoticeShown { get; set; }
+
     /// <summary>When true, the global AI assistant panel is pinned to the right side of the app.</summary>
     public bool ShowAiPanel { get; set; }
 

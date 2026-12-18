@@ -20,47 +20,53 @@ A focused Windows desktop manager for containers running through Microsoft's WSL
 - Windows 11.
 - WSL 2.9.3 or higher with virtualization enabled (run `wsl --update` to update WSL).
 - WSLC (`wslc.exe`) for container operations.
-- Administrator approval when installing WSL2 or WSLC.
+- Administrator approval is requested only while installing WSL/WSLC prerequisites during onboarding and for a user-confirmed WSLC update.
 
 The onboarding screen checks prerequisites and provides installation actions where possible.
 
 ### Sessions and elevation
 
-WSLC stores containers, images, volumes, and networks inside a **session**, and the
-session a `wslc` call lands in is chosen by the elevation level of the calling process —
-not by a flag. Each session has its own VHD-backed store under
+WSLC stores containers, images, volumes, and networks inside a **session**. By default,
+the session a `wslc` call lands in is chosen by the elevation level of the calling
+process. Each session has its own VHD-backed store under
 `%LOCALAPPDATA%\wslc\sessions\`:
 
 | Calling process | Session directory | Contents |
 |---|---|---|
-| Elevated | `wslc-cli-admin-<user>` | The store WinContainers manages |
-| Non-elevated | `wslc-cli-<user>` | A separate, independent store |
+| Non-elevated (default) | `wslc-cli-<user>` | The store WinContainers manages |
+| Elevated | `wslc-cli-admin-<user>` | The old administrator store |
 
-The two stores cannot see each other, and `wslc container list` has no `--session`
-option to switch between them. This is why WinContainers is launched elevated: the app,
-its in-process service, and the MCP server must all resolve to the same session, or the
-UI shows a different world than the one your containers live in.
+The non-elevated session is WSLC's **default** and is an **Elevation-Derived Session**.
+WinContainers runs with the standard user's `asInvoker` token, so its UI, in-process
+service, and MCP server all use the non-elevated `wslc-cli-<user>` session, which is
+shared with normal non-elevated shells, build scripts, and CI. Containers you run from a
+normal non-elevated shell appear in the WinContainers UI.
 
-The non-elevated session is WSLC's **default**, not a WinContainers concept. WSLC is
-designed to run containers without administrator rights, so any non-elevated caller — a
-terminal, a build script, CI — gets its own session created on demand. WinContainers
-does not need it; it lands in the admin session only because the app runs elevated. The
-non-elevated session is still useful as scratch space: the deploy skill builds images
-there so bind mounts and the volume-mount limit stay out of the admin session.
-
-Elevation is required for two distinct reasons, and it is worth keeping them apart:
+Two things are worth keeping apart: the session used for daily container operations, and
+the narrow **install-time** setup that needs elevation:
 
 1. **Session identity** — daily container operations need to run in the same session as
-   the rest of your tooling. This is a WSLC design constraint, not a Windows privilege
-   requirement.
-2. **Privileged setup** — enabling WSL2 and installing the WSLC MSI genuinely need
-   administrator rights. Onboarding requests elevation only for those steps, via
-   `OnboardingViewModel.RunElevatedCommandAsync`.
+   the rest of your tooling. Because WinContainers is non-elevated, it shares the default
+   `wslc-cli-<user>` session with your normal shell.
+2. **Privileged setup** — enabling WSL2 and installing or updating the WSLC MSI genuinely
+   need administrator rights. Onboarding requests elevation only for those prerequisite
+   steps, via `ElevatedCommandRunner.RunAsync`, and updating WSLC from
+   Settings asks for your confirmation before requesting administrator approval. Normal
+   container operations never elevate.
 
-Docker Desktop solves the same problem differently: its UI never elevates because
-privileged work lives in a LocalSystem service and the engine runs unprivileged inside
-the WSL2 distro. WinContainers runs the service in-process instead, so elevation is
-currently carried by the app process itself.
+`wslc --session <name>` exists and validates session names, but it is not a runtime bridge
+between elevation levels: targeting the old administrator session store
+(`wslc-cli-admin-<user>`) from a non-elevated process fails with
+`ERROR_ELEVATION_REQUIRED`. To reach containers in the old administrator store, use an
+elevated shell with `wslc --session`, for example:
+
+```powershell
+& 'C:\Program Files\WSL\wslc.exe' --session "wslc-cli-admin-$env:USERNAME" container list -a
+```
+
+Containers in the old administrator session store are not migrated and remain untouched.
+The app shows a one-time informational notice when that session directory exists so you
+know where those containers are; nothing is enumerated, moved, or deleted.
 
 Check which sessions exist and which one you are in:
 
@@ -70,8 +76,9 @@ Get-ChildItem "$env:LOCALAPPDATA\wslc\sessions"
 ```
 
 **Known failure mode:** if a session directory contains a `swap.vhdx` but no
-`storage.vhdx` — typically after an interrupted first run — `wslc` in that elevation
-level fails with `Cannot use ... as session storage because the directory is not empty`
+`storage.vhdx` — typically after an interrupted first run — `wslc` in that
+Elevation-Derived Session fails with
+`Cannot use ... as session storage because the directory is not empty`
 (`E_INVALIDARG`). Removing the stale directory lets WSLC recreate the session.
 
 When running WinContainers inside a Hyper-V virtual machine, enable nested virtualization on the Hyper-V host:
@@ -234,8 +241,10 @@ contains:
 |---|---|
 | `deploying-to-wincontainer` | `skill://wincontainer/deploying-to-wincontainer/SKILL.md` |
 
-The skill covers the elevated WSLC session, image build and export, MCP tar loading,
-the chunked upload workflow, limits, and verification. Its canonical source is
+The skill covers the non-elevated default session, image build and export, MCP tar loading,
+the chunked upload workflow, limits, and verification. It also explains that containers in
+the old administrator session store are not migrated and are not visible in WinContainers.
+Its canonical source is
 [`deploying-to-wincontainer`](.github/skills/deploying-to-wincontainer/SKILL.md);
 the approved directory, including supporting files, is copied into each app build.
 Clients receive a complete file manifest with SHA-256 digests and byte sizes.
@@ -476,7 +485,6 @@ Warnings are advisory and never change the outcome:
 
 | Warning | Meaning |
 | --- | --- |
-| `privileged_host_port` | An Install Parameter published a privileged host port (below 1024). |
 | `secret_visible_in_process_arguments` | Secrets were passed to the runtime, so their values were briefly visible in local process listings. |
 
 #### Secret exposure in process arguments

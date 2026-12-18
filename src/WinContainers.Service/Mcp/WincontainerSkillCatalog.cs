@@ -8,7 +8,7 @@ internal static class WincontainerSkillCatalog
 
     public static string ServerInstructions =>
         $"For deployment, image import or upload, redeploy, invisible-container diagnosis, " +
-        $"elevated-session troubleshooting, or volume-limit requests, load the Wincontainer " +
+        $"session-visibility troubleshooting, or volume-limit requests, load the Wincontainer " +
         $"operational skill at {DeploymentSkillUri} before planning or changing Wincontainer " +
         "state. Load it from this connected MCP server through the host's Skills workflow so " +
         "the host applies manifest verification and any required approval. Simple list, inspect, " +
