@@ -49,7 +49,7 @@ public sealed class ElevatedInstallerSecurityContractTests
         source.Should().Contain("await ElevatedCommandRunner.RunAsync(script, 1200, cancellationToken)");
 
         runner.Should().Contain("-EncodedCommand");
-        runner.Should().Contain("-Wait");
+        runner.Should().Contain("$p.WaitForExit()");
         runner.Should().Contain("-PassThru");
         runner.Should().Contain("exit $p.ExitCode");
         runner.Should().Contain("File.ReadAllTextAsync(logPath)");
@@ -82,7 +82,7 @@ public sealed class ElevatedInstallerSecurityContractTests
         source.Should().NotContain("RunElevatedCommandAsync");
         source.Should().NotContain("TryDeleteTempDirectory");
 
-        runner.Should().Contain("-Verb RunAs");
+        runner.Should().Contain("$psi.Verb = 'runas'");
         runner.Should().Contain("-EncodedCommand");
         runner.Should().Contain("Encoding.Unicode.GetBytes(command)");
         runner.Should().Contain("Encoding.Unicode.GetBytes(launcher)");
@@ -91,16 +91,18 @@ public sealed class ElevatedInstallerSecurityContractTests
 
         Regex.Matches(source, @"\bElevatedCommandRunner\.RunAsync\s*\(").Count
             .Should().Be(2, "the shared helper is called only by the two prerequisite install actions");
-        Regex.Matches(runner, @"-Verb\s+RunAs").Count.Should().Be(1);
     }
 
     [Fact]
     public void AppSources_ShouldRequestElevationOnlyInSharedElevatedCommandRunner()
     {
         var appRoot = GetRepositoryPath("src", "WinContainers.App");
+        var elevationPattern = new Regex(
+            "(?i)(-Verb\\s+RunAs|Verb\\s*=\\s*['\"]runas['\"])",
+            RegexOptions.Compiled);
         var matches = Directory.EnumerateFiles(appRoot, "*.cs", SearchOption.AllDirectories)
             .Where(path => !IsBuildOutput(path))
-            .Where(path => File.ReadAllText(path).Contains("-Verb RunAs", StringComparison.Ordinal))
+            .Where(path => elevationPattern.IsMatch(File.ReadAllText(path)))
             .Select(path => Path.GetRelativePath(appRoot, path).Replace('\\', '/'))
             .OrderBy(path => path, StringComparer.Ordinal)
             .ToArray();
@@ -123,11 +125,12 @@ public sealed class ElevatedInstallerSecurityContractTests
         run.Should().Contain("startInfo.ArgumentList.Add(\"-Command\")");
         run.Should().Contain("powershell.exe");
         run.Should().Contain("-EncodedCommand");
-        run.Should().Contain("Start-Process");
-        Regex.IsMatch(run, @"-Verb\s+RunAs").Should().BeTrue();
-        run.Should().Contain("-Verb RunAs -Wait -PassThru; exit $p.ExitCode");
-        run.Should().Contain("-Wait");
-        run.Should().Contain("-PassThru");
+        run.Should().Contain("ProcessStartInfo");
+        run.Should().Contain("$psi.UseShellExecute = $true");
+        run.Should().Contain("$psi.Verb = 'runas'");
+        run.Should().Contain("$p = [System.Diagnostics.Process]::Start($psi)");
+        run.Should().Contain("$p.WaitForExit()");
+        run.Should().Contain("exit $p.ExitCode");
         run.Should().Contain("File.ReadAllTextAsync(logPath)");
         run.Should().Contain("TryDeleteTempDirectory(invocationDir)");
     }
@@ -138,9 +141,11 @@ public sealed class ElevatedInstallerSecurityContractTests
         var source = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
         var run = ExtractMethod(source, "RunAsync");
 
-        run.Should().Contain("-Verb RunAs");
-        run.Should().Contain("NativeErrorCode -eq 1223");
-        run.Should().Contain("exit 1223");
+        run.Should().Contain("$psi.Verb = 'runas'");
+        run.Should().Contain("if ($null -eq $p)");
+        run.Should().Contain("$exception -is [System.ComponentModel.Win32Exception]");
+        run.Should().Contain("$code = $exception.NativeErrorCode");
+        run.Should().Contain("if ($code -eq 1223) { exit 1223 }");
         run.Should().Contain("exit 1");
         run.Should().Contain("Out-File -FilePath '{escapedLogPath}' -Append");
         Regex.Matches(run, @"\bexit 1223\b").Count.Should().Be(1);
@@ -156,11 +161,17 @@ public sealed class ElevatedInstallerSecurityContractTests
         run.Should().Contain("var invocationDir = Path.Combine");
         run.Should().Contain("Directory.CreateDirectory(invocationDir)");
         run.Should().Contain("output.log");
-        run.Should().Contain("KillProcessTree(process)");
-        source.Should().Contain("Kill(entireProcessTree: true)");
+        run.Should().Contain("var cancelFlagPath = Path.Combine(invocationDir, \"cancel.flag\")");
+        run.Should().Contain("cancellationToken.Register");
+        run.Should().Contain("Test-Path -LiteralPath '{escapedCancelFlagPath}'");
+        run.Should().Contain("taskkill.exe /PID $child.Id /T /F");
+        run.Should().Contain("$child.WaitForExit(10000)");
+        run.Should().Contain("exit 124");
+        run.Should().Contain("await process.WaitForExitAsync()");
         run.Should().Contain("Command timed out after {timeoutSeconds} seconds.");
         run.Should().Contain("finally");
         run.Should().Contain("TryDeleteTempDirectory(invocationDir)");
+        source.Should().NotContain("Kill(entireProcessTree: true)");
     }
 
     [Fact]

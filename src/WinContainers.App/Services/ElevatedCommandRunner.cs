@@ -5,20 +5,26 @@ namespace WinContainers_App.Services;
 
 internal static class ElevatedCommandRunner
 {
+    private const int TimeoutExitCode = 124;
+
     public static async Task<(int ExitCode, string Output)> RunAsync(
         string command,
         int timeoutSeconds,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var scriptDir = Path.Combine(Path.GetTempPath(), "WinContainers");
         var runId = Guid.NewGuid().ToString("N");
         var invocationDir = Path.Combine(scriptDir, $"elevated-{runId}");
         Directory.CreateDirectory(invocationDir);
         var logPath = Path.Combine(invocationDir, "output.log");
+        var cancelFlagPath = Path.Combine(invocationDir, "cancel.flag");
 
         try
         {
             var escapedLogPath = EscapePowerShellString(logPath);
+            var escapedCancelFlagPath = EscapePowerShellString(cancelFlagPath);
             var encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
             var launcher = "$ErrorActionPreference = 'Stop'; " +
                 "try {\n" +
@@ -30,17 +36,48 @@ internal static class ElevatedCommandRunner
                 "}\n";
             var encodedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(launcher));
 
-            var elevatedCommand =
-                $"$launcher = '{encodedLauncher}'; " +
+            // Timeout and cancellation are enforced inside the elevated launcher because the
+            // non-elevated caller cannot terminate elevated descendants. The launcher waits for
+            // the child tree to exit before returning, so the caller's cleanup runs afterward.
+            var elevatedLauncher =
+                "$ErrorActionPreference = 'Stop'; " +
+                $"$deadline = [DateTime]::UtcNow.AddSeconds({timeoutSeconds}); " +
                 "try { " +
-                "$p = Start-Process -FilePath 'powershell.exe' " +
-                "-ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$launcher) " +
-                "-Verb RunAs -Wait -PassThru; exit $p.ExitCode " +
-                "} catch [System.ComponentModel.Win32Exception] { " +
-                "if ($_.Exception.NativeErrorCode -eq 1223) { exit 1223 }; " +
-                $"$_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1 " +
+                "$child = Start-Process -FilePath 'powershell.exe' " +
+                $"-ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encodedLauncher}') " +
+                "-PassThru -WindowStyle Hidden -ErrorAction Stop; " +
+                "while (-not $child.HasExited) { " +
+                $"if (Test-Path -LiteralPath '{escapedCancelFlagPath}') {{ " +
+                "& taskkill.exe /PID $child.Id /T /F | Out-Null; " +
+                "$child.WaitForExit(10000) | Out-Null; exit 122 } " +
+                "if ([DateTime]::UtcNow -ge $deadline) { " +
+                "& taskkill.exe /PID $child.Id /T /F | Out-Null; " +
+                "$child.WaitForExit(10000) | Out-Null; exit 124 } " +
+                "Start-Sleep -Milliseconds 100 }; " +
+                "exit $child.ExitCode " +
                 "} catch { " +
                 $"$_ | Out-File -FilePath '{escapedLogPath}' -Append; exit 1 " +
+                "}";
+            var encodedElevatedLauncher = Convert.ToBase64String(Encoding.Unicode.GetBytes(elevatedLauncher));
+
+            var elevatedCommand =
+                $"$launcher = '{encodedElevatedLauncher}'; " +
+                "$psi = New-Object System.Diagnostics.ProcessStartInfo; " +
+                "$psi.FileName = 'powershell.exe'; " +
+                "$psi.Arguments = \"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $launcher\"; " +
+                "$psi.UseShellExecute = $true; " +
+                "$psi.Verb = 'runas'; " +
+                "try { " +
+                "$p = [System.Diagnostics.Process]::Start($psi); " +
+                "if ($null -eq $p) { throw 'Elevated process did not start.' }; " +
+                "$p.WaitForExit(); exit $p.ExitCode " +
+                "} catch { " +
+                "$code = 0; $exception = $_.Exception; " +
+                "while ($null -ne $exception) { " +
+                "if ($exception -is [System.ComponentModel.Win32Exception]) { $code = $exception.NativeErrorCode; break }; " +
+                "$exception = $exception.InnerException }; " +
+                $"$_ | Out-File -FilePath '{escapedLogPath}' -Append; " +
+                "if ($code -eq 1223) { exit 1223 }; exit 1 " +
                 "}";
 
             var startInfo = new ProcessStartInfo
@@ -59,28 +96,27 @@ internal static class ElevatedCommandRunner
             startInfo.ArgumentList.Add(elevatedCommand);
 
             using var process = new Process { StartInfo = startInfo };
+            using var cancelRegistration = cancellationToken.Register(() =>
+            {
+                try
+                {
+                    File.WriteAllText(cancelFlagPath, "cancel");
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            });
+
             process.Start();
 
             var stdoutTask = process.StandardOutput.ReadToEndAsync();
             var stderrTask = process.StandardError.ReadToEndAsync();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
 
-            try
-            {
-                await process.WaitForExitAsync(linked.Token);
-                await Task.WhenAll(stdoutTask, stderrTask);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                KillProcessTree(process);
-                throw;
-            }
-            catch (OperationCanceledException)
-            {
-                KillProcessTree(process);
-                return (-1, $"Command timed out after {timeoutSeconds} seconds.");
-            }
+            await process.WaitForExitAsync();
+            await Task.WhenAll(stdoutTask, stderrTask);
 
             var stdout = await stdoutTask;
             var stderr = await stderrTask;
@@ -89,30 +125,21 @@ internal static class ElevatedCommandRunner
                 ? (string.IsNullOrEmpty(stderr) ? stdout : $"{stdout}\n{stderr}")
                 : logOutput;
 
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+
+            if (process.ExitCode == TimeoutExitCode)
+            {
+                return (-1, $"Command timed out after {timeoutSeconds} seconds.");
+            }
+
             return (process.ExitCode, combined.Trim());
         }
         finally
         {
             TryDeleteTempDirectory(invocationDir);
-        }
-    }
-
-    private static void KillProcessTree(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (InvalidOperationException ex)
-        {
-            Debug.WriteLine($"[ElevatedCommandRunner] Timed-out process already exited: {ex.Message}");
-        }
-        catch (System.ComponentModel.Win32Exception ex)
-        {
-            Debug.WriteLine($"[ElevatedCommandRunner] Failed to kill timed-out process: {ex.Message}");
         }
     }
 

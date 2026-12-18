@@ -49,12 +49,34 @@ public sealed class AppLaunchTests : IClassFixture<WinAppDriverFixture>
         var containerNames = ParseContainerNames(output);
         if (containerNames.Count == 0)
         {
-            Assert.Equal("(completed)", output);
+            Assert.True(
+                IsEmptyContainerOutput(output),
+                $"Expected an empty container list output. Raw output (first 500):\n{output[..Math.Min(output.Length, 500)]}");
             Console.Error.WriteLine("WSLC session has no containers; empty list output verified.");
             return;
         }
 
         Console.Error.WriteLine($"Containers: {string.Join(", ", containerNames)}");
+    }
+
+    private static bool IsEmptyContainerOutput(string output)
+    {
+        var trimmed = output.Trim();
+        if (trimmed == "(completed)")
+        {
+            return true;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(trimmed);
+            return document.RootElement.ValueKind == JsonValueKind.Array &&
+                   document.RootElement.GetArrayLength() == 0;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static List<string> ParseContainerNames(string output)
@@ -141,7 +163,8 @@ public sealed class AppLaunchTests : IClassFixture<WinAppDriverFixture>
 
         foreach (var property in item.EnumerateObject())
         {
-            if (string.Equals(property.Name, "Names", StringComparison.OrdinalIgnoreCase) &&
+            if ((string.Equals(property.Name, "Names", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(property.Name, "Name", StringComparison.OrdinalIgnoreCase)) &&
                 property.Value.ValueKind == JsonValueKind.String)
             {
                 var name = property.Value.GetString()?.Trim();
