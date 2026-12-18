@@ -282,7 +282,8 @@ public class RuntimeContractTests
 
         source.Should().NotContain("Default Version: 2");
         source.Should().Contain("WslVersionParser");
-        source.Should().Contain("2.9.3");
+        source.Should().Contain("WslVersionParser.MinimumVersion");
+        source.Should().NotContain("2.9.3");
         source.Should().Contain("wsl --update");
         source.Should().Contain("WSL not installed");
         source.Should().Contain("Could not determine WSL version");
@@ -299,7 +300,7 @@ public class RuntimeContractTests
 
         source.Should().Contain("Wsl2UpdateRequired = false");
         source.Should().Contain("Wsl2UpdateRequired = true");
-        source.Should().Contain("OnPropertyChanged(nameof(Wsl2ActionLabel))");
+        source.Should().NotContain("OnPropertyChanged(nameof(Wsl2ActionLabel))");
         source.Should().Contain("public string Wsl2ActionLabel => Wsl2UpdateRequired ? \"Update\" : \"Install\";");
     }
 
@@ -322,9 +323,11 @@ public class RuntimeContractTests
             "../../../../../src/WinContainers.App/ViewModels/OnboardingViewModel.cs"));
         var source = File.ReadAllText(path);
 
-        source.Should().Contain("var wslCommand = updateWsl ? \"wsl --update\" : \"wsl --install --no-distribution\";");
+        source.Should().Contain("\"wsl --update\"");
+        source.Should().Contain("\"wsl --install --no-distribution\"");
         source.Should().Contain("await RunElevatedCommandAsync(");
         source.Should().Contain("await CheckWsl2Async();");
+        source.Should().Contain("await RecheckWsl2Async();");
     }
 
     [Fact]
@@ -1077,9 +1080,9 @@ public class RuntimeContractTests
             """;
 
         WslVersionParser.Parse(minimumOutput).Should().Be(new Version(2, 9, 3));
-        WslVersionParser.IsSupported(minimumOutput).Should().BeTrue();
+        WslVersionParser.IsSupported(WslVersionParser.Parse(minimumOutput)).Should().BeTrue();
         WslVersionParser.Parse(newerOutput).Should().Be(new Version(2, 9, 3, 0));
-        WslVersionParser.IsSupported(newerOutput).Should().BeTrue();
+        WslVersionParser.IsSupported(WslVersionParser.Parse(newerOutput)).Should().BeTrue();
     }
 
     [Fact]
@@ -1091,7 +1094,7 @@ public class RuntimeContractTests
             """;
 
         WslVersionParser.Parse(output).Should().Be(new Version(2, 1, 5, 0));
-        WslVersionParser.IsSupported(output).Should().BeFalse();
+        WslVersionParser.IsSupported(WslVersionParser.Parse(output)).Should().BeFalse();
     }
 
     [Fact]
@@ -1109,7 +1112,18 @@ public class RuntimeContractTests
             """;
 
         WslVersionParser.Parse(output).Should().Be(new Version(2, 9, 3, 0));
-        WslVersionParser.IsSupported(output).Should().BeTrue();
+        WslVersionParser.IsSupported(WslVersionParser.Parse(output)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void WslVersionParser_ShouldNotTreatWslgAsWslLabel()
+    {
+        const string output = """
+            WSLg version: 1.0.66
+            WSL version: 2.9.3.0
+            """;
+
+        WslVersionParser.Parse(output).Should().Be(new Version(2, 9, 3, 0));
     }
 
     [Fact]
@@ -1135,7 +1149,7 @@ public class RuntimeContractTests
     {
         WslVersionParser.Parse("Usage: wsl.exe [Argument] [Options...]").Should().BeNull();
         WslVersionParser.Parse("Invalid command line option: --version").Should().BeNull();
-        WslVersionParser.IsSupported("Usage: wsl.exe [Argument] [Options...]").Should().BeFalse();
+        WslVersionParser.IsSupported(WslVersionParser.Parse("Usage: wsl.exe [Argument] [Options...]")).Should().BeFalse();
     }
 
     [Theory]
@@ -1145,7 +1159,7 @@ public class RuntimeContractTests
     public void WslVersionParser_ShouldNotParseEmptyInput(string? output)
     {
         WslVersionParser.Parse(output).Should().BeNull();
-        WslVersionParser.IsSupported(output).Should().BeFalse();
+        WslVersionParser.IsSupported(WslVersionParser.Parse(output)).Should().BeFalse();
     }
 
     [Fact]

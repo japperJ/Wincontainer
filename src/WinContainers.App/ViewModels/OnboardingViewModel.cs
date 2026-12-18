@@ -30,13 +30,7 @@ public partial class OnboardingViewModel : ViewModelBase
     public bool Wsl2UpdateRequired
     {
         get => _wsl2UpdateRequired;
-        set
-        {
-            if (SetProperty(ref _wsl2UpdateRequired, value))
-            {
-                OnPropertyChanged(nameof(Wsl2ActionLabel));
-            }
-        }
+        set => SetProperty(ref _wsl2UpdateRequired, value);
     }
 
     public string Wsl2ActionLabel => Wsl2UpdateRequired ? "Update" : "Install";
@@ -152,9 +146,7 @@ public partial class OnboardingViewModel : ViewModelBase
             var version = result.ExitCode == 0 ? WslVersionParser.Parse(output) : null;
             if (version is null)
             {
-                Wsl2Available = false;
-                Wsl2UpdateRequired = true;
-                Wsl2Status = "Could not determine WSL version — update WSL";
+                MarkWslVersionUndetermined();
                 return;
             }
 
@@ -162,14 +154,33 @@ public partial class OnboardingViewModel : ViewModelBase
             Wsl2UpdateRequired = !Wsl2Available;
             Wsl2Status = Wsl2Available
                 ? $"WSL {version} detected"
-                : $"WSL {version} is older than 2.9.3 — update required (run wsl --update)";
+                : $"WSL {version} is older than {WslVersionParser.MinimumVersion} — update required (run wsl --update)";
         }
         catch
         {
-            Wsl2Available = false;
-            Wsl2UpdateRequired = true;
-            Wsl2Status = "Could not determine WSL version — update WSL";
+            MarkWslVersionUndetermined();
         }
+    }
+
+    private void MarkWslVersionUndetermined()
+    {
+        Wsl2Available = false;
+        Wsl2UpdateRequired = true;
+        Wsl2Status = "Could not determine WSL version — update WSL";
+    }
+
+    private async Task RecheckWsl2Async()
+    {
+        try
+        {
+            await CheckWsl2Async();
+        }
+        catch
+        {
+            MarkWslVersionUndetermined();
+        }
+
+        OnPropertyChanged(nameof(AllPrerequisitesMet));
     }
 
     private async Task CheckWslcAsync()
@@ -243,67 +254,84 @@ public partial class OnboardingViewModel : ViewModelBase
             : $"Windows {version.Major}.{version.Minor} (build {version.Build}) - Windows 11 required";
     }
 
+    private sealed record WslActionFlow(
+        string StartProgress,
+        string StartLog,
+        string Command,
+        string ElevatedStart,
+        string ElevatedCompletion,
+        string SuccessProgress,
+        string SuccessLog,
+        string FailureProgress,
+        string FailureLogPrefix,
+        string ErrorLogPrefix);
+
+    private static readonly WslActionFlow InstallWsl2Flow = new(
+        StartProgress: "Installing WSL2 (this may take several minutes)...",
+        StartLog: "Installing WSL2... Downloading from Windows Update if needed.",
+        Command: "wsl --install --no-distribution",
+        ElevatedStart: "Write-Output 'Enabling WSL2 and Virtual Machine Platform features...'; ",
+        ElevatedCompletion: "Write-Output 'WSL2 install command completed.'",
+        SuccessProgress: "WSL2 installed. Checking status...",
+        SuccessLog: "WSL2 installation completed. A reboot may be required.",
+        FailureProgress: "WSL2 installation failed. Check output for details.",
+        FailureLogPrefix: "WSL2 installation failed",
+        ErrorLogPrefix: "WSL2 installation error");
+
+    private static readonly WslActionFlow UpdateWslFlow = new(
+        StartProgress: "Updating WSL (this may take several minutes)...",
+        StartLog: "Updating WSL...",
+        Command: "wsl --update",
+        ElevatedStart: "Write-Output 'Updating WSL...'; ",
+        ElevatedCompletion: "Write-Output 'WSL update command completed.'",
+        SuccessProgress: "WSL updated. Checking status...",
+        SuccessLog: "WSL update completed. Checking version...",
+        FailureProgress: "WSL update failed. Check output for details.",
+        FailureLogPrefix: "WSL update failed",
+        ErrorLogPrefix: "WSL update error");
+
     public async Task InstallWsl2Async()
     {
-        var updateWsl = Wsl2UpdateRequired;
+        var flow = Wsl2UpdateRequired ? UpdateWslFlow : InstallWsl2Flow;
         IsInstalling = true;
-        InstallProgress = updateWsl
-            ? "Updating WSL (this may take several minutes)..."
-            : "Installing WSL2 (this may take several minutes)...";
-        _output.Write(
-            updateWsl ? "Updating WSL..." : "Installing WSL2... Downloading from Windows Update if needed.",
-            LogLevel.Info);
+        InstallProgress = flow.StartProgress;
+        _output.Write(flow.StartLog, LogLevel.Info);
 
+        var succeeded = false;
         try
         {
-            var wslCommand = updateWsl ? "wsl --update" : "wsl --install --no-distribution";
-            var startMessage = updateWsl
-                ? "Write-Output 'Updating WSL...'; "
-                : "Write-Output 'Enabling WSL2 and Virtual Machine Platform features...'; ";
-            var completionMessage = updateWsl
-                ? "Write-Output 'WSL update command completed.'"
-                : "Write-Output 'WSL2 install command completed.'";
             var result = await RunElevatedCommandAsync(
-                startMessage +
+                flow.ElevatedStart +
                 "$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User'); " +
-                $"{wslCommand}; " +
-                completionMessage, 600);
+                $"{flow.Command}; " +
+                flow.ElevatedCompletion, 600);
             _output.Write(result.Output, LogLevel.Info);
 
             if (result.ExitCode == 0)
             {
-                InstallProgress = updateWsl
-                    ? "WSL updated. Checking status..."
-                    : "WSL2 installed. Checking status...";
-                await CheckWsl2Async();
-                OnPropertyChanged(nameof(AllPrerequisitesMet));
-                _output.Write(
-                    updateWsl
-                        ? "WSL update completed. Checking version..."
-                        : "WSL2 installation completed. A reboot may be required.",
-                    LogLevel.Info);
+                InstallProgress = flow.SuccessProgress;
+                succeeded = true;
             }
             else
             {
-                InstallProgress = updateWsl
-                    ? "WSL update failed. Check output for details."
-                    : "WSL2 installation failed. Check output for details.";
+                InstallProgress = flow.FailureProgress;
                 _output.Write(
-                    updateWsl
-                        ? $"WSL update failed (exit {result.ExitCode}): {result.Output}"
-                        : $"WSL2 installation failed (exit {result.ExitCode}): {result.Output}",
+                    $"{flow.FailureLogPrefix} (exit {result.ExitCode}): {result.Output}",
                     LogLevel.Error);
             }
         }
         catch (Exception ex)
         {
             InstallProgress = $"Installation error: {ex.Message}";
-            _output.Write(
-                updateWsl ? $"WSL update error: {ex.Message}" : $"WSL2 installation error: {ex.Message}",
-                LogLevel.Error);
+            _output.Write($"{flow.ErrorLogPrefix}: {ex.Message}", LogLevel.Error);
         }
         finally
         {
+            await RecheckWsl2Async();
+            if (succeeded)
+            {
+                _output.Write(flow.SuccessLog, LogLevel.Info);
+            }
             IsInstalling = false;
         }
     }
