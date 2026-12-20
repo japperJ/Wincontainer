@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using Windows.Graphics;
 using WinContainers.AI;
 using WinContainers.Core;
+using WinContainers.Runtime;
 using WinContainers_App.Pages;
 using WinContainers_App.Services;
 using WinContainers_App.ViewModels;
@@ -185,6 +186,16 @@ public sealed partial class MainWindow : Window
 
     private async Task MeasureStorageWarningAsync()
     {
+        // Before WSLC is installed there is no store to measure, so the check would
+        // only produce a "store not found" warning over the onboarding screen. Wait
+        // until the runtime is available (re-checked when onboarding completes).
+        if (!RuntimeTools.IsExecutableAvailable("wslc"))
+        {
+            StorageWarningBar.IsOpen = false;
+            StorageWarningBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         try
         {
             var storage = App.Services.GetRequiredService<StorageUsageService>();
@@ -492,6 +503,7 @@ public sealed partial class MainWindow : Window
     {
         RootNavigation.Visibility = Visibility.Visible;
         NavigateTo("Dashboard");
+        _ = MeasureStorageWarningAsync();
     }
 
     public void NavigateBack()

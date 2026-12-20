@@ -1506,6 +1506,33 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void MainWindow_ShouldOnlyWarnAboutStorageAfterWslcIsAvailable()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        var measureStart = source.IndexOf("private async Task MeasureStorageWarningAsync()", StringComparison.Ordinal);
+        measureStart.Should().BeGreaterThanOrEqualTo(0);
+        var measureEnd = source.IndexOf("\n    }", measureStart, StringComparison.Ordinal);
+        measureEnd.Should().BeGreaterThan(measureStart);
+        var measure = source.Substring(measureStart, measureEnd - measureStart);
+
+        // The storage check must wait for the WSLC prerequisite: on a fresh install
+        // the store does not exist yet and a warning would cover the onboarding screen.
+        var availabilityIndex = measure.IndexOf("RuntimeTools.IsExecutableAvailable(\"wslc\")", StringComparison.Ordinal);
+        availabilityIndex.Should().BeGreaterThanOrEqualTo(0);
+        availabilityIndex.Should().BeLessThan(measure.IndexOf("StorageWarningBar.IsOpen = report.HasWarning", StringComparison.Ordinal));
+
+        var navigateStart = source.IndexOf("public void NavigateToMainContent()", StringComparison.Ordinal);
+        navigateStart.Should().BeGreaterThanOrEqualTo(0);
+        var navigateEnd = source.IndexOf("\n    }", navigateStart, StringComparison.Ordinal);
+        var navigate = source.Substring(navigateStart, navigateEnd - navigateStart);
+        navigate.Should().Contain("_ = MeasureStorageWarningAsync();");
+    }
+
+    [Fact]
     public void MainWindow_ShouldGateEveryAiSurfaceFromThePolicyDecision()
     {
         var path = Path.GetFullPath(Path.Combine(
