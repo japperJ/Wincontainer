@@ -1,6 +1,5 @@
 using WinContainers.Core.Logging;
 using WinContainers_App.Services;
-using LogLevel = WinContainers_App.Services.LogLevel;
 
 namespace WinContainers_App.ViewModels;
 
@@ -40,6 +39,7 @@ public sealed class LogSessionViewModel : ViewModelBase
     private bool _isAlwaysOnTop;
     private bool _isDetached;
     private string _levelFilter = "All";
+    private int _renderPending;
 
     public LogSessionViewModel(LogSessionRegistry registry, LogWindowTracker tracker, IOutputService output)
     {
@@ -271,13 +271,43 @@ public sealed class LogSessionViewModel : ViewModelBase
         IsDetached = _source is { } source && _tracker.IsOpen(source);
     }
 
-    private void OnBufferChanged(object? sender, EventArgs e) => Render();
+    private void OnBufferChanged(object? sender, EventArgs e) => ScheduleRender();
 
-    private void OnOutputWritten(object? sender, OutputWrittenEventArgs e) => Render();
+    private void OnOutputWritten(object? sender, OutputWrittenEventArgs e) => ScheduleRender();
 
     private void OnOutputCleared(object? sender, EventArgs e) => Render(force: true);
 
     private void OnStatusChanged(object? sender, LogSessionStatusEventArgs e) => ApplyStatus(e.Status);
+
+    /// <summary>
+    /// Coalesces a burst of buffer changes into one render per dispatcher tick, so a fast stream
+    /// costs one full-buffer rebuild instead of one per appended line. The render reads the
+    /// latest snapshot, so skipping intermediate ticks never loses content.
+    /// </summary>
+    private void ScheduleRender()
+    {
+        if (Interlocked.Exchange(ref _renderPending, 1) == 1)
+        {
+            return;
+        }
+
+        var dispatcher = Dispatcher;
+        if (dispatcher is null)
+        {
+            _renderPending = 0;
+            Render();
+            return;
+        }
+
+        if (!dispatcher.TryEnqueue(() =>
+            {
+                _renderPending = 0;
+                Render();
+            }))
+        {
+            _renderPending = 0;
+        }
+    }
 
     private void ApplyStatus(LogSessionStatus status)
     {
@@ -291,6 +321,7 @@ public sealed class LogSessionViewModel : ViewModelBase
                     ? $"Reconnecting (attempt {status.Attempt})."
                     : "Reconnecting.",
                 LogConnectionState.Polling => "Polling every 3s",
+                LogConnectionState.Failed => "Failed",
                 _ => "Stopped",
             };
 
@@ -321,18 +352,10 @@ public sealed class LogSessionViewModel : ViewModelBase
 
     private string RenderOutput()
     {
-        var minimum = MinimumLevel(LevelFilter);
+        var minimum = LogLevelFilters.MinimumLevel(LevelFilter);
         var lines = _output.History
             .Where(entry => entry.Level >= minimum)
             .Select(entry => entry.Message);
         return string.Join(Environment.NewLine, lines);
     }
-
-    private static LogLevel MinimumLevel(string filter) => filter switch
-    {
-        "Warnings" => LogLevel.Warning,
-        "Errors" => LogLevel.Error,
-        "Info" => LogLevel.Info,
-        _ => LogLevel.Debug,
-    };
 }
