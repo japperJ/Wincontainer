@@ -27,6 +27,12 @@ public sealed class LogWindowTracker
     /// <summary>Raised, outside the lock, when the last open Log Window closes.</summary>
     public event EventHandler? LastWindowClosed;
 
+    /// <summary>
+    /// Raised, outside the lock, whenever a window is registered or unregistered, so in-app
+    /// views can show or hide their Detached indicator.
+    /// </summary>
+    public event EventHandler? OpenChanged;
+
     /// <summary>True when at least one Log Window is open.</summary>
     public bool HasOpenWindows
     {
@@ -78,10 +84,18 @@ public sealed class LogWindowTracker
     /// </summary>
     public bool TryRegister(LogSource source)
     {
+        bool added;
         lock (_gate)
         {
-            return _open.Add(source);
+            added = _open.Add(source);
         }
+
+        if (added)
+        {
+            OpenChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        return added;
     }
 
     /// <summary>
@@ -101,6 +115,11 @@ public sealed class LogWindowTracker
         if (last)
         {
             LastWindowClosed?.Invoke(this, EventArgs.Empty);
+        }
+
+        if (removed)
+        {
+            OpenChanged?.Invoke(this, EventArgs.Empty);
         }
 
         return removed;

@@ -251,7 +251,7 @@ public sealed class LogSession : IDisposable
         }
         catch (LogSourceUnavailableException ex)
         {
-            SetLoopStatus(new LogSessionStatus(LogConnectionState.Failed, Message: ex.Message), ct);
+            SetLoopStatus(LogSessionStatus.Removed(ex.Message), ct);
             return false;
         }
         catch
@@ -282,7 +282,7 @@ public sealed class LogSession : IDisposable
         }
         catch (LogSourceUnavailableException ex)
         {
-            SetLoopStatus(new LogSessionStatus(LogConnectionState.Failed, Message: ex.Message), ct);
+            SetLoopStatus(LogSessionStatus.Removed(ex.Message), ct);
             return (StreamOutcome.Unavailable, delivered);
         }
         catch
@@ -316,7 +316,7 @@ public sealed class LogSession : IDisposable
             }
             catch (LogSourceUnavailableException ex)
             {
-                SetLoopStatus(new LogSessionStatus(LogConnectionState.Failed, Message: ex.Message), ct);
+                SetLoopStatus(LogSessionStatus.Removed(ex.Message), ct);
                 return;
             }
             catch (Exception ex)
