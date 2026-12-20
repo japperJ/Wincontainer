@@ -1,4 +1,3 @@
-using System.Net;
 using System.Runtime.CompilerServices;
 using WinContainers.Core.Logging;
 
@@ -25,17 +24,7 @@ public sealed class ContainerLogStreamSource(IWslcServiceClient client) : ILogSt
 
         while (true)
         {
-            bool moved;
-            try
-            {
-                moved = await lines.MoveNextAsync();
-            }
-            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
-            {
-                throw new LogSourceUnavailableException($"Container '{id}' no longer exists.");
-            }
-
-            if (!moved)
+            if (!await lines.MoveNextAsync())
             {
                 yield break;
             }
@@ -49,20 +38,18 @@ public sealed class ContainerLogStreamSource(IWslcServiceClient client) : ILogSt
         var id = RequireContainerId(source);
         ct.ThrowIfCancellationRequested();
 
-        try
+        var output = await _client.GetContainerLogsAsync(id, tail);
+        if (LogSourceAvailability.IsRuntimeFailureMessage(output))
         {
-            var output = await _client.GetContainerLogsAsync(id, tail);
             if (LogSourceAvailability.IsMissingContainerMessage(output))
             {
                 throw new LogSourceUnavailableException($"Container '{id}' no longer exists.");
             }
 
-            return output;
+            throw new IOException(output);
         }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
-        {
-            throw new LogSourceUnavailableException($"Container '{id}' no longer exists.");
-        }
+
+        return output;
     }
 
     private static string RequireContainerId(LogSource source) =>

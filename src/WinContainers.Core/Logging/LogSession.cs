@@ -287,15 +287,25 @@ public sealed class LogSession : IDisposable
         while (!ct.IsCancellationRequested)
         {
             SetLoopStatus(new LogSessionStatus(LogConnectionState.Streaming, streamAttempt), ct);
-            var (outcome, delivered) = await ConsumeStreamAsync(ct).ConfigureAwait(false);
+            var (outcome, delivered, lastDeliveredAt) = await ConsumeStreamAsync(ct).ConfigureAwait(false);
             if (ct.IsCancellationRequested || outcome == StreamOutcome.Unavailable)
             {
                 return;
             }
 
-            if (delivered > 0)
+            if (outcome == StreamOutcome.Ended)
             {
                 _resumeSince = _options.TimeProvider.GetUtcNow();
+            }
+            else if (lastDeliveredAt is { } confirmedCursor)
+            {
+                // Only advance to the last confirmed delivery, so lines produced while the
+                // stream stalled are replayed on reconnect instead of skipped.
+                _resumeSince = confirmedCursor;
+            }
+
+            if (delivered > 0)
+            {
                 if (outcome == StreamOutcome.Ended)
                 {
                     // A clean end after lines means the container stopped or restarted; a
@@ -346,20 +356,34 @@ public sealed class LogSession : IDisposable
         }
     }
 
-    private async Task<(StreamOutcome Outcome, int Delivered)> ConsumeStreamAsync(CancellationToken ct)
+    private async Task<(StreamOutcome Outcome, int Delivered, DateTimeOffset? LastDeliveredAt)> ConsumeStreamAsync(
+        CancellationToken ct)
     {
         var delivered = 0;
+        DateTimeOffset? lastDeliveredAt = null;
+        var replay = new StreamReplayFilter(_buffer.TailNormalTexts(_options.MaxLines));
+
+        void Release(IReadOnlyList<string> lines)
+        {
+            foreach (var line in lines)
+            {
+                AppendLines([new LogLine(line)]);
+                delivered++;
+                lastDeliveredAt = _options.TimeProvider.GetUtcNow();
+            }
+        }
+
         try
         {
             await foreach (var line in _source.StreamAsync(Source, _resumeSince, ct)
                                .WithCancellation(ct)
                                .ConfigureAwait(false))
             {
-                AppendLines([new LogLine(line)]);
-                delivered++;
+                Release(replay.Accept(line));
             }
 
-            return (StreamOutcome.Ended, delivered);
+            Release(replay.Flush());
+            return (StreamOutcome.Ended, delivered, lastDeliveredAt);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -368,11 +392,12 @@ public sealed class LogSession : IDisposable
         catch (LogSourceUnavailableException ex)
         {
             SetLoopStatus(LogSessionStatus.Removed(ex.Message), ct);
-            return (StreamOutcome.Unavailable, delivered);
+            return (StreamOutcome.Unavailable, delivered, lastDeliveredAt);
         }
         catch
         {
-            return (StreamOutcome.Faulted, delivered);
+            Release(replay.Flush());
+            return (StreamOutcome.Faulted, delivered, lastDeliveredAt);
         }
     }
 
@@ -556,6 +581,89 @@ public sealed class LogSession : IDisposable
         Ended,
         Faulted,
         Unavailable,
+    }
+
+    /// <summary>
+    /// Skips the leading stream lines that replay a suffix of the buffered lines (from the seed
+    /// poll or a previous connection), comparing whole ordered lines. The shortest complete
+    /// suffix match is treated as replay so genuine repeated lines that follow are kept.
+    /// </summary>
+    private sealed class StreamReplayFilter
+    {
+        private readonly IReadOnlyList<string> _buffered;
+        private readonly List<string> _pending = [];
+        private List<int>? _candidates;
+        private bool _disabled;
+
+        public StreamReplayFilter(IReadOnlyList<string> buffered)
+        {
+            _buffered = buffered;
+            _disabled = buffered.Count == 0;
+        }
+
+        /// <summary>
+        /// Accepts the next stream line and returns the lines that should be appended. Lines
+        /// that may still be part of a replayed prefix are held until confirmed or ruled out.
+        /// </summary>
+        public IReadOnlyList<string> Accept(string line)
+        {
+            if (_disabled)
+            {
+                return new[] { line };
+            }
+
+            var offset = _pending.Count;
+            _pending.Add(line);
+
+            if (_candidates is null)
+            {
+                _candidates = [];
+                for (var start = 0; start < _buffered.Count; start++)
+                {
+                    if (string.Equals(_buffered[start], line, StringComparison.Ordinal))
+                    {
+                        _candidates.Add(start);
+                    }
+                }
+            }
+            else
+            {
+                _candidates.RemoveAll(start => start + offset >= _buffered.Count
+                    || !string.Equals(_buffered[start + offset], line, StringComparison.Ordinal));
+            }
+
+            if (_candidates.Count == 0)
+            {
+                // Not the start of any buffered suffix: everything held is genuinely new.
+                var released = _pending.ToArray();
+                _pending.Clear();
+                _disabled = true;
+                return released;
+            }
+
+            if (_candidates.Any(start => start + offset == _buffered.Count - 1))
+            {
+                _pending.Clear();
+                _disabled = true;
+                return Array.Empty<string>();
+            }
+
+            return Array.Empty<string>();
+        }
+
+        /// <summary>Releases held lines when the stream ends before a replay prefix resolves.</summary>
+        public IReadOnlyList<string> Flush()
+        {
+            if (_pending.Count == 0)
+            {
+                return Array.Empty<string>();
+            }
+
+            var released = _pending.ToArray();
+            _pending.Clear();
+            _disabled = true;
+            return released;
+        }
     }
 
     private sealed class Subscription(LogSession session) : IDisposable

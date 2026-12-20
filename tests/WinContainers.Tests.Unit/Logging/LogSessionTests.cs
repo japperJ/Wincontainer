@@ -163,6 +163,55 @@ public sealed class LogSessionTests
     }
 
     [Fact]
+    public async Task FaultedStreamAfterDelivery_ResumesFromTheLastDeliveredCursor()
+    {
+        var start = DateTimeOffset.Parse("2026-12-20T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        var clock = new SteppingTimeProvider(start, TimeSpan.FromMinutes(1));
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("seed");
+        source.EnqueueStreamThenFail(new IOException("dropped"), "a");
+        source.EnqueueStreamThenBlock("b");
+        var session = CreateSession(source, options: Options(timeProvider: clock));
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(() => source.StreamCalls >= 2, "the reconnect");
+        source.StreamSinces.Should().HaveCountGreaterThanOrEqualTo(2);
+        source.StreamSinces[0].Should().Be(start);
+        source.StreamSinces[1].Should().Be(start.AddMinutes(1));
+    }
+
+    [Fact]
+    public async Task StreamReplay_SkipsBufferedHistoryWithoutDuplicatingIt()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("a\nb\nc\n");
+        source.EnqueueStreamThenBlock("b", "c", "d");
+        var session = CreateSession(source);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Snapshot().Any(line => line.Text == "d"),
+            "the new streamed line");
+        session.Snapshot().Select(line => line.Text).Should().Equal("a", "b", "c", "d");
+    }
+
+    [Fact]
+    public async Task StreamReplay_SkipsOnlyTheShortestOverlapSoRepeatedNewLinesSurvive()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("tick\ntick\n");
+        source.EnqueueStreamThenBlock("tick", "tick");
+        var session = CreateSession(source);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(() => session.Snapshot().Count == 3, "the repeated tick");
+        session.Snapshot().Select(line => line.Text).Should().Equal("tick", "tick", "tick");
+    }
+
+    [Fact]
     public async Task RepeatedStreamFailures_FallBackToPolling_ThenFail()
     {
         var source = new FakeLogStreamSource();

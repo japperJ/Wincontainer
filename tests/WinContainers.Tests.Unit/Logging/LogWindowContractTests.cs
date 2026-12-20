@@ -120,6 +120,17 @@ public sealed class LogWindowContractTests
     }
 
     [Fact]
+    public void LogWindow_ShouldRefreshSourceChoicesAndShowMainWindowOnReattach()
+    {
+        var xaml = LogWindowXaml();
+        var source = LogWindowSource();
+
+        xaml.Should().Contain("DropDownOpened=\"SourcePicker_DropDownOpened\"");
+        source.Should().Contain("SourcePicker_DropDownOpened");
+        source.Should().Contain("MainWindow.Instance?.ShowAndActivate()");
+    }
+
+    [Fact]
     public void App_ShouldRegisterTheLogWindowManagerAsASingleton()
     {
         var source = AppSource.Read("App.xaml.cs");

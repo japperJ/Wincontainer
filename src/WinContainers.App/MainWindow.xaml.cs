@@ -32,6 +32,13 @@ public sealed partial class MainWindow : Window
 
     public static MainWindow? Instance { get; private set; }
 
+    /// <summary>Shows and activates the main window, for example when a Log Window re-attaches.</summary>
+    public void ShowAndActivate()
+    {
+        ShowWindow(_mainHwnd, SW_SHOW);
+        Activate();
+    }
+
     /// <summary>Level filter labels offered by the Output pane and Log Windows.</summary>
     public IReadOnlyList<string> LogLevelFilterLabels => LogLevelFilters.Labels;
 
@@ -80,6 +87,7 @@ public sealed partial class MainWindow : Window
         _navigation.SetFrame(RootFrame);
 
         _output.OutputWritten += OnOutputWritten;
+        _output.OutputCleared += OnOutputCleared;
         _logWindows.WindowsChanged += (_, _) =>
             DispatcherQueue.TryEnqueue(UpdateOutputDetachedState);
 
@@ -171,6 +179,15 @@ public sealed partial class MainWindow : Window
             OutputTextBlock.Text += $"{prefix}{e.Message}";
             OutputTabText.Text = $"Last output: {DateTime.Now:HH:mm:ss}";
             OutputScrollViewer.ChangeView(null, OutputScrollViewer.ScrollableHeight, null);
+        });
+    }
+
+    private void OnOutputCleared(object? sender, EventArgs e)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            OutputTextBlock.Text = string.Empty;
+            OutputTabText.Text = "Cleared";
         });
     }
 

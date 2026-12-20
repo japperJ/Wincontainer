@@ -237,6 +237,7 @@ public sealed class LogSessionViewModel : ViewModelBase
         }
 
         _session?.Clear();
+        ForceRender();
     }
 
     /// <summary>Records a user scroll so auto-scroll can suspend or resume.</summary>
@@ -326,6 +327,46 @@ public sealed class LogSessionViewModel : ViewModelBase
 
         CanRetry = status.State == LogConnectionState.Failed && status.CanRetry && !status.IsRemoved;
         StatusDetails = status.Message ?? string.Empty;
+
+        if (status.IsRemoved)
+        {
+            ReleasePauseAndRender();
+        }
+    }
+
+    private void ForceRender()
+    {
+        var dispatcher = Dispatcher;
+        if (dispatcher is null || dispatcher.HasThreadAccess)
+        {
+            Render(force: true);
+            return;
+        }
+
+        dispatcher.TryEnqueue(() => Render(force: true));
+    }
+
+    private void ReleasePauseAndRender()
+    {
+        var dispatcher = Dispatcher;
+        if (dispatcher is null || dispatcher.HasThreadAccess)
+        {
+            UnpauseAndRender();
+            return;
+        }
+
+        dispatcher.TryEnqueue(UnpauseAndRender);
+    }
+
+    private void UnpauseAndRender()
+    {
+        if (_tail.IsPaused)
+        {
+            _tail.Resume();
+            IsPaused = false;
+        }
+
+        Render(force: true);
     }
 
     private string PollingText()

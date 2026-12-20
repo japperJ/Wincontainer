@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
@@ -26,6 +27,7 @@ public sealed partial class LogWindow : Window
     private readonly AppSettingsService _settingsService;
     private readonly LogSourceDisplayNames _sourceNames;
     private readonly DispatcherQueueTimer _geometrySaveTimer;
+    private readonly ObservableCollection<LogSourceChoice> _sourceChoices = [];
 
     private bool _initialized;
     private bool _suppressScroll;
@@ -56,6 +58,7 @@ public sealed partial class LogWindow : Window
 
         Title = $"Logs - {_sourceNames.For(source)}";
         AppWindow.SetIcon("Assets/AppIcon.ico");
+        SourcePicker.ItemsSource = _sourceChoices;
 
         _geometrySaveTimer = DispatcherQueue.CreateTimer();
         _geometrySaveTimer.Interval = TimeSpan.FromMilliseconds(600);
@@ -136,11 +139,42 @@ public sealed partial class LogWindow : Window
             Source,
             _registry.Sessions.Select(session => session.Source),
             _sourceNames.For);
+
         _suppressSelection = true;
-        SourcePicker.ItemsSource = choices;
-        SourcePicker.SelectedItem = choices.FirstOrDefault(choice => choice.Source == Source);
+        if (!ChoicesMatch(_sourceChoices, choices))
+        {
+            _sourceChoices.Clear();
+            foreach (var choice in choices)
+            {
+                _sourceChoices.Add(choice);
+            }
+        }
+
+        SourcePicker.SelectedItem = _sourceChoices.FirstOrDefault(choice => choice.Source == Source);
         _suppressSelection = false;
     }
+
+    private static bool ChoicesMatch(
+        IReadOnlyList<LogSourceChoice> current,
+        IReadOnlyList<LogSourceChoice> next)
+    {
+        if (current.Count != next.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < current.Count; index++)
+        {
+            if (current[index] != next[index])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void SourcePicker_DropDownOpened(object? sender, object e) => PopulateSourcePicker();
 
     private void ApplySourceUi()
     {
@@ -312,8 +346,7 @@ public sealed partial class LogWindow : Window
     private void RevertSourcePicker()
     {
         _suppressSelection = true;
-        SourcePicker.SelectedItem = (SourcePicker.ItemsSource as IEnumerable<LogSourceChoice>)?
-            .FirstOrDefault(choice => choice.Source == Source);
+        SourcePicker.SelectedItem = _sourceChoices.FirstOrDefault(choice => choice.Source == Source);
         _suppressSelection = false;
     }
 
@@ -381,5 +414,9 @@ public sealed partial class LogWindow : Window
 
     private void RetryButton_Click(object sender, RoutedEventArgs e) => ViewModel.Retry();
 
-    private void ReattachButton_Click(object sender, RoutedEventArgs e) => Close();
+    private void ReattachButton_Click(object sender, RoutedEventArgs e)
+    {
+        MainWindow.Instance?.ShowAndActivate();
+        Close();
+    }
 }

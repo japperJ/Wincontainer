@@ -82,8 +82,10 @@ public sealed class LogsTabSessionContractTests
         source.Should().Contain("ILogStreamSource");
         source.Should().Contain("GetContainerLogStreamAsync");
         source.Should().Contain("GetContainerLogsAsync");
-        source.Should().Contain("LogSourceAvailability.IsMissingContainerMessage(");
+        source.Should().Contain("LogSourceAvailability.IsRuntimeFailureMessage(output)");
+        source.Should().Contain("LogSourceAvailability.IsMissingContainerMessage(output)");
         source.Should().Contain("LogSourceUnavailableException");
+        source.Should().NotContain("HttpStatusCode.NotFound");
     }
 
     [Fact]

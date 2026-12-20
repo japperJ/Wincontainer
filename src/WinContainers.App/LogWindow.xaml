@@ -25,6 +25,7 @@
             <ComboBox x:Name="SourcePicker"
                       MinWidth="160"
                       DisplayMemberPath="DisplayName"
+                      DropDownOpened="SourcePicker_DropDownOpened"
                       SelectionChanged="SourcePicker_SelectionChanged"
                       AutomationProperties.Name="Log source" />
             <TextBlock Text="{x:Bind ViewModel.StatusText, Mode=OneWay}"

@@ -7,6 +7,13 @@ namespace WinContainers.Core.Logging;
 public static class LogSourceAvailability
 {
     /// <summary>
+    /// True when <paramref name="message"/> is a failure reported by the wslc runtime, such as
+    /// <c>wslc error (1): ...</c>, rather than container log content.
+    /// </summary>
+    public static bool IsRuntimeFailureMessage(string? message) =>
+        message is not null && message.StartsWith("wslc error (", StringComparison.Ordinal);
+
+    /// <summary>
     /// True when <paramref name="message"/> is the runtime's report that the container is gone,
     /// such as <c>WSLC_E_CONTAINER_NOT_FOUND</c> or <c>no such container</c>.
     /// </summary>
