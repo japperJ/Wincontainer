@@ -94,6 +94,42 @@ public sealed class LogSessionMirrorTests
         mirror.Text.Should().Be("a");
     }
 
+    [Fact]
+    public async Task DisposedMirror_ReturnsTheCachedText_EvenWhenAChangeWasAlreadyPending()
+    {
+        // Models an in-flight change that marks the mirror dirty just before it is disposed:
+        // the disposed mirror must never re-render from the (now cleared) live session.
+        var source = new FakeLogStreamSource();
+        source.EnqueueStreamThenBlock("a");
+        var session = CreateSession(source);
+        var mirror = new LogSessionMirror(session);
+        using var subscription = session.Subscribe();
+        await Eventually.UntilAsync(() => mirror.Text == "a", "the first line");
+
+        session.Clear();
+        mirror.Dispose();
+
+        mirror.Text.Should().Be("a");
+    }
+
+    [Fact]
+    public async Task DisposedMirror_DoesNotRaiseChangedForLaterSessionChanges()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueueStreamThenBlock("a");
+        var session = CreateSession(source);
+        var mirror = new LogSessionMirror(session);
+        using var subscription = session.Subscribe();
+        await Eventually.UntilAsync(() => mirror.Text == "a", "the first line");
+
+        var changes = 0;
+        mirror.Changed += (_, _) => Interlocked.Increment(ref changes);
+        mirror.Dispose();
+        session.Clear();
+
+        changes.Should().Be(0);
+    }
+
     private static LogSession CreateSession(FakeLogStreamSource source, LogSessionOptions? options = null)
         => new(ContainerSource, source, options ?? Options());
 
