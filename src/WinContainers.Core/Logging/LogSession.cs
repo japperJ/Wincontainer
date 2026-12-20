@@ -240,7 +240,9 @@ public sealed class LogSession : IDisposable
         try
         {
             var text = await _source.PollAsync(Source, _options.SeedTail, ct).ConfigureAwait(false);
-            AppendText(text);
+
+            // A re-attached session keeps its buffer, so skip the part of the tail it already has.
+            AppendPollText(text);
             return true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -350,17 +352,6 @@ public sealed class LogSession : IDisposable
         }
 
         StatusChanged?.Invoke(this, new LogSessionStatusEventArgs(status));
-    }
-
-    private void AppendText(string? text)
-    {
-        var lines = SplitLines(text);
-        if (lines.Count == 0)
-        {
-            return;
-        }
-
-        AppendLines(lines.Select(line => new LogLine(line)).ToArray());
     }
 
     /// <summary>

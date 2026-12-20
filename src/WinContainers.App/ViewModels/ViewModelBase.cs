@@ -14,6 +14,9 @@ public abstract class ViewModelBase : ObservableObject
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread() ?? App.DispatcherQueue;
     }
 
+    /// <summary>The UI dispatcher this view model marshals to, when one was captured.</summary>
+    protected DispatcherQueue? Dispatcher => _dispatcherQueue;
+
     protected override void OnPropertyChanged(PropertyChangedEventArgs e)
     {
         var dispatcherQueue = _dispatcherQueue;

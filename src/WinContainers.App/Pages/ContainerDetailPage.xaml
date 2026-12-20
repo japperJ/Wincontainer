@@ -125,11 +125,11 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="16,8,16,8">
-                        <Button x:Name="RefreshLogsButton" Content="Refresh" Click="RefreshLogsButton_Click" AutomationProperties.Name="Refresh logs" />
-                        <TextBlock Text="{x:Bind ViewModel.LogsInfoText, Mode=OneWay}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" AutomationProperties.Name="Logs info" />
+                        <TextBlock Text="{x:Bind ViewModel.Logs.StatusText, Mode=OneWay}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" ToolTipService.ToolTip="{x:Bind ViewModel.Logs.StatusDetails, Mode=OneWay}" AutomationProperties.Name="Logs status" />
+                        <Button x:Name="RetryLogsButton" Content="Retry" Click="RetryLogsButton_Click" Visibility="{x:Bind ViewModel.Logs.CanRetry, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" AutomationProperties.Name="Retry logs" />
                     </StackPanel>
                     <ScrollViewer Grid.Row="1" x:Name="LogsScrollViewer" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" CornerRadius="8" Margin="16,0,16,16">
-                        <TextBlock Text="{x:Bind ViewModel.LogsContent, Mode=OneWay}" FontFamily="Consolas" FontSize="12" Padding="12,8" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.Name="Container logs" />
+                        <TextBlock Text="{x:Bind ViewModel.Logs.Text, Mode=OneWay}" FontFamily="Consolas" FontSize="12" Padding="12,8" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.Name="Container logs" />
                     </ScrollViewer>
                 </Grid>
 

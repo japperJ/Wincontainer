@@ -4,6 +4,7 @@ using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
 using WinContainers.Core;
+using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
 using WinContainers.Runtime.Models;
@@ -154,19 +155,8 @@ public partial class ContainerDetailViewModel : ViewModelBase
     public ObservableCollection<string> AccessEndpoints { get; } = [];
 
     // Logs
-    private string? _logsContent;
-    public string? LogsContent
-    {
-        get => _logsContent;
-        set => SetProperty(ref _logsContent, value);
-    }
-
-    private string? _logsInfoText;
-    public string? LogsInfoText
-    {
-        get => _logsInfoText;
-        set => SetProperty(ref _logsInfoText, value);
-    }
+    /// <summary>Per-view projection of the shared Log Session for this container.</summary>
+    public LogSessionViewModel Logs { get; }
 
     // Inspect
     private string? _inspectStatusText;
@@ -347,6 +337,7 @@ public partial class ContainerDetailViewModel : ViewModelBase
         IDialogService dialog,
         INavigationService navigation,
         IWslcServiceClient serviceClient,
+        LogSessionRegistry logSessions,
         Func<IEnumerable<IPAddress>>? addressProvider = null)
     {
         _output = output;
@@ -354,10 +345,16 @@ public partial class ContainerDetailViewModel : ViewModelBase
         _navigation = navigation;
         _serviceClient = serviceClient;
         _addressProvider = addressProvider ?? GetUsableIpv4Addresses;
+        Logs = new LogSessionViewModel(logSessions);
     }
 
     public void LoadContainer(ContainerViewModel data)
     {
+        if (!string.Equals(ContainerId, data.Id, StringComparison.Ordinal))
+        {
+            Logs.Detach();
+        }
+
         _accessConfig = null;
         _accessOperationVersion++;
         IsAccessChangeRunning = false;
@@ -649,19 +646,20 @@ public partial class ContainerDetailViewModel : ViewModelBase
 
     #region Logs and Inspect
 
-    public async Task LoadLogsAsync()
+    /// <summary>
+    /// Subscribes the Logs tab to the shared session for the current container. Called when the
+    /// page enters the visual tree.
+    /// </summary>
+    public void AttachLogs()
     {
-        try
+        if (!string.IsNullOrWhiteSpace(ContainerId))
         {
-            var output = await _serviceClient.GetContainerLogsAsync(ContainerId, 500);
-            LogsContent = string.IsNullOrWhiteSpace(output) ? "(no logs)" : output;
-            LogsInfoText = $"Auto-refreshing every 3s — {(output?.Length ?? 0)} chars";
-        }
-        catch (Exception ex)
-        {
-            LogsContent = $"Failed to load logs: {ex.Message}";
+            Logs.Attach(LogSource.Container(ContainerId));
         }
     }
+
+    /// <summary>Unsubscribes the Logs tab; the shared session keeps its buffer.</summary>
+    public void DetachLogs() => Logs.Detach();
 
     public async Task LoadInspectAsync()
     {
