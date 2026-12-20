@@ -344,7 +344,7 @@ public static class ServiceHost
 
         // Chunked SSE log stream. The poll endpoint above stays the fallback and the MCP surface.
         // Disposing the stream (client disconnect) kills the underlying wslc process tree.
-        app.MapGet("/api/containers/{id}/logs/stream", async (string id, HttpContext context, CancellationToken ct) =>
+        app.MapGet("/api/containers/{id}/logs/stream", async (string id, DateTimeOffset? since, HttpContext context, CancellationToken ct) =>
         {
             var response = context.Response;
             response.ContentType = "text/event-stream";
@@ -354,7 +354,7 @@ public static class ServiceHost
             IContainerLogStream stream;
             try
             {
-                stream = await logStreamer.StartLogStreamAsync(id, ct);
+                stream = await logStreamer.StartLogStreamAsync(id, since, ct);
             }
             catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
             {

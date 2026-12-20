@@ -105,11 +105,15 @@ public sealed class WslcServiceClient : IWslcServiceClient
 
     public async IAsyncEnumerable<string> GetContainerLogStreamAsync(
         string id,
+        DateTimeOffset? since = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
+        var sinceQuery = since is { } value
+            ? $"?since={Uri.EscapeDataString(value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture))}"
+            : string.Empty;
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
-            $"{_baseUrl}/api/containers/{Uri.EscapeDataString(id)}/logs/stream");
+            $"{_baseUrl}/api/containers/{Uri.EscapeDataString(id)}/logs/stream{sinceQuery}");
         ApplyAuth(request);
         request.Headers.Accept.Add(
             new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));

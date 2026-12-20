@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace WinContainers.Core;
 
 public static class WslcCommands
@@ -19,7 +21,13 @@ public static class WslcCommands
 
     public static string ContainerLogs(string id, int tail = 500) => $"logs --tail {tail} {Quote(id)}";
 
-    public static string ContainerLogsFollow(string id) => $"logs --follow {Quote(id)}";
+    public static string ContainerLogsFollow(string id, DateTimeOffset? since = null) =>
+        since is { } value
+            ? $"logs --follow --since {Quote(FormatTimestamp(value))} {Quote(id)}"
+            : $"logs --follow {Quote(id)}";
+
+    private static string FormatTimestamp(DateTimeOffset value) =>
+        value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 
     public static string ContainerExec(string id) => $"exec --interactive --tty {Quote(id)} sh";
     public static string ContainerExecCommand(string id, string command) => $"container exec {Quote(id)} {command}";

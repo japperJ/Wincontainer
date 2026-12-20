@@ -15,6 +15,8 @@ internal sealed class FakeLogStreamSource : ILogStreamSource
     private readonly Queue<PollOutcome> _polls = new();
     private readonly List<int> _pollTails = new();
 
+    private readonly List<DateTimeOffset?> _streamSinces = new();
+
     private int _streamCalls;
     private int _activeStreams;
     private int _maxConcurrentStreams;
@@ -65,6 +67,18 @@ internal sealed class FakeLogStreamSource : ILogStreamSource
         }
     }
 
+    /// <summary>The lower bound passed to each stream call, in call order.</summary>
+    public IReadOnlyList<DateTimeOffset?> StreamSinces
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _streamSinces.ToArray();
+            }
+        }
+    }
+
     public void EnqueueStream(params string[] lines)
     {
         lock (_gate)
@@ -107,12 +121,14 @@ internal sealed class FakeLogStreamSource : ILogStreamSource
 
     public async IAsyncEnumerable<string> StreamAsync(
         LogSource source,
+        DateTimeOffset? since,
         [EnumeratorCancellation] CancellationToken ct)
     {
         StreamScript script;
         lock (_gate)
         {
             _streamCalls++;
+            _streamSinces.Add(since);
             _lastStreamToken = ct;
             _activeStreams++;
             _maxConcurrentStreams = Math.Max(_maxConcurrentStreams, _activeStreams);

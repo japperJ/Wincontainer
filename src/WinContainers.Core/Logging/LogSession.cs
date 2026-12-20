@@ -36,6 +36,7 @@ public sealed class LogSession : IDisposable
     private Task _runTask = Task.CompletedTask;
     private LogSessionStatus _status = LogSessionStatus.Stopped;
     private string? _lastLine;
+    private DateTimeOffset? _resumeSince;
 
     public LogSession(LogSource source, ILogStreamSource streamSource, LogSessionOptions? options = null)
     {
@@ -274,16 +275,19 @@ public sealed class LogSession : IDisposable
 
     private async Task RunCoreAsync(CancellationToken ct)
     {
+        var seedStartedAt = _options.TimeProvider.GetUtcNow();
         if (!await TrySeedAsync(ct).ConfigureAwait(false))
         {
             return;
         }
 
+        _resumeSince = seedStartedAt;
         var streamAttempt = 0;
         while (!ct.IsCancellationRequested)
         {
             SetLoopStatus(new LogSessionStatus(LogConnectionState.Streaming, streamAttempt), ct);
             var (outcome, delivered) = await ConsumeStreamAsync(ct).ConfigureAwait(false);
+            _resumeSince = _options.TimeProvider.GetUtcNow();
             if (ct.IsCancellationRequested || outcome == StreamOutcome.Unavailable)
             {
                 return;
@@ -293,8 +297,8 @@ public sealed class LogSession : IDisposable
             {
                 AppendLines([LogLine.Separator(_options.RestartSeparator)]);
 
-                // A stream that delivered lines was healthy, so the next attempt starts the
-                // consecutive-failure count over instead of eventually forcing polling.
+                // Only genuinely new lines prove the stream healthy; a reconnect that only
+                // replayed buffered history must keep backing off until polling takes over.
                 streamAttempt = 0;
             }
 
@@ -341,7 +345,7 @@ public sealed class LogSession : IDisposable
         var delivered = 0;
         try
         {
-            await foreach (var line in _source.StreamAsync(Source, ct)
+            await foreach (var line in _source.StreamAsync(Source, _resumeSince, ct)
                                .WithCancellation(ct)
                                .ConfigureAwait(false))
             {

@@ -168,12 +168,12 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         return process;
     }
 
-    public async Task<IContainerLogStream> StartLogStreamAsync(string id, CancellationToken ct)
+    public async Task<IContainerLogStream> StartLogStreamAsync(string id, DateTimeOffset? since, CancellationToken ct)
     {
         // Yield so a start failure is reported through the returned task instead of being
         // thrown synchronously by the caller's invocation.
         await Task.Yield();
-        var process = StartStreamingProcess(WslcCommands.ContainerLogsFollow(id));
+        var process = StartStreamingProcess(WslcCommands.ContainerLogsFollow(id, since));
         return new WslcContainerLogStream(process, ct);
     }
 

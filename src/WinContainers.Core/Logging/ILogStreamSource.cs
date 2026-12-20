@@ -8,10 +8,11 @@ public interface ILogStreamSource
 {
     /// <summary>
     /// Streams new lines until the source ends, faults, or <paramref name="ct"/> is
-    /// cancelled. Throws <see cref="LogSourceUnavailableException"/> when the source no
-    /// longer exists.
+    /// cancelled. When <paramref name="since"/> is set only lines produced at or after it
+    /// are streamed, so reconnecting does not replay the whole history. Throws
+    /// <see cref="LogSourceUnavailableException"/> when the source no longer exists.
     /// </summary>
-    IAsyncEnumerable<string> StreamAsync(LogSource source, CancellationToken ct);
+    IAsyncEnumerable<string> StreamAsync(LogSource source, DateTimeOffset? since, CancellationToken ct);
 
     /// <summary>
     /// Returns the most recent <paramref name="tail"/> lines as text. Throws

@@ -14,12 +14,13 @@ public sealed class ContainerLogStreamSource(IWslcServiceClient client) : ILogSt
 
     public async IAsyncEnumerable<string> StreamAsync(
         LogSource source,
+        DateTimeOffset? since,
         [EnumeratorCancellation] CancellationToken ct)
     {
         var id = RequireContainerId(source);
 
         await using var lines = _client
-            .GetContainerLogStreamAsync(id, ct)
+            .GetContainerLogStreamAsync(id, since, ct)
             .GetAsyncEnumerator(ct);
 
         while (true)

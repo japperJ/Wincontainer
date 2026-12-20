@@ -174,6 +174,44 @@ public sealed class ContainerLogStreamTests : ServiceHostTestBase
             Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
         }
     }
+
+    [Fact]
+    public async Task StreamEndpoint_ShouldForwardTheSinceQueryToTheLogStreamer()
+    {
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
+
+        var streamer = new FakeContainerLogStreamer();
+        var app = ServiceHost.Build(Array.Empty<string>(), logStreamerOverride: streamer);
+
+        try
+        {
+            await app.StartAsync();
+            using var client = new HttpClient { BaseAddress = CreateLoopbackUri(app.Urls.First()) };
+
+            using var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var response = await client.GetAsync(
+                "/api/containers/demo/logs/stream?since=2026-12-20T18%3A08%3A27Z",
+                HttpCompletionOption.ResponseHeadersRead,
+                connectCts.Token);
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var stream = await streamer.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            streamer.LastSince.Should().Be(
+                DateTimeOffset.Parse("2026-12-20T18:08:27Z", System.Globalization.CultureInfo.InvariantCulture));
+            await stream.DisposeAsync();
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+        }
+    }
+
     private static async Task<(string? Event, string? Data)> ReadSseEventAsync(
         StreamReader reader,
         List<string> observed,
@@ -210,8 +248,11 @@ internal sealed class FakeContainerLogStreamer : IContainerLogStreamer
     public TaskCompletionSource<FakeContainerLogStream> Started { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public Task<IContainerLogStream> StartLogStreamAsync(string id, CancellationToken ct)
+    public DateTimeOffset? LastSince { get; private set; }
+
+    public Task<IContainerLogStream> StartLogStreamAsync(string id, DateTimeOffset? since, CancellationToken ct)
     {
+        LastSince = since;
         var stream = new FakeContainerLogStream(_lines.Reader, ct);
         Started.TrySetResult(stream);
         return Task.FromResult<IContainerLogStream>(stream);

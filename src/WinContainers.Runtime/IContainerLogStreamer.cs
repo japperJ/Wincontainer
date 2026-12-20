@@ -6,7 +6,7 @@ namespace WinContainers.Runtime;
 /// </summary>
 public interface IContainerLogStreamer
 {
-    Task<IContainerLogStream> StartLogStreamAsync(string id, CancellationToken ct);
+    Task<IContainerLogStream> StartLogStreamAsync(string id, DateTimeOffset? since, CancellationToken ct);
 }
 
 /// <summary>

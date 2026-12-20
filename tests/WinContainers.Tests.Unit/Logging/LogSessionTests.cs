@@ -284,6 +284,25 @@ public sealed class LogSessionTests
         appended.Should().Contain("seed");
     }
 
+    [Fact]
+    public async Task StreamConnection_AsksOnlyForLinesSinceTheFeedStarted()
+    {
+        var clock = new FixedTimeProvider(
+            DateTimeOffset.Parse("2026-12-20T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("seed");
+        source.EnqueueStreamThenBlock("live");
+        var session = CreateSession(source, options: Options(timeProvider: clock));
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Snapshot().Any(line => line.Text == "live"),
+            "the streamed line");
+        source.StreamSinces.Should().NotBeEmpty();
+        source.StreamSinces.Should().OnlyContain(since => since == clock.GetUtcNow());
+    }
+
     private static LogSession CreateSession(
         FakeLogStreamSource source,
         RecordingDelay? delay = null,
@@ -294,12 +313,19 @@ public sealed class LogSessionTests
         int maxStreamAttemptsBeforePolling = 5,
         int maxPollFailuresBeforeFailed = 5,
         RecordingDelay? delay = null,
-        string restartSeparator = "──────── container restarted ────────")
+        string restartSeparator = "──────── container restarted ────────",
+        TimeProvider? timeProvider = null)
         => new()
         {
             MaxStreamAttemptsBeforePolling = maxStreamAttemptsBeforePolling,
             MaxPollFailuresBeforeFailed = maxPollFailuresBeforeFailed,
             RestartSeparator = restartSeparator,
             DelayAsync = (delay ?? new RecordingDelay()).DelayAsync,
+            TimeProvider = timeProvider ?? TimeProvider.System,
         };
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
 }
