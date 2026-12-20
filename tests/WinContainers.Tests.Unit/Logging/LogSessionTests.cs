@@ -23,6 +23,28 @@ public sealed class LogSessionTests
     }
 
     [Fact]
+    public async Task Reattaching_ReSeedsWithoutDuplicatingTheBufferedTail()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("a\nb\nc\n");
+        source.EnqueueStreamThenBlock();
+        var session = CreateSession(source);
+
+        var first = session.Subscribe();
+        await Eventually.UntilAsync(() => session.Snapshot().Count == 3, "the seed lines");
+        first.Dispose();
+        await Eventually.UntilAsync(
+            () => session.Status.State == LogConnectionState.Stopped,
+            "the session to stop");
+
+        source.EnqueuePollResult("a\nb\nc\nd\n");
+        using var second = session.Subscribe();
+
+        await Eventually.UntilAsync(() => session.Snapshot().Count == 4, "the re-seeded tail");
+        session.Snapshot().Select(line => line.Text).Should().Equal("a", "b", "c", "d");
+    }
+
+    [Fact]
     public async Task Subscribe_StartsTheStreamOnce_AndTheLastUnsubscribeStopsIt()
     {
         var source = new FakeLogStreamSource();
