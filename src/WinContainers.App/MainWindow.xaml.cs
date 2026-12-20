@@ -186,10 +186,11 @@ public sealed partial class MainWindow : Window
 
     private async Task MeasureStorageWarningAsync()
     {
-        // Before WSLC is installed there is no store to measure, so the check would
-        // only produce a "store not found" warning over the onboarding screen. Wait
-        // until the runtime is available (re-checked when onboarding completes).
-        if (!RuntimeTools.IsExecutableAvailable("wslc"))
+        // Before the prerequisites are known to be OK there is nothing meaningful to
+        // warn about: on a fresh install the WSLC store does not exist yet and the
+        // warning would cover the onboarding screen. Wait for both WSLC to be
+        // available and onboarding to be completed (Continue re-runs this check).
+        if (!RuntimeTools.IsExecutableAvailable("wslc") || OnboardingViewModel.IsFirstRun())
         {
             StorageWarningBar.IsOpen = false;
             StorageWarningBar.Visibility = Visibility.Collapsed;

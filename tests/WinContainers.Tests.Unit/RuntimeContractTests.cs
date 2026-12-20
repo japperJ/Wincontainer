@@ -1519,11 +1519,19 @@ public class RuntimeContractTests
         measureEnd.Should().BeGreaterThan(measureStart);
         var measure = source.Substring(measureStart, measureEnd - measureStart);
 
-        // The storage check must wait for the WSLC prerequisite: on a fresh install
-        // the store does not exist yet and a warning would cover the onboarding screen.
+        // The storage check must wait for the WSLC prerequisite and onboarding:
+        // on a fresh install the store does not exist yet and a warning would
+        // cover the onboarding screen.
+        var reportIndex = measure.IndexOf("StorageWarningBar.IsOpen = report.HasWarning", StringComparison.Ordinal);
+        reportIndex.Should().BeGreaterThanOrEqualTo(0);
+
         var availabilityIndex = measure.IndexOf("RuntimeTools.IsExecutableAvailable(\"wslc\")", StringComparison.Ordinal);
         availabilityIndex.Should().BeGreaterThanOrEqualTo(0);
-        availabilityIndex.Should().BeLessThan(measure.IndexOf("StorageWarningBar.IsOpen = report.HasWarning", StringComparison.Ordinal));
+        availabilityIndex.Should().BeLessThan(reportIndex);
+
+        var onboardingIndex = measure.IndexOf("OnboardingViewModel.IsFirstRun()", StringComparison.Ordinal);
+        onboardingIndex.Should().BeGreaterThanOrEqualTo(0);
+        onboardingIndex.Should().BeLessThan(reportIndex);
 
         var navigateStart = source.IndexOf("public void NavigateToMainContent()", StringComparison.Ordinal);
         navigateStart.Should().BeGreaterThanOrEqualTo(0);
