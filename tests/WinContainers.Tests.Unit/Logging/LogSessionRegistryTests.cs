@@ -67,6 +67,45 @@ public sealed class LogSessionRegistryTests
     }
 
     [Fact]
+    public void GetOrCreate_EvictsTheLeastRecentlyUsedUnsubscribedSession()
+    {
+        using var registry = new LogSessionRegistry(
+            new FakeLogStreamSource(), new LogSessionOptions { MaxRetainedSessions = 2 });
+        var sourceA = LogSource.Container("a");
+        var sourceB = LogSource.Container("b");
+        var sourceC = LogSource.Container("c");
+
+        var a = registry.GetOrCreate(sourceA);
+        var b = registry.GetOrCreate(sourceB);
+        registry.GetOrCreate(sourceA).Should().BeSameAs(a);
+        registry.GetOrCreate(sourceC);
+
+        registry.TryGet(sourceA, out var keptA).Should().BeTrue();
+        keptA.Should().BeSameAs(a);
+        registry.TryGet(sourceB, out _).Should().BeFalse();
+        registry.TryGet(sourceC, out _).Should().BeTrue();
+        b.Status.State.Should().Be(LogConnectionState.Stopped);
+    }
+
+    [Fact]
+    public void GetOrCreate_NeverEvictsAnActivelySubscribedSession()
+    {
+        using var registry = new LogSessionRegistry(
+            new FakeLogStreamSource(), new LogSessionOptions { MaxRetainedSessions = 1 });
+        var sourceA = LogSource.Container("a");
+        var sourceB = LogSource.Container("b");
+
+        var a = registry.GetOrCreate(sourceA);
+        using var subscription = a.Subscribe();
+
+        registry.GetOrCreate(sourceB);
+
+        registry.TryGet(sourceA, out var keptA).Should().BeTrue();
+        keptA.Should().BeSameAs(a);
+        registry.TryGet(sourceB, out _).Should().BeTrue();
+    }
+
+    [Fact]
     public void GetOrCreate_IsSafeUnderConcurrency()
     {
         using var registry = new LogSessionRegistry(new FakeLogStreamSource());
