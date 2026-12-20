@@ -88,3 +88,13 @@ _Avoid_: admin session, user session
 **Elevated Installer Staging**:
 The administrator-owned staging directory under `%ProgramData%` used only by the installer, onboarding prerequisite helper, and consent-gated WSLC update to hand files to an elevated step. It is never used during normal application operation.
 _Avoid_: elevated cache, runtime staging
+
+## Logging terms
+
+**Log Source**:
+A feed whose logs can be viewed: one container's logs or the application Output feed.
+_Avoid_: log target, log stream
+
+**Log Session**:
+The shared buffer and stream for one **Log Source**, reference counted by the views attached to it.
+_Avoid_: log window state, log cache

@@ -1,0 +1,225 @@
+using System.Collections.Concurrent;
+using FluentAssertions;
+using WinContainers.Core.Logging;
+
+namespace WinContainers.Tests.Unit.Logging;
+
+public sealed class LogSessionTests
+{
+    private static readonly LogSource ContainerSource = LogSource.Container("c1");
+
+    [Fact]
+    public async Task Subscribe_SeedsTheBufferWithTheConfiguredTail()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("seed-1\nseed-2\n");
+        var session = CreateSession(source);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(() => session.Snapshot().Count >= 2, "the seed lines");
+        source.PollTails[0].Should().Be(500);
+        session.Snapshot().Select(line => line.Text).Should().Equal("seed-1", "seed-2");
+    }
+
+    [Fact]
+    public async Task Subscribe_StartsTheStreamOnce_AndTheLastUnsubscribeStopsIt()
+    {
+        var source = new FakeLogStreamSource();
+        var session = CreateSession(source);
+
+        var first = session.Subscribe();
+        await Eventually.UntilAsync(() => source.StreamCalls == 1, "the stream to start");
+        var streamToken = source.LastStreamToken;
+
+        var second = session.Subscribe();
+        source.StreamCalls.Should().Be(1);
+
+        first.Dispose();
+        streamToken.IsCancellationRequested.Should().BeFalse();
+        session.Status.State.Should().Be(LogConnectionState.Streaming);
+
+        second.Dispose();
+        streamToken.IsCancellationRequested.Should().BeTrue();
+        session.Status.State.Should().Be(LogConnectionState.Stopped);
+    }
+
+    [Fact]
+    public async Task StreamLines_AreAppendedInOrder()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueueStreamThenBlock("a", "b", "c");
+        var session = CreateSession(source);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(() => session.Snapshot().Count == 3, "the streamed lines");
+        session.Snapshot().Select(line => line.Text).Should().Equal("a", "b", "c");
+        session.Snapshot().Should().OnlyContain(line => line.Kind == LogLineKind.Normal);
+    }
+
+    [Fact]
+    public async Task StreamEnd_KeepsPriorLines_InsertsARestartSeparator_AndReconnects()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueueStream("a");
+        source.EnqueueStreamThenBlock("b");
+        var delay = new RecordingDelay();
+        var session = CreateSession(source, delay: delay, options: Options(delay: delay, restartSeparator: "--- restarted ---"));
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Snapshot().Any(line => line.Text == "b"),
+            "the second stream to deliver");
+
+        var snapshot = session.Snapshot();
+        snapshot.Select(line => line.Text).Should().Equal("a", "--- restarted ---", "b");
+        snapshot[1].Kind.Should().Be(LogLineKind.Separator);
+        delay.Requested.Should().Contain(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task RepeatedStreamFailures_FallBackToPolling_ThenFail()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult(string.Empty);
+        source.EnqueueStreamFailure(new IOException("stream down"));
+        source.EnqueueStreamFailure(new IOException("stream still down"));
+        source.EnqueuePollResult("p1");
+        source.EnqueuePollError(new IOException("poll down"));
+        var statuses = new ConcurrentQueue<LogSessionStatus>();
+        var session = CreateSession(source, options: Options(maxStreamAttemptsBeforePolling: 2, maxPollFailuresBeforeFailed: 1));
+        session.StatusChanged += (_, e) => statuses.Enqueue(e.Status);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Status.State == LogConnectionState.Failed,
+            "the session to fail after polling fails");
+        statuses.Select(status => status.State).Should().Equal(
+            LogConnectionState.Streaming,
+            LogConnectionState.Reconnecting,
+            LogConnectionState.Streaming,
+            LogConnectionState.Polling,
+            LogConnectionState.Failed);
+        session.Snapshot().Select(line => line.Text).Should().Contain("p1");
+        session.Status.CanRetry.Should().BeTrue();
+        session.Status.Message.Should().Be("poll down");
+    }
+
+    [Fact]
+    public async Task PollFailures_EndInFailedWithRetry()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult(string.Empty);
+        source.EnqueueStreamFailure(new IOException("stream down"));
+        source.EnqueuePollError(new IOException("poll 1"));
+        source.EnqueuePollError(new IOException("poll 2"));
+        var session = CreateSession(source, options: Options(maxStreamAttemptsBeforePolling: 1, maxPollFailuresBeforeFailed: 2));
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Status.State == LogConnectionState.Failed,
+            "the session to fail");
+        session.Status.CanRetry.Should().BeTrue();
+        session.Status.Message.Should().Be("poll 2");
+    }
+
+    [Fact]
+    public async Task Retry_StartsASecondRunOnlyFromFailed()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult(string.Empty);
+        source.EnqueueStreamFailure(new IOException("stream down"));
+        source.EnqueuePollError(new IOException("poll down"));
+        var session = CreateSession(source, options: Options(maxStreamAttemptsBeforePolling: 1, maxPollFailuresBeforeFailed: 1));
+
+        using var subscription = session.Subscribe();
+        await Eventually.UntilAsync(
+            () => session.Status.State == LogConnectionState.Failed,
+            "the session to fail");
+
+        session.Retry().Should().BeTrue();
+
+        await Eventually.UntilAsync(
+            () => session.Status.State == LogConnectionState.Streaming,
+            "the retried stream to start");
+        session.Retry().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task UnavailableSource_FailsWithoutRetry()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollError(new LogSourceUnavailableException("Container removed"));
+        var session = CreateSession(source);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Status.State == LogConnectionState.Failed,
+            "the session to report the unavailable source");
+        session.Status.CanRetry.Should().BeFalse();
+        session.Status.Message.Should().Be("Container removed");
+    }
+
+    [Fact]
+    public async Task Clear_EmptiesTheBufferButKeepsTheStreamAttached()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueueStreamThenBlock("a", "b");
+        var session = CreateSession(source);
+
+        using var subscription = session.Subscribe();
+        await Eventually.UntilAsync(() => session.Snapshot().Count == 2, "the streamed lines");
+
+        session.Clear();
+
+        session.Snapshot().Should().BeEmpty();
+        session.Status.State.Should().Be(LogConnectionState.Streaming);
+        source.LastStreamToken.IsCancellationRequested.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task LinesAppended_ReportsSeedAndStreamLines()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("seed");
+        source.EnqueueStreamThenBlock("live");
+        var appended = new ConcurrentQueue<string>();
+        var session = CreateSession(source);
+        session.LinesAppended += (_, e) =>
+        {
+            foreach (var line in e.Lines)
+            {
+                appended.Enqueue(line.Text);
+            }
+        };
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(() => appended.Contains("live"), "the streamed line event");
+        appended.Should().Contain("seed");
+    }
+
+    private static LogSession CreateSession(
+        FakeLogStreamSource source,
+        RecordingDelay? delay = null,
+        LogSessionOptions? options = null)
+        => new(ContainerSource, source, options ?? Options(delay: delay));
+
+    private static LogSessionOptions Options(
+        int maxStreamAttemptsBeforePolling = 5,
+        int maxPollFailuresBeforeFailed = 5,
+        RecordingDelay? delay = null,
+        string restartSeparator = "──────── container restarted ────────")
+        => new()
+        {
+            MaxStreamAttemptsBeforePolling = maxStreamAttemptsBeforePolling,
+            MaxPollFailuresBeforeFailed = maxPollFailuresBeforeFailed,
+            RestartSeparator = restartSeparator,
+            DelayAsync = (delay ?? new RecordingDelay()).DelayAsync,
+        };
+}
