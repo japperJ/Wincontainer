@@ -17,6 +17,8 @@ public static class Program
             return 0;
         }
 
+        InitializeWindowsAppRuntime();
+
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(p =>
         {
@@ -27,6 +29,22 @@ public static class Program
 
         return 0;
     }
+
+    private static void InitializeWindowsAppRuntime()
+    {
+        // Self-contained WinUI needs Microsoft.WindowsAppRuntime.dll loaded before
+        // XAML activation. The SDK normally does this in a module initializer, which
+        // runs before Main and would defeat the hook early return above. This mirrors
+        // the SDK's UndockedRegFreeWinRT auto-initializer on the UI path instead.
+        Environment.SetEnvironmentVariable("MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY", AppContext.BaseDirectory);
+        _ = WindowsAppRuntime_EnsureIsLoaded();
+    }
+
+    [System.Runtime.InteropServices.DllImport(
+        "Microsoft.WindowsAppRuntime.dll",
+        CharSet = System.Runtime.InteropServices.CharSet.Unicode,
+        ExactSpelling = true)]
+    private static extern int WindowsAppRuntime_EnsureIsLoaded();
 
     private static bool TryRunVelopackHook(string[] args)
     {
