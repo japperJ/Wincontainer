@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -24,7 +25,8 @@ public static class ServiceHost
         IApiRequestLogger? requestLogger = null,
         IWslcDriver? driverOverride = null,
         TemplateCatalogOptions? templateCatalogOptions = null,
-        ContainerConfigFileStore? containerConfigStore = null)
+        ContainerConfigFileStore? containerConfigStore = null,
+        IContainerLogStreamer? logStreamerOverride = null)
     {
         var builder = WebApplication.CreateBuilder(args);
         var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
@@ -103,6 +105,10 @@ public static class ServiceHost
         builder.Services.PostConfigure<HostFilteringOptions>(options => options.AllowedHosts = ["*"]);
 
         builder.Services.AddSingleton<IWslcDriver>(_ => driverOverride ?? new WslcDriver());
+        builder.Services.AddSingleton<IContainerLogStreamer>(_ =>
+            logStreamerOverride
+            ?? (driverOverride as IContainerLogStreamer)
+            ?? new WslcDriver());
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
         builder.Services.AddWincontainerTemplateCatalog(templateCatalogOptions);
@@ -157,6 +163,7 @@ public static class ServiceHost
         var app = builder.Build();
 
         var driver = app.Services.GetRequiredService<IWslcDriver>();
+        var logStreamer = app.Services.GetRequiredService<IContainerLogStreamer>();
 
         // Validate the request authority before logging, remote-access, or bearer gates.
         app.Use(async (context, next) =>
@@ -334,6 +341,73 @@ public static class ServiceHost
 
         app.MapGet("/api/containers/{id}/logs", async (string id, int? tail, CancellationToken ct) =>
             Results.Ok(new { output = await driver.GetContainerLogsAsync(id, tail ?? 500, ct) }));
+
+        // Chunked SSE log stream. The poll endpoint above stays the fallback and the MCP surface.
+        // Disposing the stream (client disconnect) kills the underlying wslc process tree.
+        app.MapGet("/api/containers/{id}/logs/stream", async (string id, HttpContext context, CancellationToken ct) =>
+        {
+            var response = context.Response;
+            response.ContentType = "text/event-stream";
+            response.Headers.CacheControl = "no-cache";
+            response.Headers["X-Accel-Buffering"] = "no";
+
+            IContainerLogStream stream;
+            try
+            {
+                stream = await logStreamer.StartLogStreamAsync(id, ct);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
+            {
+                response.StatusCode = StatusCodes.Status500InternalServerError;
+                response.ContentType = "application/json";
+                await response.WriteAsJsonAsync(new { error = ex.Message }, ct);
+                return;
+            }
+
+            await using (stream)
+            {
+                try
+                {
+                    // Announce the connection before the first log line so a client attaching to
+                    // a quiet container still sees the stream open (and gets the headers).
+                    await response.WriteAsync(": connected\n\n", ct);
+                    await response.Body.FlushAsync(ct);
+
+                    await foreach (var line in stream.Lines.WithCancellation(ct))
+                    {
+                        await response.WriteAsync(SseLogEvent.FormatLog(line), ct);
+                        await response.Body.FlushAsync(ct);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    // The client disconnected; disposing the stream stops the wslc process.
+                }
+                catch (IOException)
+                {
+                    // The client disconnected while an event was being written.
+                }
+            }
+
+            // Tell a still-connected client why the stream ended: container stopped, removed, or
+            // the runtime exited with an error.
+            if (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await response.WriteAsync(SseLogEvent.FormatExit(stream.ExitCode, stream.ErrorText), ct);
+                    await response.Body.FlushAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    // The client disconnected as the stream ended.
+                }
+                catch (IOException)
+                {
+                    // The client disconnected as the stream ended.
+                }
+            }
+        });
 
         app.MapGet("/api/images", async (CancellationToken ct) =>
             Results.Ok(new { output = await driver.GetImagesAsync(ct) }));
