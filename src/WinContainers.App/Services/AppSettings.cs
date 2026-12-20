@@ -1,4 +1,5 @@
 using WinContainers.AI;
+using WinContainers.Core.Logging;
 using WinContainers.Core.Templates;
 
 namespace WinContainers_App.Services;
@@ -72,6 +73,19 @@ public sealed class AppSettings
     /// Zero disables the store-size warning.
     /// </summary>
     public int StorageWarnStoreSizeGb { get; set; } = StorageUsageService.DefaultWarnStoreSizeGb;
+
+    /// <summary>
+    /// Remembered Log Window geometry and view toggles, keyed by Log Source key
+    /// (<c>container:&lt;id&gt;</c> or <c>output</c>). Windows themselves are not reopened on
+    /// startup; the settings come back when a source is opened again.
+    /// </summary>
+    public Dictionary<string, LogViewPreferences> LogViewPreferencesBySource
+    {
+        get => _logViewPreferences;
+        set => _logViewPreferences = value ?? [];
+    }
+
+    private Dictionary<string, LogViewPreferences> _logViewPreferences = [];
 
     /// <summary>
     /// Extra Template Catalog sources merged after the first-party catalog. Entries are

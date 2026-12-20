@@ -206,6 +206,14 @@ public sealed partial class ContainerDetailPage : Page, INotifyPropertyChanged
         ViewModelLocator.LogWindows.Open(LogSource.Container(_viewModel.ContainerId));
     }
 
+    private void ReattachLogsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.ContainerId is { Length: > 0 } id)
+        {
+            ViewModelLocator.LogWindows.Close(LogSource.Container(id));
+        }
+    }
+
     // ─── Inspect Tab ────────────────────────────────────────────
 
     private async void RefreshInspectButton_Click(object sender, RoutedEventArgs e)
