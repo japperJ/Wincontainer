@@ -28,10 +28,18 @@ public sealed record LogSessionStatus(
     LogConnectionState State,
     int Attempt = 0,
     string? Message = null,
-    bool CanRetry = false)
+    bool CanRetry = false,
+    bool IsRemoved = false)
 {
     /// <summary>The detached status.</summary>
     public static LogSessionStatus Stopped { get; } = new(LogConnectionState.Stopped);
+
+    /// <summary>
+    /// The source is gone for good (for example a removed container). The buffer keeps its
+    /// final lines, but there is nothing to retry or reconnect to.
+    /// </summary>
+    public static LogSessionStatus Removed(string message) =>
+        new(LogConnectionState.Failed, Message: message, CanRetry: false, IsRemoved: true);
 
     /// <summary>True while the session is still trying to read logs.</summary>
     public bool IsActive => State is LogConnectionState.Streaming

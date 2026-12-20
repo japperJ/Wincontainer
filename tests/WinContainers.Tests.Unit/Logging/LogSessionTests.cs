@@ -188,6 +188,22 @@ public sealed class LogSessionTests
     }
 
     [Fact]
+    public async Task UnavailableSource_ReportsRemoval()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollError(new LogSourceUnavailableException("Container 'c1' no longer exists."));
+        var session = CreateSession(source);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Status.IsRemoved,
+            "the session to report the removed source");
+        session.Status.State.Should().Be(LogConnectionState.Failed);
+        session.Status.CanRetry.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Clear_EmptiesTheBufferButKeepsTheStreamAttached()
     {
         var source = new FakeLogStreamSource();

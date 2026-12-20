@@ -35,5 +35,8 @@ public readonly record struct LogSource(LogSourceKind Kind, string Id)
     /// <summary>Stable string key used by the registry and by persisted settings.</summary>
     public string Key => Kind == LogSourceKind.Output ? "output" : $"container:{Id}";
 
+    /// <summary>Short human-readable name for window titles and the source picker.</summary>
+    public string DisplayName => Kind == LogSourceKind.Output ? "Output" : Id;
+
     public override string ToString() => Key;
 }

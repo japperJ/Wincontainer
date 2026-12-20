@@ -36,6 +36,13 @@ public sealed class LogSourceTests
         LogSource.Output.Key.Should().Be("output");
     }
 
+    [Fact]
+    public void DisplayName_IsReadableInThePickerAndTitle()
+    {
+        LogSource.Output.DisplayName.Should().Be("Output");
+        LogSource.Container("abc123").DisplayName.Should().Be("abc123");
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

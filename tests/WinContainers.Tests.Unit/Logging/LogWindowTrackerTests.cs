@@ -80,6 +80,20 @@ public sealed class LogWindowTrackerTests
     }
 
     [Fact]
+    public void OpenChanged_IsRaisedOnRegisterAndUnregister()
+    {
+        var tracker = new LogWindowTracker();
+        var changes = 0;
+        tracker.OpenChanged += (_, _) => changes++;
+
+        tracker.TryRegister(ContainerSource);
+        tracker.TryRegister(ContainerSource);
+        tracker.Unregister(ContainerSource);
+
+        changes.Should().Be(2, "a duplicate register changes nothing");
+    }
+
+    [Fact]
     public void OpenSources_IsASnapshotOfTheOpenWindows()
     {
         var tracker = new LogWindowTracker();

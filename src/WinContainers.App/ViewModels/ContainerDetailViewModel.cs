@@ -338,6 +338,7 @@ public partial class ContainerDetailViewModel : ViewModelBase
         INavigationService navigation,
         IWslcServiceClient serviceClient,
         LogSessionRegistry logSessions,
+        LogWindowTracker logWindows,
         Func<IEnumerable<IPAddress>>? addressProvider = null)
     {
         _output = output;
@@ -345,7 +346,7 @@ public partial class ContainerDetailViewModel : ViewModelBase
         _navigation = navigation;
         _serviceClient = serviceClient;
         _addressProvider = addressProvider ?? GetUsableIpv4Addresses;
-        Logs = new LogSessionViewModel(logSessions);
+        Logs = new LogSessionViewModel(logSessions, logWindows, output);
     }
 
     public void LoadContainer(ContainerViewModel data)

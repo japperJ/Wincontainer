@@ -1,25 +1,59 @@
 using WinContainers.Core.Logging;
+using WinContainers_App.Services;
+using LogLevel = WinContainers_App.Services.LogLevel;
 
 namespace WinContainers_App.ViewModels;
 
 /// <summary>
 /// Thin per-view projection of a shared <see cref="LogSession"/>. It holds only the state this
-/// view renders (mirrored text and the status line) and subscribes to the session resolved from
-/// the registry while the view is loaded; it never creates or owns the session, so every view of
-/// the same Log Source shows the same buffer and navigating away and back keeps the content.
+/// view renders (mirrored text, status line, pause/wrap/filter toggles) and subscribes to the
+/// session resolved from the registry while the view is loaded; it never creates or owns the
+/// session, so every view of the same Log Source shows the same buffer and navigating away and
+/// back keeps the content.
 /// </summary>
-public sealed class LogSessionViewModel(LogSessionRegistry registry) : ViewModelBase
+/// <remarks>
+/// The Output source is projected from the shared <see cref="IOutputService"/> instead, so its
+/// history, level filter, and clear behave exactly like the Output pane. Explicit pause freezes
+/// the rendered text while the underlying buffer keeps filling; manual scrolling only suspends
+/// auto-scroll and resumes when the user returns to the end.
+/// </remarks>
+public sealed class LogSessionViewModel : ViewModelBase
 {
-    private readonly LogSessionRegistry _registry = registry;
+    private static readonly string[] Filters = ["All", "Info", "Warnings", "Errors"];
+
+    private readonly LogSessionRegistry _registry;
+    private readonly LogWindowTracker _tracker;
+    private readonly IOutputService _output;
+    private readonly LogTailState _tail = new();
 
     private LogSession? _session;
     private LogSessionMirror? _mirror;
     private IDisposable? _subscription;
-    private int _renderQueued;
+    private LogSource? _source;
     private string _text = string.Empty;
     private string _statusText = "Stopped";
     private bool _canRetry;
     private string _statusDetails = string.Empty;
+    private bool _isRemoved;
+    private bool _isPaused;
+    private bool _isWrapped = true;
+    private bool _isAlwaysOnTop;
+    private bool _isDetached;
+    private string _levelFilter = "All";
+
+    public LogSessionViewModel(LogSessionRegistry registry, LogWindowTracker tracker, IOutputService output)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(tracker);
+        ArgumentNullException.ThrowIfNull(output);
+
+        _registry = registry;
+        _tracker = tracker;
+        _output = output;
+    }
+
+    /// <summary>Raised when the view should scroll to the newest line.</summary>
+    public event EventHandler? ScrollToEndRequested;
 
     /// <summary>The mirrored shared buffer, one line per entry.</summary>
     public string Text
@@ -49,28 +83,93 @@ public sealed class LogSessionViewModel(LogSessionRegistry registry) : ViewModel
         private set => SetProperty(ref _statusDetails, value);
     }
 
-    /// <summary>True while this view is subscribed to a session.</summary>
-    public bool IsAttached => _session is not null;
+    /// <summary>True when the Log Source is gone for good; the final lines stay visible.</summary>
+    public bool IsRemoved
+    {
+        get => _isRemoved;
+        private set => SetProperty(ref _isRemoved, value);
+    }
+
+    /// <summary>True while the user has explicitly paused tailing.</summary>
+    public bool IsPaused
+    {
+        get => _isPaused;
+        private set => SetProperty(ref _isPaused, value);
+    }
+
+    /// <summary>True when long lines wrap.</summary>
+    public bool IsWrapped
+    {
+        get => _isWrapped;
+        private set => SetProperty(ref _isWrapped, value);
+    }
+
+    /// <summary>True when the Log Window stays above other windows.</summary>
+    public bool IsAlwaysOnTop
+    {
+        get => _isAlwaysOnTop;
+        set => SetProperty(ref _isAlwaysOnTop, value);
+    }
+
+    /// <summary>True while a Log Window mirrors this source.</summary>
+    public bool IsDetached
+    {
+        get => _isDetached;
+        private set => SetProperty(ref _isDetached, value);
+    }
+
+    /// <summary>True when this view reads the Output feed.</summary>
+    public bool IsOutputSource => _source?.Kind == LogSourceKind.Output;
+
+    /// <summary>The source this view is attached to, if any.</summary>
+    public LogSource? Source => _source;
+
+    /// <summary>True while this view is subscribed to a source.</summary>
+    public bool IsAttached => _source is not null;
+
+    /// <summary>Level filters offered for the Output source.</summary>
+    public IReadOnlyList<string> LevelFilters => Filters;
+
+    /// <summary>Selected Output level filter.</summary>
+    public string LevelFilter
+    {
+        get => _levelFilter;
+        set
+        {
+            if (SetProperty(ref _levelFilter, string.IsNullOrWhiteSpace(value) ? "All" : value))
+            {
+                Render(force: true);
+            }
+        }
+    }
+
+    /// <summary>Text copied by the Copy action: the current rendered buffer.</summary>
+    public string CopyText => Text;
 
     /// <summary>Subscribes this view to the shared session for <paramref name="source"/>.</summary>
     public void Attach(LogSource source)
     {
         Detach();
 
-        var session = _registry.GetOrCreate(source);
-        _session = session;
-        _mirror = new LogSessionMirror(session);
-        _mirror.Changed += OnBufferChanged;
-        session.StatusChanged += OnStatusChanged;
-        _subscription = session.Subscribe();
+        _source = source;
+        _tracker.OpenChanged += OnWindowsChanged;
 
-        ApplyStatus(session.Status);
-        RequestRender();
+        if (source.Kind == LogSourceKind.Output)
+        {
+            AttachOutput();
+        }
+        else
+        {
+            AttachContainer(source);
+        }
+
+        RefreshDetached();
     }
 
     /// <summary>Unsubscribes this view; the session and its buffer stay in the registry.</summary>
     public void Detach()
     {
+        _tracker.OpenChanged -= OnWindowsChanged;
         _subscription?.Dispose();
         _subscription = null;
 
@@ -87,55 +186,153 @@ public sealed class LogSessionViewModel(LogSessionRegistry registry) : ViewModel
             _mirror = null;
         }
 
+        if (_source is not null)
+        {
+            _output.OutputWritten -= OnOutputWritten;
+            _output.OutputCleared -= OnOutputCleared;
+        }
+
+        _source = null;
+        IsRemoved = false;
         ApplyStatus(LogSessionStatus.Stopped);
     }
 
     /// <summary>Restarts a failed session, if it offers a retry.</summary>
     public void Retry() => _session?.Retry();
 
-    private void OnBufferChanged(object? sender, EventArgs e) => RequestRender();
+    /// <summary>Holds the rendered view, or releases the hold and catches up.</summary>
+    public void TogglePause()
+    {
+        if (_tail.IsPaused)
+        {
+            _tail.Resume();
+            IsPaused = false;
+            Render(force: true);
+            ScrollToEndRequested?.Invoke(this, EventArgs.Empty);
+        }
+        else
+        {
+            _tail.Pause();
+            IsPaused = true;
+        }
+    }
+
+    /// <summary>Flips word wrap and returns the new value.</summary>
+    public bool ToggleWrap()
+    {
+        IsWrapped = !IsWrapped;
+        return IsWrapped;
+    }
+
+    /// <summary>Sets word wrap without toggling (used when restoring saved preferences).</summary>
+    public void SetWrap(bool value) => IsWrapped = value;
+
+    /// <summary>Empties the buffer only: a container's logs are never touched.</summary>
+    public void Clear()
+    {
+        if (IsOutputSource)
+        {
+            // The Output source is the shared Output service, matching the Output pane's clear.
+            _output.Clear();
+            return;
+        }
+
+        _session?.Clear();
+    }
+
+    /// <summary>Records a user scroll so auto-scroll can suspend or resume.</summary>
+    public void NotifyScrolled(bool atBottom) => _tail.OnUserScrolled(atBottom);
+
+    private void AttachContainer(LogSource source)
+    {
+        var session = _registry.GetOrCreate(source);
+        _session = session;
+        _mirror = new LogSessionMirror(session);
+        _mirror.Changed += OnBufferChanged;
+        session.StatusChanged += OnStatusChanged;
+        _subscription = session.Subscribe();
+
+        ApplyStatus(session.Status);
+        Render(force: true);
+    }
+
+    private void AttachOutput()
+    {
+        _output.OutputWritten += OnOutputWritten;
+        _output.OutputCleared += OnOutputCleared;
+        StatusText = "Output";
+        Render(force: true);
+    }
+
+    private void OnWindowsChanged(object? sender, EventArgs e) => RefreshDetached();
+
+    private void RefreshDetached()
+    {
+        IsDetached = _source is { } source && _tracker.IsOpen(source);
+    }
+
+    private void OnBufferChanged(object? sender, EventArgs e) => Render();
+
+    private void OnOutputWritten(object? sender, OutputWrittenEventArgs e) => Render();
+
+    private void OnOutputCleared(object? sender, EventArgs e) => Render(force: true);
 
     private void OnStatusChanged(object? sender, LogSessionStatusEventArgs e) => ApplyStatus(e.Status);
 
     private void ApplyStatus(LogSessionStatus status)
     {
-        StatusText = status.State switch
-        {
-            LogConnectionState.Streaming => "Streaming",
-            LogConnectionState.Reconnecting => status.Attempt > 1
-                ? $"Reconnecting (attempt {status.Attempt})…"
-                : "Reconnecting…",
-            LogConnectionState.Polling => "Polling every 3s",
-            _ => "Stopped",
-        };
+        IsRemoved = status.IsRemoved;
+        StatusText = status.IsRemoved
+            ? "Container removed"
+            : status.State switch
+            {
+                LogConnectionState.Streaming => "Streaming",
+                LogConnectionState.Reconnecting => status.Attempt > 1
+                    ? $"Reconnecting (attempt {status.Attempt})."
+                    : "Reconnecting.",
+                LogConnectionState.Polling => "Polling every 3s",
+                _ => "Stopped",
+            };
 
-        CanRetry = status.State == LogConnectionState.Failed && status.CanRetry;
+        CanRetry = status.State == LogConnectionState.Failed && status.CanRetry && !status.IsRemoved;
         StatusDetails = status.Message ?? string.Empty;
     }
 
-    private void RequestRender()
+    private void Render(bool force = false)
     {
-        if (Interlocked.Exchange(ref _renderQueued, 1) == 1)
+        if (_source is null)
         {
             return;
         }
 
-        var dispatcher = Dispatcher;
-        if (dispatcher is null || dispatcher.HasThreadAccess)
+        if (IsPaused && !force)
         {
-            Render();
+            // The buffer keeps filling; the view stays where the user paused it.
             return;
         }
 
-        if (!dispatcher.TryEnqueue(Render))
+        Text = IsOutputSource ? RenderOutput() : _mirror?.Text ?? string.Empty;
+
+        if (_tail.ShouldAutoScroll)
         {
-            Interlocked.Exchange(ref _renderQueued, 0);
+            ScrollToEndRequested?.Invoke(this, EventArgs.Empty);
         }
     }
 
-    private void Render()
+    private string RenderOutput()
     {
-        Interlocked.Exchange(ref _renderQueued, 0);
-        Text = _mirror?.Text ?? string.Empty;
+        var minimum = MinimumLevel(LevelFilter);
+        var lines = _output.History
+            .Where(entry => entry.Level >= minimum)
+            .Select(entry => entry.Message);
+        return string.Join(Environment.NewLine, lines);
     }
+
+    private static LogLevel MinimumLevel(string filter) => filter switch
+    {
+        "Warnings" => LogLevel.Warning,
+        "Errors" => LogLevel.Error,
+        "Info" => LogLevel.Info,
+        _ => LogLevel.Debug,
+    };
 }

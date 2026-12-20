@@ -77,6 +77,8 @@ public sealed partial class MainWindow : Window
         _navigation.SetFrame(RootFrame);
 
         _output.OutputWritten += OnOutputWritten;
+        _logWindows.WindowsChanged += (_, _) =>
+            DispatcherQueue.TryEnqueue(UpdateOutputDetachedState);
 
         RootNavigation.SelectedItem = RootNavigation.MenuItems.OfType<NavigationViewItem>().First();
         NavigateTo("Dashboard");
@@ -603,6 +605,19 @@ public sealed partial class MainWindow : Window
         OutputTextBlock.Text = string.Empty;
         OutputTabText.Text = "Cleared";
         _output.Clear();
+    }
+
+    private void PopOutOutputButton_Click(object sender, RoutedEventArgs e) =>
+        _logWindows.Open(LogSource.Output);
+
+    private void ReattachOutputButton_Click(object sender, RoutedEventArgs e) =>
+        _logWindows.Close(LogSource.Output);
+
+    private void UpdateOutputDetachedState()
+    {
+        var detached = _logWindows.IsOpen(LogSource.Output);
+        OutputDetachedText.Visibility = detached ? Visibility.Visible : Visibility.Collapsed;
+        ReattachOutputButton.Visibility = detached ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void HelpButton_Click(object sender, RoutedEventArgs e)
