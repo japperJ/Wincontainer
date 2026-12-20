@@ -6,7 +6,7 @@ using WinContainers.Runtime.Models;
 
 namespace WinContainers.Runtime;
 
-public sealed class WslcDriver : IWslcDriver
+public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
 {
     private const int DefaultTimeoutMs = 30000;
     private const int RuntimeProbeTimeoutMs = 15000;
@@ -166,6 +166,12 @@ public sealed class WslcDriver : IWslcDriver
         };
         process.Start();
         return process;
+    }
+
+    public Task<IContainerLogStream> StartLogStreamAsync(string id, CancellationToken ct)
+    {
+        var process = StartStreamingProcess(WslcCommands.ContainerLogsFollow(id));
+        return Task.FromResult<IContainerLogStream>(new WslcContainerLogStream(process, ct));
     }
 
     private static async Task<string> RunAndCaptureAsync(string arguments, int timeoutMs, CancellationToken ct)

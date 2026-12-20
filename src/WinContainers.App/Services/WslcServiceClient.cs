@@ -102,6 +102,47 @@ public sealed class WslcServiceClient : IWslcServiceClient
         return ExtractField(json, "output") ?? json;
     }
 
+    public async IAsyncEnumerable<string> GetContainerLogStreamAsync(
+        string id,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+    {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"{_baseUrl}/api/containers/{Uri.EscapeDataString(id)}/logs/stream");
+        ApplyAuth(request);
+        request.Headers.Accept.Add(
+            new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+        if (ShouldLogRequest(request.RequestUri))
+        {
+            _output.Write($"[API][Request] {request.Method} {request.RequestUri}", LogLevel.Debug);
+        }
+
+        // ResponseHeadersRead completes as soon as the SSE headers arrive, so HttpClient.Timeout
+        // stops bounding the request and the caller's token owns the stream's lifetime.
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line is null)
+            {
+                yield break;
+            }
+
+            if (!line.StartsWith("data: ", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var payload = line["data: ".Length..];
+            yield return ExtractField(payload, "line") ?? payload;
+        }
+    }
+
     public async Task<string> GetImagesAsync()
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/images");

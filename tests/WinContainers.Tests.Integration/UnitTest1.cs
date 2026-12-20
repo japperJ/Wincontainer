@@ -809,6 +809,10 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
     public string InspectContainerJson { get; set; } = "{}";
 
+    public string ContainerLogsResult { get; set; } = string.Empty;
+
+    public List<(string Id, int Tail)> ContainerLogsCalls { get; } = [];
+
     public string ExecShellResult { get; set; } = string.Empty;
 
     public List<(string Id, string Command, string? Shell)> ExecShellCalls { get; } = [];
@@ -843,7 +847,11 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
     }
 
     public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult(InspectContainerJson);
-    public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct) => Task.FromResult(string.Empty);
+    public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct)
+    {
+        ContainerLogsCalls.Add((id, tail));
+        return Task.FromResult(ContainerLogsResult);
+    }
     public Task<string> GetImagesAsync(CancellationToken ct) => Task.FromResult("[]");
     public Task<string> PullImageAsync(string image, CancellationToken ct)
     {
