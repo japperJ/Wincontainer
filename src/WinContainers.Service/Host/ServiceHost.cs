@@ -105,9 +105,9 @@ public static class ServiceHost
         builder.Services.PostConfigure<HostFilteringOptions>(options => options.AllowedHosts = ["*"]);
 
         builder.Services.AddSingleton<IWslcDriver>(_ => driverOverride ?? new WslcDriver());
-        builder.Services.AddSingleton<IContainerLogStreamer>(_ =>
+        builder.Services.AddSingleton<IContainerLogStreamer>(provider =>
             logStreamerOverride
-            ?? (driverOverride as IContainerLogStreamer)
+            ?? (provider.GetRequiredService<IWslcDriver>() as IContainerLogStreamer)
             ?? new WslcDriver());
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
@@ -364,6 +364,8 @@ public static class ServiceHost
                 return;
             }
 
+            int? exitCode;
+            string? errorText;
             await using (stream)
             {
                 try
@@ -387,6 +389,10 @@ public static class ServiceHost
                 {
                     // The client disconnected while an event was being written.
                 }
+
+                // Read the outcome while the stream still owns its process state.
+                exitCode = stream.ExitCode;
+                errorText = stream.ErrorText;
             }
 
             // Tell a still-connected client why the stream ended: container stopped, removed, or
@@ -395,7 +401,7 @@ public static class ServiceHost
             {
                 try
                 {
-                    await response.WriteAsync(SseLogEvent.FormatExit(stream.ExitCode, stream.ErrorText), ct);
+                    await response.WriteAsync(SseLogEvent.FormatExit(exitCode, errorText), ct);
                     await response.Body.FlushAsync(ct);
                 }
                 catch (OperationCanceledException)
