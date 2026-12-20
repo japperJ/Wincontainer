@@ -7,7 +7,7 @@ namespace WinContainers_App.Services;
 public static class LogLevelFilters
 {
     /// <summary>Filter labels offered by the Output pane and every Log Window.</summary>
-    public static IReadOnlyList<string> Labels { get; } = ["All", "Info", "Warnings", "Errors"];
+    public static IReadOnlyList<string> Labels { get; } = new[] { "All", "Info", "Warnings", "Errors" };
 
     public static LogLevel MinimumLevel(string? filter) => filter switch
     {
