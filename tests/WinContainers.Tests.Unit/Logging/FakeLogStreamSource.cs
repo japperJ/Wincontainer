@@ -16,6 +16,8 @@ internal sealed class FakeLogStreamSource : ILogStreamSource
     private readonly List<int> _pollTails = new();
 
     private int _streamCalls;
+    private int _activeStreams;
+    private int _maxConcurrentStreams;
     private CancellationToken _lastStreamToken;
 
     public int StreamCalls
@@ -25,6 +27,18 @@ internal sealed class FakeLogStreamSource : ILogStreamSource
             lock (_gate)
             {
                 return _streamCalls;
+            }
+        }
+    }
+
+    /// <summary>Highest number of stream enumerations that were active at the same time.</summary>
+    public int MaxConcurrentStreams
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _maxConcurrentStreams;
             }
         }
     }
@@ -100,25 +114,37 @@ internal sealed class FakeLogStreamSource : ILogStreamSource
         {
             _streamCalls++;
             _lastStreamToken = ct;
+            _activeStreams++;
+            _maxConcurrentStreams = Math.Max(_maxConcurrentStreams, _activeStreams);
             script = _streams.Count > 0
                 ? _streams.Dequeue()
                 : new StreamScript([], Error: null, BlockAfter: true);
         }
 
-        foreach (var line in script.Lines)
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            yield return line;
-        }
+            foreach (var line in script.Lines)
+            {
+                ct.ThrowIfCancellationRequested();
+                yield return line;
+            }
 
-        if (script.Error is not null)
-        {
-            throw script.Error;
-        }
+            if (script.Error is not null)
+            {
+                throw script.Error;
+            }
 
-        if (script.BlockAfter)
+            if (script.BlockAfter)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+        }
+        finally
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            lock (_gate)
+            {
+                _activeStreams--;
+            }
         }
     }
 

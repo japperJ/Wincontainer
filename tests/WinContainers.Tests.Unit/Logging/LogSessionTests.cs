@@ -150,6 +150,48 @@ public sealed class LogSessionTests
     }
 
     [Fact]
+    public async Task DeliveredStream_ResetsTheConsecutiveFailureCount()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult(string.Empty);
+        source.EnqueueStreamFailure(new IOException("stream down 1"));
+        source.EnqueueStreamFailure(new IOException("stream down 2"));
+        source.EnqueueStream("healthy");
+        source.EnqueuePollError(new IOException("poll down"));
+        var statuses = new ConcurrentQueue<LogSessionStatus>();
+        var session = CreateSession(
+            source,
+            options: Options(maxStreamAttemptsBeforePolling: 3, maxPollFailuresBeforeFailed: 1));
+        session.StatusChanged += (_, e) => statuses.Enqueue(e.Status);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => statuses.Any(status => status.State == LogConnectionState.Polling)
+                || statuses.Count(status =>
+                    status.State == LogConnectionState.Reconnecting && status.Attempt == 1) >= 2,
+            "the attempt counter to reset after the healthy stream");
+        statuses.Should().NotContain(status => status.State == LogConnectionState.Polling);
+    }
+
+    [Fact]
+    public async Task RapidDetachAndReattach_NeverRunsTwoSessionLoopsAtOnce()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueueStreamThenBlock("a");
+        var session = CreateSession(source);
+
+        var first = session.Subscribe();
+        await Eventually.UntilAsync(() => source.StreamCalls == 1, "the first stream");
+        first.Dispose();
+
+        using var second = session.Subscribe();
+        await Eventually.UntilAsync(() => source.StreamCalls == 2, "the second stream");
+
+        source.MaxConcurrentStreams.Should().Be(1);
+    }
+
+    [Fact]
     public async Task Retry_StartsASecondRunOnlyFromFailed()
     {
         var source = new FakeLogStreamSource();
