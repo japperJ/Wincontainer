@@ -1,0 +1,465 @@
+namespace WinContainers.Core.Logging;
+
+/// <summary>Event payload carrying the lines a Log Session just appended.</summary>
+public sealed class LogLinesEventArgs(IReadOnlyList<LogLine> lines) : EventArgs
+{
+    public IReadOnlyList<LogLine> Lines { get; } = lines;
+}
+
+/// <summary>Event payload carrying a Log Session's new connection status.</summary>
+public sealed class LogSessionStatusEventArgs(LogSessionStatus status) : EventArgs
+{
+    public LogSessionStatus Status { get; } = status;
+}
+
+/// <summary>
+/// One shared log feed per <see cref="LogSource"/>: it owns the bounded buffer, the stream
+/// source and the connection state machine, and is reference counted by its subscribers.
+/// The first subscriber attaches the stream and the last one detaches it.
+/// </summary>
+/// <remarks>
+/// Buffer and status events are raised on the thread running the session loop, not on a UI
+/// thread. Consumers marshal them to their own dispatcher. The buffer survives detaching, so a
+/// later subscriber re-attaches to the same session without losing lines.
+/// </remarks>
+public sealed class LogSession : IDisposable
+{
+    private readonly object _gate = new();
+    private readonly LogBuffer _buffer;
+    private readonly ILogStreamSource _source;
+    private readonly LogSessionOptions _options;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+
+    private int _subscribers;
+    private CancellationTokenSource? _runCts;
+    private LogSessionStatus _status = LogSessionStatus.Stopped;
+    private string? _lastLine;
+
+    public LogSession(LogSource source, ILogStreamSource streamSource, LogSessionOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(streamSource);
+
+        Source = source;
+        _source = streamSource;
+        _options = options ?? new LogSessionOptions();
+        _buffer = new LogBuffer(_options.MaxLines, _options.MaxBytes);
+        _delay = _options.DelayAsync ?? ((delay, ct) => Task.Delay(delay, _options.TimeProvider, ct));
+    }
+
+    /// <summary>The source this session reads.</summary>
+    public LogSource Source { get; }
+
+    /// <summary>Current connection status.</summary>
+    public LogSessionStatus Status
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _status;
+            }
+        }
+    }
+
+    /// <summary>Number of attached subscribers.</summary>
+    public int SubscriberCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _subscribers;
+            }
+        }
+    }
+
+    /// <summary>Raised with each batch of lines appended to the buffer.</summary>
+    public event EventHandler<LogLinesEventArgs>? LinesAppended;
+
+    /// <summary>Raised when the connection status changes.</summary>
+    public event EventHandler<LogSessionStatusEventArgs>? StatusChanged;
+
+    /// <summary>Raised after <see cref="Clear"/> empties the buffer.</summary>
+    public event EventHandler? BufferCleared;
+
+    /// <summary>Immutable copy of the buffered lines, drop marker first when present.</summary>
+    public IReadOnlyList<LogLine> Snapshot() => _buffer.Snapshot();
+
+    /// <summary>
+    /// Attaches a view to the session. The first subscription starts the stream loop; dispose
+    /// the returned handle to detach.
+    /// </summary>
+    public IDisposable Subscribe()
+    {
+        CancellationTokenSource? started = null;
+        lock (_gate)
+        {
+            _subscribers++;
+            if (_subscribers == 1 && _runCts is null)
+            {
+                started = new CancellationTokenSource();
+                _runCts = started;
+                _status = new LogSessionStatus(LogConnectionState.Streaming);
+            }
+        }
+
+        if (started is not null)
+        {
+            StatusChanged?.Invoke(
+                this, new LogSessionStatusEventArgs(new LogSessionStatus(LogConnectionState.Streaming)));
+            var token = started.Token;
+            Task.Run(() => RunAsync(token));
+        }
+
+        return new Subscription(this);
+    }
+
+    /// <summary>Restarts a failed session. Returns false when there is nothing to retry.</summary>
+    public bool Retry()
+    {
+        CancellationTokenSource cts;
+        lock (_gate)
+        {
+            if (_subscribers == 0 || _status.State != LogConnectionState.Failed)
+            {
+                return false;
+            }
+
+            cts = new CancellationTokenSource();
+            _runCts = cts;
+            _status = new LogSessionStatus(LogConnectionState.Streaming);
+        }
+
+        StatusChanged?.Invoke(
+            this, new LogSessionStatusEventArgs(new LogSessionStatus(LogConnectionState.Streaming)));
+        var token = cts.Token;
+        Task.Run(() => RunAsync(token));
+        return true;
+    }
+
+    /// <summary>Empties the buffer without touching the stream.</summary>
+    public void Clear()
+    {
+        _buffer.Clear();
+        BufferCleared?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void Dispose()
+    {
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            cts = _runCts;
+            _runCts = null;
+            _subscribers = 0;
+            _status = LogSessionStatus.Stopped;
+        }
+
+        cts?.Cancel();
+    }
+
+    private void Unsubscribe()
+    {
+        CancellationTokenSource? cts = null;
+        lock (_gate)
+        {
+            if (_subscribers == 0)
+            {
+                return;
+            }
+
+            _subscribers--;
+            if (_subscribers == 0)
+            {
+                cts = _runCts;
+                _runCts = null;
+                _status = LogSessionStatus.Stopped;
+            }
+        }
+
+        if (cts is not null)
+        {
+            cts.Cancel();
+            StatusChanged?.Invoke(this, new LogSessionStatusEventArgs(LogSessionStatus.Stopped));
+        }
+    }
+
+    private async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            await RunCoreAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Detaching cancels the loop; the unsubscribe path already reported Stopped.
+        }
+        catch (Exception ex)
+        {
+            SetLoopStatus(
+                new LogSessionStatus(LogConnectionState.Failed, Message: ex.Message, CanRetry: true), ct);
+        }
+    }
+
+    private async Task RunCoreAsync(CancellationToken ct)
+    {
+        if (!await TrySeedAsync(ct).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        var streamAttempt = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            SetLoopStatus(new LogSessionStatus(LogConnectionState.Streaming, streamAttempt), ct);
+            var (outcome, delivered) = await ConsumeStreamAsync(ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested || outcome == StreamOutcome.Unavailable)
+            {
+                return;
+            }
+
+            if (delivered > 0)
+            {
+                AppendLines([LogLine.Separator(_options.RestartSeparator)]);
+            }
+
+            streamAttempt++;
+            if (streamAttempt >= _options.MaxStreamAttemptsBeforePolling)
+            {
+                await PollUntilFailedAsync(ct).ConfigureAwait(false);
+                return;
+            }
+
+            SetLoopStatus(new LogSessionStatus(LogConnectionState.Reconnecting, streamAttempt), ct);
+            await _delay(BackoffFor(streamAttempt), ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> TrySeedAsync(CancellationToken ct)
+    {
+        try
+        {
+            var text = await _source.PollAsync(Source, _options.SeedTail, ct).ConfigureAwait(false);
+            AppendText(text);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (LogSourceUnavailableException ex)
+        {
+            SetLoopStatus(new LogSessionStatus(LogConnectionState.Failed, Message: ex.Message), ct);
+            return false;
+        }
+        catch
+        {
+            // Seeding is best effort; the follow stream may still succeed.
+            return true;
+        }
+    }
+
+    private async Task<(StreamOutcome Outcome, int Delivered)> ConsumeStreamAsync(CancellationToken ct)
+    {
+        var delivered = 0;
+        try
+        {
+            await foreach (var line in _source.StreamAsync(Source, ct)
+                               .WithCancellation(ct)
+                               .ConfigureAwait(false))
+            {
+                AppendLines([new LogLine(line)]);
+                delivered++;
+            }
+
+            return (StreamOutcome.Ended, delivered);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (LogSourceUnavailableException ex)
+        {
+            SetLoopStatus(new LogSessionStatus(LogConnectionState.Failed, Message: ex.Message), ct);
+            return (StreamOutcome.Unavailable, delivered);
+        }
+        catch
+        {
+            return (StreamOutcome.Ended, delivered);
+        }
+    }
+
+    private async Task PollUntilFailedAsync(CancellationToken ct)
+    {
+        var failures = 0;
+        SetLoopStatus(new LogSessionStatus(LogConnectionState.Polling), ct);
+
+        while (!ct.IsCancellationRequested)
+        {
+            await _delay(_options.PollInterval, ct).ConfigureAwait(false);
+
+            try
+            {
+                var text = await _source.PollAsync(Source, _options.SeedTail, ct).ConfigureAwait(false);
+                AppendPollText(text);
+                if (failures > 0)
+                {
+                    failures = 0;
+                    SetLoopStatus(new LogSessionStatus(LogConnectionState.Polling), ct);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (LogSourceUnavailableException ex)
+            {
+                SetLoopStatus(new LogSessionStatus(LogConnectionState.Failed, Message: ex.Message), ct);
+                return;
+            }
+            catch (Exception ex)
+            {
+                failures++;
+                if (failures >= _options.MaxPollFailuresBeforeFailed)
+                {
+                    SetLoopStatus(
+                        new LogSessionStatus(LogConnectionState.Failed, failures, ex.Message, CanRetry: true), ct);
+                    return;
+                }
+
+                SetLoopStatus(new LogSessionStatus(LogConnectionState.Polling, failures, ex.Message), ct);
+            }
+        }
+    }
+
+    private void SetLoopStatus(LogSessionStatus status, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_status == status)
+            {
+                return;
+            }
+
+            _status = status;
+        }
+
+        StatusChanged?.Invoke(this, new LogSessionStatusEventArgs(status));
+    }
+
+    private void AppendText(string? text)
+    {
+        var lines = SplitLines(text);
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        AppendLines(lines.Select(line => new LogLine(line)).ToArray());
+    }
+
+    /// <summary>
+    /// Appends a polled tail, skipping the part already buffered. The last appended line is
+    /// located from the end of the polled text; when it is absent the whole text is appended.
+    /// </summary>
+    private void AppendPollText(string? text)
+    {
+        var lines = SplitLines(text);
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        var start = 0;
+        if (_lastLine is not null)
+        {
+            for (var i = lines.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(lines[i], _lastLine, StringComparison.Ordinal))
+                {
+                    start = i + 1;
+                    break;
+                }
+            }
+        }
+
+        if (start < lines.Count)
+        {
+            AppendLines(lines.Skip(start).Select(line => new LogLine(line)).ToArray());
+        }
+    }
+
+    private void AppendLines(IReadOnlyList<LogLine> lines)
+    {
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        _buffer.AppendRange(lines);
+        foreach (var line in lines)
+        {
+            if (line.Kind == LogLineKind.Normal)
+            {
+                _lastLine = line.Text;
+            }
+        }
+
+        LinesAppended?.Invoke(this, new LogLinesEventArgs(lines));
+    }
+
+    private TimeSpan BackoffFor(int attempt)
+    {
+        var backoff = _options.ReconnectBackoff;
+        if (backoff.Count == 0)
+        {
+            return TimeSpan.FromSeconds(1);
+        }
+
+        var index = Math.Min(Math.Max(attempt - 1, 0), backoff.Count - 1);
+        return backoff[index];
+    }
+
+    private static IReadOnlyList<string> SplitLines(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return [];
+        }
+
+        var normalized = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var parts = normalized.Split('\n');
+        var count = parts.Length;
+        if (count > 0 && parts[count - 1].Length == 0)
+        {
+            count--;
+        }
+
+        if (count == 0)
+        {
+            return [];
+        }
+
+        var lines = new string[count];
+        Array.Copy(parts, lines, count);
+        return lines;
+    }
+
+    private enum StreamOutcome
+    {
+        Ended,
+        Unavailable,
+    }
+
+    private sealed class Subscription(LogSession session) : IDisposable
+    {
+        private LogSession? _session = session;
+
+        public void Dispose() => Interlocked.Exchange(ref _session, null)?.Unsubscribe();
+    }
+}
