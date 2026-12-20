@@ -394,6 +394,7 @@ public class RuntimeContractTests
     public void WslcDriver_ShouldExposeExpectedMethods()
     {
         typeof(WslcDriver).GetInterfaces().Should().Contain(typeof(IWslcDriver));
+        typeof(WslcDriver).GetInterfaces().Should().Contain(typeof(IContainerLogStreamer));
 
         var methods = typeof(WslcDriver).GetMethods()
             .Where(m => m.DeclaringType == typeof(WslcDriver))
@@ -417,6 +418,7 @@ public class RuntimeContractTests
         methods.Should().Contain(nameof(IWslcDriver.CreateNetworkAsync));
         methods.Should().Contain(nameof(IWslcDriver.RemoveNetworkAsync));
         methods.Should().Contain(nameof(IWslcDriver.InspectNetworkAsync));
+        methods.Should().Contain(nameof(IContainerLogStreamer.StartLogStreamAsync));
     }
 
     [Fact]

@@ -1,0 +1,93 @@
+<Window
+    x:Class="WinContainers_App.LogWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Border x:Name="RemovedBanner"
+                Grid.Row="0"
+                Visibility="Collapsed"
+                Background="{ThemeResource SystemFillColorCautionBackgroundBrush}"
+                Padding="16,8">
+            <TextBlock x:Name="RemovedBannerText"
+                       Text="Container removed. Showing the final lines; close the window when done."
+                       TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+        </Border>
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" Padding="16,8">
+            <ComboBox x:Name="SourcePicker"
+                      MinWidth="160"
+                      DisplayMemberPath="DisplayName"
+                      DropDownOpened="SourcePicker_DropDownOpened"
+                      SelectionChanged="SourcePicker_SelectionChanged"
+                      AutomationProperties.Name="Log source" />
+            <TextBlock Text="{x:Bind ViewModel.StatusText, Mode=OneWay}"
+                       VerticalAlignment="Center"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       FontSize="12"
+                       ToolTipService.ToolTip="{x:Bind ViewModel.StatusDetails, Mode=OneWay}"
+                       AutomationProperties.Name="Log status" />
+            <Button x:Name="RetryButton"
+                    Content="Retry"
+                    Visibility="Collapsed"
+                    Click="RetryButton_Click"
+                    AutomationProperties.Name="Retry logs" />
+            <Button x:Name="PauseResumeButton"
+                    Content="Pause"
+                    Click="PauseResumeButton_Click"
+                    AutomationProperties.Name="Pause or resume logs" />
+            <ToggleButton x:Name="WrapToggle"
+                          Content="Wrap"
+                          IsChecked="True"
+                          Click="WrapToggle_Click"
+                          AutomationProperties.Name="Word wrap" />
+            <ComboBox x:Name="LevelFilter"
+                      MinWidth="90"
+                      Visibility="Collapsed"
+                      ItemsSource="{x:Bind ViewModel.LevelFilters}"
+                      SelectionChanged="LevelFilter_SelectionChanged"
+                      AutomationProperties.Name="Output level filter" />
+            <Button x:Name="CopyButton"
+                    Content="Copy"
+                    Click="CopyButton_Click"
+                    AutomationProperties.Name="Copy logs" />
+            <Button x:Name="ClearButton"
+                    Content="Clear"
+                    Click="ClearButton_Click"
+                    AutomationProperties.Name="Clear logs" />
+            <ToggleButton x:Name="AlwaysOnTopToggle"
+                          Content="Always on top"
+                          Click="AlwaysOnTopToggle_Click"
+                          AutomationProperties.Name="Always on top" />
+            <Button x:Name="ReattachButton"
+                    Content="Re-attach"
+                    Click="ReattachButton_Click"
+                    AutomationProperties.Name="Re-attach logs" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="2"
+                      x:Name="LogScrollViewer"
+                      Margin="16,0,16,16"
+                      Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                      CornerRadius="8"
+                      HorizontalScrollBarVisibility="Disabled"
+                      HorizontalScrollMode="Disabled"
+                      ViewChanged="LogScrollViewer_ViewChanged">
+            <TextBlock x:Name="LogText"
+                       Text="{x:Bind ViewModel.Text, Mode=OneWay}"
+                       FontFamily="Consolas"
+                       FontSize="12"
+                       Padding="12,8"
+                       TextWrapping="Wrap"
+                       IsTextSelectionEnabled="True"
+                       AutomationProperties.Name="Detached logs" />
+        </ScrollViewer>
+    </Grid>
+</Window>

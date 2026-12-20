@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using Windows.Graphics;
 using WinContainers.AI;
 using WinContainers.Core;
+using WinContainers.Core.Logging;
 using WinContainers.Runtime;
 using WinContainers_App.Pages;
 using WinContainers_App.Services;
@@ -31,10 +32,21 @@ public sealed partial class MainWindow : Window
 
     public static MainWindow? Instance { get; private set; }
 
+    /// <summary>Shows and activates the main window, for example when a Log Window re-attaches.</summary>
+    public void ShowAndActivate()
+    {
+        ShowWindow(_mainHwnd, SW_SHOW);
+        Activate();
+    }
+
+    /// <summary>Level filter labels offered by the Output pane and Log Windows.</summary>
+    public IReadOnlyList<string> LogLevelFilterLabels => LogLevelFilters.Labels;
+
     public Pages.DashboardPage? DashboardPageInstance { get; set; }
 
     private readonly INavigationService _navigation;
     private readonly IOutputService _output;
+    private readonly LogWindowManager _logWindows;
     private readonly AppSettingsService _settingsService;
     private readonly ChatHistoryStore _chatHistory;
     private AppSettings _settings;
@@ -61,6 +73,7 @@ public sealed partial class MainWindow : Window
 
         _navigation = ViewModelLocator.NavigationService;
         _output = ViewModelLocator.OutputService;
+        _logWindows = ViewModelLocator.LogWindows;
 
         _settings.AiPanelWidth = NormalizeAiPanelWidth(_settings.AiPanelWidth);
 
@@ -74,6 +87,9 @@ public sealed partial class MainWindow : Window
         _navigation.SetFrame(RootFrame);
 
         _output.OutputWritten += OnOutputWritten;
+        _output.OutputCleared += OnOutputCleared;
+        _logWindows.WindowsChanged += (_, _) =>
+            DispatcherQueue.TryEnqueue(UpdateOutputDetachedState);
 
         RootNavigation.SelectedItem = RootNavigation.MenuItems.OfType<NavigationViewItem>().First();
         NavigateTo("Dashboard");
@@ -83,8 +99,26 @@ public sealed partial class MainWindow : Window
 
         AppWindow.Closing += (_, args) =>
         {
+            if (_logWindows.DecideMainWindowClose() == MainWindowCloseAction.Hide)
+            {
+                args.Cancel = true;
+                AppWindow.Hide();
+                return;
+            }
+
             TrayService.Stop();
         };
+
+        _logWindows.LastWindowClosed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (AppWindow.IsVisible)
+            {
+                return;
+            }
+
+            TrayService.Stop();
+            Application.Current.Exit();
+        });
 
         TrayService.ShowWindowRequested += () => DispatcherQueue.TryEnqueue(() =>
         {
@@ -145,6 +179,15 @@ public sealed partial class MainWindow : Window
             OutputTextBlock.Text += $"{prefix}{e.Message}";
             OutputTabText.Text = $"Last output: {DateTime.Now:HH:mm:ss}";
             OutputScrollViewer.ChangeView(null, OutputScrollViewer.ScrollableHeight, null);
+        });
+    }
+
+    private void OnOutputCleared(object? sender, EventArgs e)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            OutputTextBlock.Text = string.Empty;
+            OutputTabText.Text = "Cleared";
         });
     }
 
@@ -304,12 +347,7 @@ public sealed partial class MainWindow : Window
 
     private void LogLevelFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        _minLogLevel = (LogLevelFilter.SelectedItem as string) switch
-        {
-            "All" => LogLevel.Debug,
-            "Warnings" => LogLevel.Warning,
-            _ => LogLevel.Info
-        };
+        _minLogLevel = LogLevelFilters.MinimumLevel(LogLevelFilter.SelectedItem as string);
     }
 
     private void RootNavigation_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -582,6 +620,19 @@ public sealed partial class MainWindow : Window
         OutputTextBlock.Text = string.Empty;
         OutputTabText.Text = "Cleared";
         _output.Clear();
+    }
+
+    private void PopOutOutputButton_Click(object sender, RoutedEventArgs e) =>
+        _logWindows.Open(LogSource.Output);
+
+    private void ReattachOutputButton_Click(object sender, RoutedEventArgs e) =>
+        _logWindows.Close(LogSource.Output);
+
+    private void UpdateOutputDetachedState()
+    {
+        var detached = _logWindows.IsOpen(LogSource.Output);
+        OutputDetachedText.Visibility = detached ? Visibility.Visible : Visibility.Collapsed;
+        ReattachOutputButton.Visibility = detached ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void HelpButton_Click(object sender, RoutedEventArgs e)

@@ -143,16 +143,18 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock Grid.Column="0" Text="Output" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-            <ComboBox Grid.Column="1" x:Name="LogLevelFilter" SelectedIndex="0" SelectionChanged="LogLevelFilter_SelectionChanged" MinWidth="90">
-                <x:String>All</x:String>
-                <x:String>Info</x:String>
-                <x:String>Warnings</x:String>
-            </ComboBox>
+            <ComboBox Grid.Column="1" x:Name="LogLevelFilter" ItemsSource="{x:Bind LogLevelFilterLabels}" SelectedIndex="0" SelectionChanged="LogLevelFilter_SelectionChanged" MinWidth="90" />
             <TextBlock Grid.Column="2" x:Name="OutputTabText" Text="Ready" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <Button Grid.Column="3" x:Name="ClearOutputButton" Content="Clear" Click="ClearOutputButton_Click" AutomationProperties.Name="Clear output" />
-            <Button Grid.Column="4" x:Name="ToggleBottomPaneButton" Content="Output" Click="ToggleBottomPaneButton_Click" ToolTipService.ToolTip="Toggle output pane" AutomationProperties.Name="Toggle output pane" />
+            <TextBlock Grid.Column="3" x:Name="OutputDetachedText" Text="Detached" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+            <Button Grid.Column="4" x:Name="ClearOutputButton" Content="Clear" Click="ClearOutputButton_Click" AutomationProperties.Name="Clear output" />
+            <Button Grid.Column="5" x:Name="PopOutOutputButton" Content="Pop out" Click="PopOutOutputButton_Click" AutomationProperties.Name="Pop out output" />
+            <Button Grid.Column="6" x:Name="ReattachOutputButton" Content="Re-attach" Click="ReattachOutputButton_Click" Visibility="Collapsed" AutomationProperties.Name="Re-attach output" />
+            <Button Grid.Column="7" x:Name="ToggleBottomPaneButton" Content="Output" Click="ToggleBottomPaneButton_Click" ToolTipService.ToolTip="Toggle output pane" AutomationProperties.Name="Toggle output pane" />
         </Grid>
 
         <ScrollViewer Grid.Row="4" Grid.ColumnSpan="3" x:Name="OutputScrollViewer" Background="{ThemeResource LayerFillColorAltBrush}" Visibility="Collapsed">

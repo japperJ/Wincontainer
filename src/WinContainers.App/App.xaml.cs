@@ -7,6 +7,7 @@ using WinContainers_App.Pages;
 using WinContainers_App.Services;
 using WinContainers_App.ViewModels;
 using WinContainers.Core;
+using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
@@ -59,6 +60,14 @@ public partial class App : Application
             var httpClient = factory.CreateClient("WslcApi");
             return new WslcServiceClient(httpClient, ServiceEndpointResolver.Resolve(), sp.GetRequiredService<IOutputService>());
         });
+
+        // One Log Session per Log Source, shared by the in-app Logs tab and detached windows.
+        services.AddSingleton<LogSourceDisplayNames>();
+        services.AddSingleton<ContainerLogStreamSource>();
+        services.AddSingleton<LogSessionRegistry>(sp =>
+            new LogSessionRegistry(sp.GetRequiredService<ContainerLogStreamSource>()));
+        services.AddSingleton<LogWindowTracker>();
+        services.AddSingleton<LogWindowManager>();
         services.AddSingleton<TemplateCatalogService>(sp =>
         {
             var output = sp.GetRequiredService<IOutputService>();

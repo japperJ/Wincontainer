@@ -1,8 +1,10 @@
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using WinContainers.Core;
+using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
 
@@ -42,7 +44,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/health");
             ApplyAuth(request);
-            var (_, isSuccessStatusCode) = await SendAndReadBodyAsync(request);
+            var (_, isSuccessStatusCode, _) = await SendAndReadBodyAsync(request);
             return isSuccessStatusCode;
         }
         catch (Exception ex)
@@ -56,7 +58,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/runtime/version");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "version") ?? "(unknown)";
     }
 
@@ -64,7 +66,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/containers");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -79,7 +81,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/containers/{id}/rename");
         ApplyAuth(request);
         request.Content = JsonContent.Create(new { name });
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -87,7 +89,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/containers/{id}/inspect");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -98,15 +100,76 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/containers/{id}/logs?tail={tail}");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, isSuccessStatusCode, statusCode) = await SendAndReadBodyAsync(request);
+        if (!isSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"Container logs request failed with HTTP {(int)statusCode}.",
+                null,
+                statusCode);
+        }
+
         return ExtractField(json, "output") ?? json;
+    }
+
+    public async IAsyncEnumerable<string> GetContainerLogStreamAsync(
+        string id,
+        DateTimeOffset? since = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var sinceQuery = since is { } value
+            ? $"?since={Uri.EscapeDataString(WslcCommands.FormatLogTimestamp(value))}"
+            : string.Empty;
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"{_baseUrl}/api/containers/{Uri.EscapeDataString(id)}/logs/stream{sinceQuery}");
+        ApplyAuth(request);
+        request.Headers.Accept.Add(
+            new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+        if (ShouldLogRequest(request.RequestUri))
+        {
+            _output.Write($"[API][Request] {request.Method} {request.RequestUri}", LogLevel.Debug);
+        }
+
+        // ResponseHeadersRead completes as soon as the SSE headers arrive, so HttpClient.Timeout
+        // stops bounding the request and the caller's token owns the stream's lifetime.
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+        var parser = new LogEventStreamParser();
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line is null)
+            {
+                break;
+            }
+
+            if (parser.TryAccept(line, out var logLine))
+            {
+                yield return logLine;
+            }
+        }
+
+        if (LogSourceAvailability.IsMissingContainerMessage(parser.ExitError))
+        {
+            throw new LogSourceUnavailableException($"Container '{id}' no longer exists.");
+        }
+
+        if (parser.ExitCode is { } exitCode && exitCode != 0)
+        {
+            throw new IOException(parser.ExitError ?? $"Container log stream exited with code {exitCode}.");
+        }
     }
 
     public async Task<string> GetImagesAsync()
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/images");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -115,7 +178,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/images/pull");
         ApplyAuth(request);
         request.Content = JsonContent.Create(new { image });
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -124,7 +187,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/containers/run");
         ApplyAuth(request);
         request.Content = JsonContent.Create(new { image, name, ports, volumes, env, network, entrypoint, command, allowLocalNetworkAccess });
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -142,7 +205,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
             allowLocalNetworkAccess
         });
 
-        var (json, isSuccessStatusCode) = await SendAndReadBodyAsync(request);
+        var (json, isSuccessStatusCode, _) = await SendAndReadBodyAsync(request);
         try
         {
             var result = JsonSerializer.Deserialize<ContainerAccessResult>(
@@ -164,7 +227,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/images/{id}/inspect");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -175,7 +238,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/volumes");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -184,7 +247,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/volumes");
         ApplyAuth(request);
         request.Content = JsonContent.Create(new { name });
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -195,7 +258,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/api/networks");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -204,7 +267,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/networks");
         ApplyAuth(request);
         request.Content = JsonContent.Create(new { name });
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -219,11 +282,11 @@ public sealed class WslcServiceClient : IWslcServiceClient
             Content = new StringContent(payload, Encoding.UTF8, "application/json")
         };
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
-    private async Task<(string Body, bool IsSuccessStatusCode)> SendAndReadBodyAsync(HttpRequestMessage request)
+    private async Task<(string Body, bool IsSuccessStatusCode, HttpStatusCode StatusCode)> SendAndReadBodyAsync(HttpRequestMessage request)
     {
         if (ShouldLogRequest(request.RequestUri))
         {
@@ -239,7 +302,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
             _output.Write($"[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}", LogLevel.Debug);
         }
 
-        return (body, response.IsSuccessStatusCode);
+        return (body, response.IsSuccessStatusCode, response.StatusCode);
     }
 
     private bool ShouldLogRequest(Uri? requestUri)
@@ -261,7 +324,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}{path}");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 
@@ -269,7 +332,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     {
         using var request = new HttpRequestMessage(HttpMethod.Delete, $"{_baseUrl}{path}");
         ApplyAuth(request);
-        var (json, _) = await SendAndReadBodyAsync(request);
+        var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
     }
 

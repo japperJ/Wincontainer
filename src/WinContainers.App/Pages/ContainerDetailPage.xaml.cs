@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Navigation;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 using WinContainers_App;
+using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Runtime.Models;
 using WinContainers_App.Models;
@@ -17,7 +18,6 @@ public sealed partial class ContainerDetailPage : Page, INotifyPropertyChanged
 {
     private ContainerDetailViewModel? _viewModel;
     private PropertyChangedEventHandler? _inspectPropertyChangedHandler;
-    private DispatcherTimer? _logsTimer;
     private WebView2? _inspectWebView;
     private List<string> _fileNavigationHistory = [];
     private string _activeTab = "Logs";
@@ -41,6 +41,8 @@ public sealed partial class ContainerDetailPage : Page, INotifyPropertyChanged
     public ContainerDetailPage()
     {
         InitializeComponent();
+        Loaded += ContainerDetailPage_Loaded;
+        Unloaded += ContainerDetailPage_Unloaded;
     }
 
     public bool IsEmbedded { get; set; }
@@ -57,11 +59,11 @@ public sealed partial class ContainerDetailPage : Page, INotifyPropertyChanged
         if (_inspectPropertyChangedHandler is not null)
             _viewModel.PropertyChanged += _inspectPropertyChangedHandler;
 
-        _ = _viewModel.LoadLogsAsync();
         _ = _viewModel.LoadInspectAsync();
         _ = _viewModel.LoadFileListAsync("/");
 
-        StartLogsTimer();
+        if (IsLoaded)
+            _viewModel.AttachLogs();
 
         if (IsEmbedded)
         {
@@ -107,8 +109,12 @@ public sealed partial class ContainerDetailPage : Page, INotifyPropertyChanged
         base.OnNavigatedFrom(e);
         DetachInspectPropertyChangedHandler();
         _viewModel?.CancelPendingAccessChange();
-        StopLogsTimer();
+        _viewModel?.DetachLogs();
     }
+
+    private void ContainerDetailPage_Loaded(object sender, RoutedEventArgs e) => _viewModel?.AttachLogs();
+
+    private void ContainerDetailPage_Unloaded(object sender, RoutedEventArgs e) => _viewModel?.DetachLogs();
 
     private void DetachInspectPropertyChangedHandler()
     {
@@ -188,32 +194,24 @@ public sealed partial class ContainerDetailPage : Page, INotifyPropertyChanged
 
     // ─── Logs Tab ───────────────────────────────────────────────
 
-    private void StartLogsTimer()
-    {
-        StopLogsTimer();
-        _logsTimer = new DispatcherTimer();
-        _logsTimer.Interval = TimeSpan.FromSeconds(3);
-        _logsTimer.Tick += async (_, _) =>
-        {
-            if (_viewModel is not null)
-                await _viewModel.LoadLogsAsync();
-        };
-        _logsTimer.Start();
-    }
+    private void RetryLogsButton_Click(object sender, RoutedEventArgs e) => _viewModel?.Logs.Retry();
 
-    private void StopLogsTimer()
+    private void PopOutLogsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_logsTimer is not null)
+        if (_viewModel is null || string.IsNullOrWhiteSpace(_viewModel.ContainerId))
         {
-            _logsTimer.Stop();
-            _logsTimer = null;
+            return;
         }
+
+        ViewModelLocator.LogWindows.Open(LogSource.Container(_viewModel.ContainerId));
     }
 
-    private async void RefreshLogsButton_Click(object sender, RoutedEventArgs e)
+    private void ReattachLogsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewModel is not null)
-            await _viewModel.LoadLogsAsync();
+        if (_viewModel?.ContainerId is { Length: > 0 } id)
+        {
+            ViewModelLocator.LogWindows.Close(LogSource.Container(id));
+        }
     }
 
     // ─── Inspect Tab ────────────────────────────────────────────

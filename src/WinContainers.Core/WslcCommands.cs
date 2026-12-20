@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace WinContainers.Core;
 
 public static class WslcCommands
@@ -19,7 +21,17 @@ public static class WslcCommands
 
     public static string ContainerLogs(string id, int tail = 500) => $"logs --tail {tail} {Quote(id)}";
 
-    public static string ContainerLogsFollow(string id) => $"logs --follow {Quote(id)}";
+    public static string ContainerLogsFollow(string id, DateTimeOffset? since = null) =>
+        since is { } value
+            ? $"logs --follow --since {Quote(FormatLogTimestamp(value))} {Quote(id)}"
+            : $"logs --follow {Quote(id)}";
+
+    /// <summary>
+    /// Formats a lower-bound timestamp for <c>logs --since</c> and the matching SSE query.
+    /// The runtime accepts whole seconds in UTC, so callers must share this single format.
+    /// </summary>
+    public static string FormatLogTimestamp(DateTimeOffset value) =>
+        value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 
     public static string ContainerExec(string id) => $"exec --interactive --tty {Quote(id)} sh";
     public static string ContainerExecCommand(string id, string command) => $"container exec {Quote(id)} {command}";
