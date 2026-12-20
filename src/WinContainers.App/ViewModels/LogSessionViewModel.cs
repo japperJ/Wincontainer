@@ -16,18 +16,38 @@ public sealed class LogSessionViewModel(LogSessionRegistry registry) : ViewModel
     private LogSessionMirror? _mirror;
     private IDisposable? _subscription;
     private int _renderQueued;
+    private string _text = string.Empty;
+    private string _statusText = "Stopped";
+    private bool _canRetry;
+    private string _statusDetails = string.Empty;
 
     /// <summary>The mirrored shared buffer, one line per entry.</summary>
-    public string Text { get; private set; } = string.Empty;
+    public string Text
+    {
+        get => _text;
+        private set => SetProperty(ref _text, value);
+    }
 
     /// <summary>Human-readable connection state shown in the status line.</summary>
-    public string StatusText { get; private set; } = "Stopped";
+    public string StatusText
+    {
+        get => _statusText;
+        private set => SetProperty(ref _statusText, value);
+    }
 
     /// <summary>True when the session gave up and the view offers a Retry action.</summary>
-    public bool CanRetry { get; private set; }
+    public bool CanRetry
+    {
+        get => _canRetry;
+        private set => SetProperty(ref _canRetry, value);
+    }
 
     /// <summary>Last error reported by the session, if any.</summary>
-    public string StatusDetails { get; private set; } = string.Empty;
+    public string StatusDetails
+    {
+        get => _statusDetails;
+        private set => SetProperty(ref _statusDetails, value);
+    }
 
     /// <summary>True while this view is subscribed to a session.</summary>
     public bool IsAttached => _session is not null;
