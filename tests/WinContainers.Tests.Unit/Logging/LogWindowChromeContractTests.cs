@@ -9,15 +9,13 @@ namespace WinContainers.Tests.Unit.Logging;
 /// </summary>
 public sealed class LogWindowChromeContractTests
 {
-    private static string ReadAppSource(string relativePath) =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, relativePath)));
 
-    private static string LogWindowXaml() => ReadAppSource("../../../../../src/WinContainers.App/LogWindow.xaml");
+    private static string LogWindowXaml() => AppSource.Read("LogWindow.xaml");
 
-    private static string LogWindowSource() => ReadAppSource("../../../../../src/WinContainers.App/LogWindow.xaml.cs");
+    private static string LogWindowSource() => AppSource.Read("LogWindow.xaml.cs");
 
     private static string ViewModelSource() =>
-        ReadAppSource("../../../../../src/WinContainers.App/ViewModels/LogSessionViewModel.cs");
+        AppSource.Read("ViewModels/LogSessionViewModel.cs");
 
     [Fact]
     public void LogWindow_ShouldOfferTheReadingControls()
@@ -97,7 +95,7 @@ public sealed class LogWindowChromeContractTests
     [Fact]
     public void AppSettings_ShouldPersistPerSourcePreferences()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/Services/AppSettings.cs");
+        var source = AppSource.Read("Services/AppSettings.cs");
 
         source.Should().Contain("LogViewPreferencesBySource");
     }
@@ -105,7 +103,7 @@ public sealed class LogWindowChromeContractTests
     [Fact]
     public void App_ShouldRegisterTheLogWindowTrackerAsASingleton()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/App.xaml.cs");
+        var source = AppSource.Read("App.xaml.cs");
 
         source.Should().Contain("AddSingleton<LogWindowTracker>");
     }
@@ -113,7 +111,7 @@ public sealed class LogWindowChromeContractTests
     [Fact]
     public void OutputPane_ShouldOfferPopOutAndReattach()
     {
-        var xaml = ReadAppSource("../../../../../src/WinContainers.App/MainWindow.xaml");
+        var xaml = AppSource.Read("MainWindow.xaml");
 
         xaml.Should().Contain("PopOutOutputButton");
         xaml.Should().Contain("ReattachOutputButton");
@@ -122,7 +120,7 @@ public sealed class LogWindowChromeContractTests
     [Fact]
     public void LogsTab_ShouldShowDetachedAndReattach()
     {
-        var xaml = ReadAppSource("../../../../../src/WinContainers.App/Pages/ContainerDetailPage.xaml");
+        var xaml = AppSource.Read("Pages/ContainerDetailPage.xaml");
 
         xaml.Should().Contain("ReattachLogsButton");
         xaml.Should().Contain("DetachedLogsText");

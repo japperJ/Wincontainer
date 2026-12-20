@@ -9,26 +9,24 @@ namespace WinContainers.Tests.Unit.Logging;
 /// </summary>
 public sealed class LogWindowContractTests
 {
-    private static string ReadAppSource(string relativePath) =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, relativePath)));
 
     private static string LogWindowManagerSource() =>
-        ReadAppSource("../../../../../src/WinContainers.App/Services/LogWindowManager.cs");
+        AppSource.Read("Services/LogWindowManager.cs");
 
     private static string LogWindowSource() =>
-        ReadAppSource("../../../../../src/WinContainers.App/LogWindow.xaml.cs");
+        AppSource.Read("LogWindow.xaml.cs");
 
     private static string LogWindowXaml() =>
-        ReadAppSource("../../../../../src/WinContainers.App/LogWindow.xaml");
+        AppSource.Read("LogWindow.xaml");
 
     private static string MainWindowSource() =>
-        ReadAppSource("../../../../../src/WinContainers.App/MainWindow.xaml.cs");
+        AppSource.Read("MainWindow.xaml.cs");
 
     private static string DetailPageSource() =>
-        ReadAppSource("../../../../../src/WinContainers.App/Pages/ContainerDetailPage.xaml.cs");
+        AppSource.Read("Pages/ContainerDetailPage.xaml.cs");
 
     private static string DetailPageXaml() =>
-        ReadAppSource("../../../../../src/WinContainers.App/Pages/ContainerDetailPage.xaml");
+        AppSource.Read("Pages/ContainerDetailPage.xaml");
 
     [Fact]
     public void LogWindowManager_ShouldTrackOneWindowPerLogSource()
@@ -124,7 +122,7 @@ public sealed class LogWindowContractTests
     [Fact]
     public void App_ShouldRegisterTheLogWindowManagerAsASingleton()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/App.xaml.cs");
+        var source = AppSource.Read("App.xaml.cs");
 
         source.Should().Contain("AddSingleton<LogWindowManager>");
     }

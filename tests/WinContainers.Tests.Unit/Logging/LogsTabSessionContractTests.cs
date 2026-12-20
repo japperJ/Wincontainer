@@ -9,14 +9,12 @@ namespace WinContainers.Tests.Unit.Logging;
 /// </summary>
 public sealed class LogsTabSessionContractTests
 {
-    private static string ReadAppSource(string relativePath) =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, relativePath)));
 
     private static string DetailPageSource() =>
-        ReadAppSource("../../../../../src/WinContainers.App/Pages/ContainerDetailPage.xaml.cs");
+        AppSource.Read("Pages/ContainerDetailPage.xaml.cs");
 
     private static string DetailPageXaml() =>
-        ReadAppSource("../../../../../src/WinContainers.App/Pages/ContainerDetailPage.xaml");
+        AppSource.Read("Pages/ContainerDetailPage.xaml");
 
     [Fact]
     public void LogsTab_ShouldNotOwnARefreshTimer()
@@ -32,7 +30,7 @@ public sealed class LogsTabSessionContractTests
     [Fact]
     public void DetailViewModel_ShouldNotPollLogsItself()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/ViewModels/ContainerDetailViewModel.cs");
+        var source = AppSource.Read("ViewModels/ContainerDetailViewModel.cs");
 
         source.Should().NotContain("Auto-refreshing every 3s");
         source.Should().NotContain("public async Task LoadLogsAsync()");
@@ -63,7 +61,7 @@ public sealed class LogsTabSessionContractTests
     [Fact]
     public void LogSessionViewModel_ShouldSubscribeToARegistrySessionAndNeverOwnOne()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/ViewModels/LogSessionViewModel.cs");
+        var source = AppSource.Read("ViewModels/LogSessionViewModel.cs");
 
         source.Should().Contain("_registry.GetOrCreate(");
         source.Should().Contain(".Subscribe()");
@@ -79,7 +77,7 @@ public sealed class LogsTabSessionContractTests
     [Fact]
     public void ContainerLogStreamSource_ShouldStreamOverSseAndPollTheTailEndpoint()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/Services/ContainerLogStreamSource.cs");
+        var source = AppSource.Read("Services/ContainerLogStreamSource.cs");
 
         source.Should().Contain("ILogStreamSource");
         source.Should().Contain("GetContainerLogStreamAsync");
@@ -90,7 +88,7 @@ public sealed class LogsTabSessionContractTests
     [Fact]
     public void App_ShouldRegisterTheLogSessionRegistryAsASingleton()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/App.xaml.cs");
+        var source = AppSource.Read("App.xaml.cs");
 
         source.Should().Contain("AddSingleton<LogSessionRegistry>");
     }
