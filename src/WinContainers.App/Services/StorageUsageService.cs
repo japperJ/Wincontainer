@@ -169,7 +169,9 @@ public sealed class StorageUsageService
         var warnings = new List<string>();
         if (!storeMeasured)
         {
-            warnings.Add($"The WSLC store at {storeRoot} was not found, so its size is unknown.");
+            // No WSLC store yet (for example right after installation). That is not
+            // something needing attention: the settings page still reports it as
+            // "not found", and there is no size to warn about.
         }
         else if (storeTruncated)
         {
