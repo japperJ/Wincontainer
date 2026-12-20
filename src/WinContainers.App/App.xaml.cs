@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using Microsoft.UI.Dispatching;
-using Velopack;
 using WinContainers_App.Pages;
 using WinContainers_App.Services;
 using WinContainers_App.ViewModels;
@@ -25,8 +24,6 @@ public partial class App : Application
 
     public App()
     {
-        VelopackApp.Build().Run();
-
         InitializeComponent();
 
         UnhandledException += OnUnhandledException;

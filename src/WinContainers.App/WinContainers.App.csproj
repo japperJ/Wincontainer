@@ -14,12 +14,14 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSdkBootstrapInitialize>false</WindowsAppSdkBootstrapInitialize>
+    <WindowsAppSdkUndockedRegFreeWinRTInitialize>false</WindowsAppSdkUndockedRegFreeWinRTInitialize>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>13</LangVersion>
     <NoWarn>$(NoWarn);CS8618;CS8602;CS8601;CS8604;CS1061;WMC9999</NoWarn>
     <WinUIBuildToolsVersion Condition="'$(WinUIBuildToolsVersion)' == ''">2.1.0</WinUIBuildToolsVersion>
     <WinUIBuildToolsDir Condition="'$(WinUIBuildToolsDir)' == ''">$(NuGetPackageRoot)microsoft.windowsappsdk.winui\$(WinUIBuildToolsVersion)\tools\net472</WinUIBuildToolsDir>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
 
 
