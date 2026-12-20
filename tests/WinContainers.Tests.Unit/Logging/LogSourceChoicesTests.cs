@@ -33,4 +33,23 @@ public sealed class LogSourceChoicesTests
             .Should()
             .Equal("output", "container:z");
     }
+
+    [Fact]
+    public void BuildChoices_LabelsEachChoiceWithItsResolvedDisplayName()
+    {
+        var known = new[]
+        {
+            LogSource.Container("6da8bcc09fac"),
+            LogSource.Output,
+        };
+
+        var choices = LogSourceChoices.BuildChoices(
+            LogSource.Container("6da8bcc09fac"),
+            known,
+            source => source.Kind == LogSourceKind.Output ? "Output" : "web-frontend");
+
+        choices.Select(choice => (choice.Source.Key, choice.DisplayName))
+            .Should()
+            .Equal(("output", "Output"), ("container:6da8bcc09fac", "web-frontend"));
+    }
 }

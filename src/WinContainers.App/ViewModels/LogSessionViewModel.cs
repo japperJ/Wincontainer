@@ -1,3 +1,4 @@
+using System.Globalization;
 using WinContainers.Core.Logging;
 using WinContainers_App.Services;
 
@@ -18,8 +19,6 @@ namespace WinContainers_App.ViewModels;
 /// </remarks>
 public sealed class LogSessionViewModel : ViewModelBase
 {
-    private static readonly string[] Filters = ["All", "Info", "Warnings", "Errors"];
-
     private readonly LogSessionRegistry _registry;
     private readonly LogWindowTracker _tracker;
     private readonly IOutputService _output;
@@ -128,7 +127,7 @@ public sealed class LogSessionViewModel : ViewModelBase
     public bool IsAttached => _source is not null;
 
     /// <summary>Level filters offered for the Output source.</summary>
-    public IReadOnlyList<string> LevelFilters => Filters;
+    public IReadOnlyList<string> LevelFilters => LogLevelFilters.Labels;
 
     /// <summary>Selected Output level filter.</summary>
     public string LevelFilter
@@ -320,13 +319,21 @@ public sealed class LogSessionViewModel : ViewModelBase
                 LogConnectionState.Reconnecting => status.Attempt > 1
                     ? $"Reconnecting (attempt {status.Attempt})."
                     : "Reconnecting.",
-                LogConnectionState.Polling => "Polling every 3s",
+                LogConnectionState.Polling => PollingText(),
                 LogConnectionState.Failed => "Failed",
                 _ => "Stopped",
             };
 
         CanRetry = status.State == LogConnectionState.Failed && status.CanRetry && !status.IsRemoved;
         StatusDetails = status.Message ?? string.Empty;
+    }
+
+    private string PollingText()
+    {
+        var interval = _session?.PollInterval;
+        return interval is { } value && value > TimeSpan.Zero
+            ? $"Polling every {value.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)}s"
+            : "Polling";
     }
 
     private void Render(bool force = false)

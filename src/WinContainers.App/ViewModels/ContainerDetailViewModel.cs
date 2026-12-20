@@ -23,6 +23,7 @@ public partial class ContainerDetailViewModel : ViewModelBase
     private readonly IDialogService _dialog;
     private readonly INavigationService _navigation;
     private readonly IWslcServiceClient _serviceClient;
+    private readonly LogSourceDisplayNames _logSourceNames;
     private readonly Func<IEnumerable<IPAddress>> _addressProvider;
     private int _accessOperationVersion;
     private ContainerRunConfig? _accessConfig;
@@ -339,12 +340,14 @@ public partial class ContainerDetailViewModel : ViewModelBase
         IWslcServiceClient serviceClient,
         LogSessionRegistry logSessions,
         LogWindowTracker logWindows,
+        LogSourceDisplayNames logSourceNames,
         Func<IEnumerable<IPAddress>>? addressProvider = null)
     {
         _output = output;
         _dialog = dialog;
         _navigation = navigation;
         _serviceClient = serviceClient;
+        _logSourceNames = logSourceNames;
         _addressProvider = addressProvider ?? GetUsableIpv4Addresses;
         Logs = new LogSessionViewModel(logSessions, logWindows, output);
     }
@@ -361,6 +364,7 @@ public partial class ContainerDetailViewModel : ViewModelBase
         IsAccessChangeRunning = false;
         ContainerId = data.Id;
         ContainerName = data.Name;
+        _logSourceNames.Remember(ContainerId, ContainerName);
         ContainerStatus = data.Status;
         ContainerImage = data.Image;
         ContainerPorts = data.Ports;
@@ -557,6 +561,7 @@ public partial class ContainerDetailViewModel : ViewModelBase
             {
                 ContainerStatus = match.Status;
                 ContainerName = match.Name;
+                _logSourceNames.Remember(ContainerId, ContainerName);
                 ContainerImage = match.Image;
                 ContainerPorts = match.Ports;
                 ContainerCreatedAt = match.CreatedAt;

@@ -35,7 +35,6 @@ public sealed class LogSession : IDisposable
     private CancellationTokenSource? _runCts;
     private Task _runTask = Task.CompletedTask;
     private LogSessionStatus _status = LogSessionStatus.Stopped;
-    private string? _lastLine;
     private DateTimeOffset? _resumeSince;
 
     public LogSession(LogSource source, ILogStreamSource streamSource, LogSessionOptions? options = null)
@@ -51,6 +50,9 @@ public sealed class LogSession : IDisposable
 
     /// <summary>The source this session reads.</summary>
     public LogSource Source { get; }
+
+    /// <summary>Interval between polls once the session falls back to polling.</summary>
+    public TimeSpan PollInterval => _options.PollInterval;
 
     /// <summary>Current connection status.</summary>
     public LogSessionStatus Status
@@ -151,7 +153,6 @@ public sealed class LogSession : IDisposable
         lock (_appendGate)
         {
             _buffer.Clear();
-            _lastLine = null;
         }
 
         BufferCleared?.Invoke(this, EventArgs.Empty);
@@ -287,7 +288,6 @@ public sealed class LogSession : IDisposable
         {
             SetLoopStatus(new LogSessionStatus(LogConnectionState.Streaming, streamAttempt), ct);
             var (outcome, delivered) = await ConsumeStreamAsync(ct).ConfigureAwait(false);
-            _resumeSince = _options.TimeProvider.GetUtcNow();
             if (ct.IsCancellationRequested || outcome == StreamOutcome.Unavailable)
             {
                 return;
@@ -295,7 +295,13 @@ public sealed class LogSession : IDisposable
 
             if (delivered > 0)
             {
-                AppendLines([LogLine.Separator(_options.RestartSeparator)]);
+                _resumeSince = _options.TimeProvider.GetUtcNow();
+                if (outcome == StreamOutcome.Ended)
+                {
+                    // A clean end after lines means the container stopped or restarted; a
+                    // faulted stream is a dropped connection and adds no restart marker.
+                    AppendLines([LogLine.Separator(_options.RestartSeparator)]);
+                }
 
                 // Only genuinely new lines prove the stream healthy; a reconnect that only
                 // replayed buffered history must keep backing off until polling takes over.
@@ -366,7 +372,7 @@ public sealed class LogSession : IDisposable
         }
         catch
         {
-            return (StreamOutcome.Ended, delivered);
+            return (StreamOutcome.Faulted, delivered);
         }
     }
 
@@ -434,8 +440,8 @@ public sealed class LogSession : IDisposable
     }
 
     /// <summary>
-    /// Appends a polled tail, skipping the part already buffered. The last appended line is
-    /// located from the end of the polled text; when it is absent the whole text is appended.
+    /// Appends a polled tail, skipping the polled prefix that overlaps the buffered tail. The
+    /// overlap compares whole lines so genuine consecutive duplicate lines are still appended.
     /// </summary>
     private void AppendPollText(string? text)
     {
@@ -445,27 +451,52 @@ public sealed class LogSession : IDisposable
             return;
         }
 
-        int start;
+        int skip;
         lock (_appendGate)
         {
-            start = 0;
-            if (_lastLine is not null)
+            skip = OverlapSkipCount(_buffer.TailNormalTexts(lines.Count), lines);
+        }
+
+        if (skip < lines.Count)
+        {
+            AppendLines(lines.Skip(skip).Select(line => new LogLine(line)).ToArray());
+        }
+    }
+
+    /// <summary>
+    /// Finds where the buffered tail ends inside the polled text and returns the number of
+    /// polled lines up to and including that point. The earliest matching position wins so
+    /// repeated identical lines after the overlap stay new.
+    /// </summary>
+    private static int OverlapSkipCount(IReadOnlyList<string> buffered, IReadOnlyList<string> polled)
+    {
+        var max = Math.Min(buffered.Count, polled.Count);
+        for (var length = max; length > 0; length--)
+        {
+            var bufferStart = buffered.Count - length;
+            for (var end = length - 1; end < polled.Count; end++)
             {
-                for (var i = lines.Count - 1; i >= 0; i--)
+                var matches = true;
+                for (var i = 0; i < length; i++)
                 {
-                    if (string.Equals(lines[i], _lastLine, StringComparison.Ordinal))
+                    if (!string.Equals(
+                            buffered[bufferStart + i],
+                            polled[end - length + 1 + i],
+                            StringComparison.Ordinal))
                     {
-                        start = i + 1;
+                        matches = false;
                         break;
                     }
+                }
+
+                if (matches)
+                {
+                    return end + 1;
                 }
             }
         }
 
-        if (start < lines.Count)
-        {
-            AppendLines(lines.Skip(start).Select(line => new LogLine(line)).ToArray());
-        }
+        return 0;
     }
 
     private void AppendLines(IReadOnlyList<LogLine> lines)
@@ -478,13 +509,6 @@ public sealed class LogSession : IDisposable
         lock (_appendGate)
         {
             _buffer.AppendRange(lines);
-            foreach (var line in lines)
-            {
-                if (line.Kind == LogLineKind.Normal)
-                {
-                    _lastLine = line.Text;
-                }
-            }
         }
 
         LinesAppended?.Invoke(this, new LogLinesEventArgs(lines));
@@ -530,6 +554,7 @@ public sealed class LogSession : IDisposable
     private enum StreamOutcome
     {
         Ended,
+        Faulted,
         Unavailable,
     }
 

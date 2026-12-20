@@ -148,11 +148,7 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock Grid.Column="0" Text="Output" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-            <ComboBox Grid.Column="1" x:Name="LogLevelFilter" SelectedIndex="0" SelectionChanged="LogLevelFilter_SelectionChanged" MinWidth="90">
-                <x:String>All</x:String>
-                <x:String>Info</x:String>
-                <x:String>Warnings</x:String>
-            </ComboBox>
+            <ComboBox Grid.Column="1" x:Name="LogLevelFilter" ItemsSource="{x:Bind LogLevelFilterLabels}" SelectedIndex="0" SelectionChanged="LogLevelFilter_SelectionChanged" MinWidth="90" />
             <TextBlock Grid.Column="2" x:Name="OutputTabText" Text="Ready" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <TextBlock Grid.Column="3" x:Name="OutputDetachedText" Text="Detached" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
             <Button Grid.Column="4" x:Name="ClearOutputButton" Content="Clear" Click="ClearOutputButton_Click" AutomationProperties.Name="Clear output" />

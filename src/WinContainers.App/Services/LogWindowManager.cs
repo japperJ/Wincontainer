@@ -14,23 +14,27 @@ public sealed class LogWindowManager
     private readonly LogWindowTracker _tracker;
     private readonly AppSettingsService _settingsService;
     private readonly IOutputService _output;
+    private readonly LogSourceDisplayNames _sourceNames;
     private readonly Dictionary<LogSource, LogWindow> _windows = [];
 
     public LogWindowManager(
         LogSessionRegistry registry,
         LogWindowTracker tracker,
         AppSettingsService settingsService,
-        IOutputService output)
+        IOutputService output,
+        LogSourceDisplayNames sourceNames)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(tracker);
         ArgumentNullException.ThrowIfNull(settingsService);
         ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(sourceNames);
 
         _registry = registry;
         _tracker = tracker;
         _settingsService = settingsService;
         _output = output;
+        _sourceNames = sourceNames;
         _tracker.LastWindowClosed += (_, _) => LastWindowClosed?.Invoke(this, EventArgs.Empty);
         _tracker.OpenChanged += (_, _) => WindowsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -79,7 +83,7 @@ public sealed class LogWindowManager
         LogWindow window;
         try
         {
-            window = new LogWindow(source, _registry, this, _settingsService, _output);
+            window = new LogWindow(source, _registry, this, _settingsService, _output, _sourceNames);
         }
         catch (Exception ex)
         {

@@ -110,6 +110,39 @@ public sealed class LogBuffer
         }
     }
 
+    /// <summary>
+    /// Returns up to <paramref name="count"/> of the most recent normal line texts, oldest first.
+    /// Control lines such as separators and drop markers are omitted.
+    /// </summary>
+    public IReadOnlyList<string> TailNormalTexts(int count)
+    {
+        if (count <= 0)
+        {
+            return [];
+        }
+
+        lock (_gate)
+        {
+            var texts = new List<string>(Math.Min(count, _lines.Count));
+            foreach (var line in _lines.Reverse())
+            {
+                if (line.Kind != LogLineKind.Normal)
+                {
+                    continue;
+                }
+
+                texts.Add(line.Text);
+                if (texts.Count == count)
+                {
+                    break;
+                }
+            }
+
+            texts.Reverse();
+            return texts;
+        }
+    }
+
     /// <summary>Discards every retained line and resets the drop marker.</summary>
     public void Clear()
     {

@@ -104,11 +104,13 @@ public static class ServiceHost
         // host filter permissive so explicitly configured remote listeners can work.
         builder.Services.PostConfigure<HostFilteringOptions>(options => options.AllowedHosts = ["*"]);
 
-        builder.Services.AddSingleton<IWslcDriver>(_ => driverOverride ?? new WslcDriver());
-        builder.Services.AddSingleton<IContainerLogStreamer>(provider =>
+        var configuredDriver = driverOverride ?? new WslcDriver();
+        builder.Services.AddSingleton<IWslcDriver>(configuredDriver);
+        builder.Services.AddSingleton<IContainerLogStreamer>(_ =>
             logStreamerOverride
-            ?? (provider.GetRequiredService<IWslcDriver>() as IContainerLogStreamer)
-            ?? new WslcDriver());
+            ?? (configuredDriver as IContainerLogStreamer)
+            ?? throw new InvalidOperationException(
+                "The configured IWslcDriver does not support log streaming. Supply an IContainerLogStreamer override."));
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
         builder.Services.AddWincontainerTemplateCatalog(templateCatalogOptions);
@@ -163,7 +165,6 @@ public static class ServiceHost
         var app = builder.Build();
 
         var driver = app.Services.GetRequiredService<IWslcDriver>();
-        var logStreamer = app.Services.GetRequiredService<IContainerLogStreamer>();
 
         // Validate the request authority before logging, remote-access, or bearer gates.
         app.Use(async (context, next) =>
@@ -354,6 +355,7 @@ public static class ServiceHost
             IContainerLogStream stream;
             try
             {
+                var logStreamer = context.RequestServices.GetRequiredService<IContainerLogStreamer>();
                 stream = await logStreamer.StartLogStreamAsync(id, since, ct);
             }
             catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
@@ -372,13 +374,11 @@ public static class ServiceHost
                 {
                     // Announce the connection before the first log line so a client attaching to
                     // a quiet container still sees the stream open (and gets the headers).
-                    await response.WriteAsync(": connected\n\n", ct);
-                    await response.Body.FlushAsync(ct);
+                    await WriteSseEventAsync(response, ": connected\n\n", ct);
 
                     await foreach (var line in stream.Lines.WithCancellation(ct))
                     {
-                        await response.WriteAsync(SseLogEvent.FormatLog(line), ct);
-                        await response.Body.FlushAsync(ct);
+                        await WriteSseEventAsync(response, SseLogEvent.FormatLog(line), ct);
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -397,22 +397,7 @@ public static class ServiceHost
 
             // Tell a still-connected client why the stream ended: container stopped, removed, or
             // the runtime exited with an error.
-            if (!ct.IsCancellationRequested)
-            {
-                try
-                {
-                    await response.WriteAsync(SseLogEvent.FormatExit(exitCode, errorText), ct);
-                    await response.Body.FlushAsync(ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    // The client disconnected as the stream ended.
-                }
-                catch (IOException)
-                {
-                    // The client disconnected as the stream ended.
-                }
-            }
+            await TryWriteSseEventAsync(response, SseLogEvent.FormatExit(exitCode, errorText), ct);
         });
 
         app.MapGet("/api/images", async (CancellationToken ct) =>
@@ -866,6 +851,33 @@ public static class ServiceHost
         }
 
         return null;
+    }
+
+    private static async Task WriteSseEventAsync(HttpResponse response, string payload, CancellationToken ct)
+    {
+        await response.WriteAsync(payload, ct);
+        await response.Body.FlushAsync(ct);
+    }
+
+    private static async Task TryWriteSseEventAsync(HttpResponse response, string payload, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        try
+        {
+            await WriteSseEventAsync(response, payload, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // The client disconnected as the stream ended.
+        }
+        catch (IOException)
+        {
+            // The client disconnected as the stream ended.
+        }
     }
 
     private static string Truncate(string value, int maxLength)

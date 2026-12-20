@@ -102,6 +102,67 @@ public sealed class LogSessionTests
     }
 
     [Fact]
+    public async Task FaultedStream_KeepsLinesWithoutARestartSeparator_AndReconnects()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueueStreamThenFail(new IOException("connection dropped"), "a");
+        source.EnqueueStreamThenBlock("b");
+        var delay = new RecordingDelay();
+        var session = CreateSession(source, delay: delay, options: Options(delay: delay));
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Snapshot().Any(line => line.Text == "b"),
+            "the reconnect to deliver the next line");
+        session.Snapshot().Select(line => line.Text).Should().Equal("a", "b");
+        session.Snapshot().Should().NotContain(line => line.Kind == LogLineKind.Separator);
+    }
+
+    [Fact]
+    public async Task Reattaching_KeepsGenuineRepeatedLinesFromTheReSeed()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("tick\ntick\n");
+        source.EnqueueStreamThenBlock();
+        var session = CreateSession(source);
+
+        var first = session.Subscribe();
+        await Eventually.UntilAsync(() => session.Snapshot().Count == 2, "the seed lines");
+        first.Dispose();
+        await Eventually.UntilAsync(
+            () => session.Status.State == LogConnectionState.Stopped,
+            "the session to stop");
+
+        source.EnqueuePollResult("tick\ntick\ntick\n");
+        using var second = session.Subscribe();
+
+        await Eventually.UntilAsync(() => session.Snapshot().Count == 3, "the repeated tick to be appended");
+        session.Snapshot().Select(line => line.Text).Should().Equal("tick", "tick", "tick");
+    }
+
+    [Fact]
+    public async Task FailedStreamAttempt_DoesNotAdvanceTheResumeTime()
+    {
+        var start = DateTimeOffset.Parse("2026-12-20T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        var clock = new SteppingTimeProvider(start, TimeSpan.FromMinutes(1));
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult("seed");
+        source.EnqueueStreamFailure(new IOException("stream down"));
+        source.EnqueueStreamThenBlock("live");
+        var session = CreateSession(source, options: Options(timeProvider: clock));
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Snapshot().Any(line => line.Text == "live"),
+            "the live line");
+        source.StreamSinces.Should().HaveCountGreaterThanOrEqualTo(2);
+        source.StreamSinces[0].Should().Be(start);
+        source.StreamSinces[1].Should().Be(start);
+    }
+
+    [Fact]
     public async Task RepeatedStreamFailures_FallBackToPolling_ThenFail()
     {
         var source = new FakeLogStreamSource();
@@ -246,6 +307,23 @@ public sealed class LogSessionTests
     }
 
     [Fact]
+    public async Task UnavailableStream_ReportsRemoval()
+    {
+        var source = new FakeLogStreamSource();
+        source.EnqueuePollResult(string.Empty);
+        source.EnqueueStreamFailure(new LogSourceUnavailableException("Container 'c1' no longer exists."));
+        var session = CreateSession(source);
+
+        using var subscription = session.Subscribe();
+
+        await Eventually.UntilAsync(
+            () => session.Status.IsRemoved,
+            "the session to report the removed stream");
+        session.Status.State.Should().Be(LogConnectionState.Failed);
+        session.Status.CanRetry.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Clear_EmptiesTheBufferButKeepsTheStreamAttached()
     {
         var source = new FakeLogStreamSource();
@@ -327,5 +405,17 @@ public sealed class LogSessionTests
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class SteppingTimeProvider(DateTimeOffset start, TimeSpan step) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            var current = _now;
+            _now += step;
+            return current;
+        }
     }
 }

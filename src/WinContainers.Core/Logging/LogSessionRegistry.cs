@@ -24,6 +24,8 @@ public sealed class LogSessionRegistry : IDisposable
     /// <summary>Returns the session for a source, creating it on first use.</summary>
     public LogSession GetOrCreate(LogSource source)
     {
+        LogSession session;
+        List<LogSession>? evicted = null;
         lock (_gate)
         {
             if (_sessions.TryGetValue(source, out var existing))
@@ -32,12 +34,21 @@ public sealed class LogSessionRegistry : IDisposable
                 return existing;
             }
 
-            var session = new LogSession(source, _source, _options);
+            session = new LogSession(source, _source, _options);
             _sessions.Add(source, session);
             _lastUsed[source] = ++_clock;
-            PruneLocked(keep: source);
-            return session;
+            evicted = PruneLocked(keep: source);
         }
+
+        if (evicted is not null)
+        {
+            foreach (var item in evicted)
+            {
+                item.Dispose();
+            }
+        }
+
+        return session;
     }
 
     /// <summary>Finds an existing session without creating one.</summary>
@@ -80,12 +91,15 @@ public sealed class LogSessionRegistry : IDisposable
     }
 
     /// <summary>
-    /// Evicts least recently used sessions beyond the retention cap. A just-closed view is the
-    /// most recently used entry, so re-attaching to it is preserved; an actively subscribed
-    /// session is never evicted.
+    /// Evicts least recently used sessions beyond the retention cap and returns them so the
+    /// caller can dispose them outside the registry lock. A just-closed view is the most
+    /// recently used entry, so re-attaching to it is preserved; an actively subscribed session
+    /// is never evicted.
     /// </summary>
-    private void PruneLocked(LogSource keep)
+    private List<LogSession>? PruneLocked(LogSource keep)
     {
+        List<LogSession>? evicted = null;
+
         while (_sessions.Count > _options.MaxRetainedSessions)
         {
             LogSource? victim = null;
@@ -108,14 +122,16 @@ public sealed class LogSessionRegistry : IDisposable
             if (victim is null)
             {
                 // Everything retained is attached (or the entry being returned).
-                return;
+                break;
             }
 
-            var evicted = _sessions[victim.Value];
+            var evictedSession = _sessions[victim.Value];
             _sessions.Remove(victim.Value);
             _lastUsed.Remove(victim.Value);
-            evicted.Dispose();
+            (evicted ??= []).Add(evictedSession);
         }
+
+        return evicted;
     }
 
     public void Dispose()

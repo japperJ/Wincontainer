@@ -51,7 +51,13 @@ public sealed class ContainerLogStreamSource(IWslcServiceClient client) : ILogSt
 
         try
         {
-            return await _client.GetContainerLogsAsync(id, tail);
+            var output = await _client.GetContainerLogsAsync(id, tail);
+            if (LogSourceAvailability.IsMissingContainerMessage(output))
+            {
+                throw new LogSourceUnavailableException($"Container '{id}' no longer exists.");
+            }
+
+            return output;
         }
         catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {

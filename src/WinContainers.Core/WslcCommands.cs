@@ -23,10 +23,14 @@ public static class WslcCommands
 
     public static string ContainerLogsFollow(string id, DateTimeOffset? since = null) =>
         since is { } value
-            ? $"logs --follow --since {Quote(FormatTimestamp(value))} {Quote(id)}"
+            ? $"logs --follow --since {Quote(FormatLogTimestamp(value))} {Quote(id)}"
             : $"logs --follow {Quote(id)}";
 
-    private static string FormatTimestamp(DateTimeOffset value) =>
+    /// <summary>
+    /// Formats a lower-bound timestamp for <c>logs --since</c> and the matching SSE query.
+    /// The runtime accepts whole seconds in UTC, so callers must share this single format.
+    /// </summary>
+    public static string FormatLogTimestamp(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 
     public static string ContainerExec(string id) => $"exec --interactive --tty {Quote(id)} sh";

@@ -88,7 +88,8 @@ public sealed class ContainerLogStreamTests : ServiceHostTestBase
             using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
             var stream = await streamer.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            stream.ExitCode = 0;
+            stream.ExitCode = 1;
+            stream.ErrorText = "Container 'demo' not found.";
             streamer.Complete();
 
             var observed = new List<string>();
@@ -97,7 +98,8 @@ public sealed class ContainerLogStreamTests : ServiceHostTestBase
             var context = string.Join(" | ", observed);
             exit.Event.Should().Be("exit", context);
             using var document = JsonDocument.Parse(exit.Data!);
-            document.RootElement.GetProperty("exitCode").GetInt32().Should().Be(0, context);
+            document.RootElement.GetProperty("exitCode").GetInt32().Should().Be(1, context);
+            document.RootElement.GetProperty("error").GetString().Should().Be("Container 'demo' not found.", context);
         }
         finally
         {
@@ -295,8 +297,6 @@ internal sealed class FakeContainerLogStream : IContainerLogStream
             }
         }
     }
-
-    public Task WaitForExitAsync(CancellationToken ct) => Task.CompletedTask;
 
     public ValueTask DisposeAsync()
     {

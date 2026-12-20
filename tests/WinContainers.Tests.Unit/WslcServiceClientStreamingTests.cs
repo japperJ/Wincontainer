@@ -31,5 +31,7 @@ public sealed class WslcServiceClientStreamingTests
         method.Should().Contain("ReadLineAsync");
         method.Should().Contain("new LogEventStreamParser()");
         method.Should().Contain("parser.TryAccept(line, out var logLine)");
+        method.Should().Contain("LogSourceAvailability.IsMissingContainerMessage(parser.ExitError)");
+        method.Should().Contain("LogSourceUnavailableException");
     }
 }

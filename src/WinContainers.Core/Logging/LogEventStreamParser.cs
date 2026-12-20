@@ -5,19 +5,27 @@ namespace WinContainers.Core.Logging;
 /// <summary>
 /// Incrementally parses a server-sent event stream of log lines. It tracks the current
 /// <c>event:</c> field so only log events become log lines; control events such as the trailing
-/// <c>exit</c> event are consumed and ignored instead of being shown as a bogus log line.
+/// <c>exit</c> event are consumed instead of being shown as a bogus log line.
 /// </summary>
 /// <remarks>
 /// Feed it one line at a time. A blank line ends an event and resets the tracked event name, a
 /// line starting with <c>:</c> is a comment, and a <c>data:</c> line belonging to the <c>log</c>
 /// event (or to an event with no explicit name) yields its <c>line</c> field, or the raw payload
-/// when it is not JSON.
+/// when it is not JSON. The trailing <c>exit</c> event is captured in <see cref="ExitCode"/> and
+/// <see cref="ExitError"/>.
 /// </remarks>
 public sealed class LogEventStreamParser
 {
     private const string DefaultEvent = "log";
+    private const string ExitEvent = "exit";
 
     private string? _eventName;
+
+    /// <summary>Exit code reported by the trailing exit event, or null when absent or unknown.</summary>
+    public int? ExitCode { get; private set; }
+
+    /// <summary>Error text reported by the trailing exit event, if any.</summary>
+    public string? ExitError { get; private set; }
 
     /// <summary>
     /// Consumes one raw SSE line. Returns true with <paramref name="logLine"/> set when the line
@@ -47,6 +55,11 @@ public sealed class LogEventStreamParser
             case "data":
                 if (!IsLogEvent(_eventName))
                 {
+                    if (string.Equals(_eventName, ExitEvent, StringComparison.Ordinal))
+                    {
+                        CaptureExit(value);
+                    }
+
                     return false;
                 }
 
@@ -96,5 +109,34 @@ public sealed class LogEventStreamParser
         }
 
         return null;
+    }
+
+    private void CaptureExit(string payload)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            if (document.RootElement.TryGetProperty("exitCode", out var code)
+                && code.ValueKind == JsonValueKind.Number
+                && code.TryGetInt32(out var exitCode))
+            {
+                ExitCode = exitCode;
+            }
+
+            if (document.RootElement.TryGetProperty("error", out var error)
+                && error.ValueKind == JsonValueKind.String)
+            {
+                ExitError = error.GetString();
+            }
+        }
+        catch (JsonException)
+        {
+            // Not JSON: exit details stay unknown.
+        }
     }
 }

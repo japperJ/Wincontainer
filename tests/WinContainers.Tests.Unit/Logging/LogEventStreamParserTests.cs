@@ -35,6 +35,8 @@ public sealed class LogEventStreamParserTests
         parser.TryAccept("data: {\"exitCode\":1,\"error\":\"boom\"}", out var line).Should().BeFalse();
 
         line.Should().BeEmpty();
+        parser.ExitCode.Should().Be(1);
+        parser.ExitError.Should().Be("boom");
     }
 
     [Fact]

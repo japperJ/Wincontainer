@@ -109,7 +109,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
         var sinceQuery = since is { } value
-            ? $"?since={Uri.EscapeDataString(value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture))}"
+            ? $"?since={Uri.EscapeDataString(WslcCommands.FormatLogTimestamp(value))}"
             : string.Empty;
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
@@ -136,13 +136,18 @@ public sealed class WslcServiceClient : IWslcServiceClient
             var line = await reader.ReadLineAsync(ct);
             if (line is null)
             {
-                yield break;
+                break;
             }
 
             if (parser.TryAccept(line, out var logLine))
             {
                 yield return logLine;
             }
+        }
+
+        if (LogSourceAvailability.IsMissingContainerMessage(parser.ExitError))
+        {
+            throw new LogSourceUnavailableException($"Container '{id}' no longer exists.");
         }
     }
 

@@ -23,7 +23,4 @@ public interface IContainerLogStream : IAsyncDisposable
 
     /// <summary>Standard error text collected from the stream, or null when the runtime wrote nothing.</summary>
     string? ErrorText { get; }
-
-    /// <summary>Completes when the underlying process exits.</summary>
-    Task WaitForExitAsync(CancellationToken ct);
 }

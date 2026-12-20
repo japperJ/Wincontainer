@@ -24,6 +24,7 @@ public sealed partial class LogWindow : Window
     private readonly LogWindowManager _manager;
     private readonly LogSessionRegistry _registry;
     private readonly AppSettingsService _settingsService;
+    private readonly LogSourceDisplayNames _sourceNames;
     private readonly DispatcherQueueTimer _geometrySaveTimer;
 
     private bool _initialized;
@@ -35,22 +36,25 @@ public sealed partial class LogWindow : Window
         LogSessionRegistry registry,
         LogWindowManager manager,
         AppSettingsService settingsService,
-        IOutputService output)
+        IOutputService output,
+        LogSourceDisplayNames sourceNames)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(manager);
         ArgumentNullException.ThrowIfNull(settingsService);
         ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(sourceNames);
 
         Source = source;
         _manager = manager;
         _registry = registry;
         _settingsService = settingsService;
+        _sourceNames = sourceNames;
         ViewModel = new LogSessionViewModel(registry, manager.Tracker, output);
 
         InitializeComponent();
 
-        Title = $"Logs - {source.DisplayName}";
+        Title = $"Logs - {_sourceNames.For(source)}";
         AppWindow.SetIcon("Assets/AppIcon.ico");
 
         _geometrySaveTimer = DispatcherQueue.CreateTimer();
@@ -128,10 +132,13 @@ public sealed partial class LogWindow : Window
 
     private void PopulateSourcePicker()
     {
+        var choices = LogSourceChoices.BuildChoices(
+            Source,
+            _registry.Sessions.Select(session => session.Source),
+            _sourceNames.For);
         _suppressSelection = true;
-        SourcePicker.ItemsSource = LogSourceChoices.Build(
-            Source, _registry.Sessions.Select(session => session.Source));
-        SourcePicker.SelectedItem = Source;
+        SourcePicker.ItemsSource = choices;
+        SourcePicker.SelectedItem = choices.FirstOrDefault(choice => choice.Source == Source);
         _suppressSelection = false;
     }
 
@@ -285,27 +292,28 @@ public sealed partial class LogWindow : Window
     private void SourcePicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressSelection
-            || SourcePicker.SelectedItem is not LogSource chosen
-            || chosen == Source)
+            || SourcePicker.SelectedItem is not LogSourceChoice choice
+            || choice.Source == Source)
         {
             return;
         }
 
         // Retarget this window in place. If the destination already has a window (or cannot be
         // registered) the current window is kept and the picker reverts to its source.
-        if (!_manager.Retarget(this, Source, chosen))
+        if (!_manager.Retarget(this, Source, choice.Source))
         {
             RevertSourcePicker();
             return;
         }
 
-        SwitchSource(chosen);
+        SwitchSource(choice.Source);
     }
 
     private void RevertSourcePicker()
     {
         _suppressSelection = true;
-        SourcePicker.SelectedItem = Source;
+        SourcePicker.SelectedItem = (SourcePicker.ItemsSource as IEnumerable<LogSourceChoice>)?
+            .FirstOrDefault(choice => choice.Source == Source);
         _suppressSelection = false;
     }
 
@@ -317,7 +325,7 @@ public sealed partial class LogWindow : Window
         ViewModel.Detach();
 
         Source = chosen;
-        Title = $"Logs - {chosen.DisplayName}";
+        Title = $"Logs - {_sourceNames.For(chosen)}";
 
         RestorePreferences();
         ViewModel.Attach(chosen);

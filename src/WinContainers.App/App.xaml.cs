@@ -62,6 +62,7 @@ public partial class App : Application
         });
 
         // One Log Session per Log Source, shared by the in-app Logs tab and detached windows.
+        services.AddSingleton<LogSourceDisplayNames>();
         services.AddSingleton<ContainerLogStreamSource>();
         services.AddSingleton<LogSessionRegistry>(sp =>
             new LogSessionRegistry(sp.GetRequiredService<ContainerLogStreamSource>()));

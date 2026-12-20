@@ -103,6 +103,14 @@ internal sealed class FakeLogStreamSource : ILogStreamSource
         }
     }
 
+    public void EnqueueStreamThenFail(Exception error, params string[] lines)
+    {
+        lock (_gate)
+        {
+            _streams.Enqueue(new StreamScript(lines, error, BlockAfter: false));
+        }
+    }
+
     public void EnqueuePollResult(string text)
     {
         lock (_gate)

@@ -32,6 +32,9 @@ public sealed partial class MainWindow : Window
 
     public static MainWindow? Instance { get; private set; }
 
+    /// <summary>Level filter labels offered by the Output pane and Log Windows.</summary>
+    public IReadOnlyList<string> LogLevelFilterLabels => LogLevelFilters.Labels;
+
     public Pages.DashboardPage? DashboardPageInstance { get; set; }
 
     private readonly INavigationService _navigation;

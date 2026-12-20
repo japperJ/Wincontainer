@@ -50,13 +50,9 @@
             <ComboBox x:Name="LevelFilter"
                       MinWidth="90"
                       Visibility="Collapsed"
+                      ItemsSource="{x:Bind ViewModel.LevelFilters}"
                       SelectionChanged="LevelFilter_SelectionChanged"
-                      AutomationProperties.Name="Output level filter">
-                <x:String>All</x:String>
-                <x:String>Info</x:String>
-                <x:String>Warnings</x:String>
-                <x:String>Errors</x:String>
-            </ComboBox>
+                      AutomationProperties.Name="Output level filter" />
             <Button x:Name="CopyButton"
                     Content="Copy"
                     Click="CopyButton_Click"

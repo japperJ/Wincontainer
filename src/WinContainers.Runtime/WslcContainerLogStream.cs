@@ -52,12 +52,6 @@ internal sealed class WslcContainerLogStream : IContainerLogStream
 
     public IAsyncEnumerable<string> Lines => ReadLinesAsync();
 
-    public async Task WaitForExitAsync(CancellationToken ct)
-    {
-        await _process.WaitForExitAsync(ct).ConfigureAwait(false);
-        await ShutdownAsync().ConfigureAwait(false);
-    }
-
     private async IAsyncEnumerable<string> ReadLinesAsync()
     {
         try
