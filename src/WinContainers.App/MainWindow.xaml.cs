@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using Windows.Graphics;
 using WinContainers.AI;
 using WinContainers.Core;
+using WinContainers.Core.Logging;
 using WinContainers.Runtime;
 using WinContainers_App.Pages;
 using WinContainers_App.Services;
@@ -35,6 +36,7 @@ public sealed partial class MainWindow : Window
 
     private readonly INavigationService _navigation;
     private readonly IOutputService _output;
+    private readonly LogWindowManager _logWindows;
     private readonly AppSettingsService _settingsService;
     private readonly ChatHistoryStore _chatHistory;
     private AppSettings _settings;
@@ -61,6 +63,7 @@ public sealed partial class MainWindow : Window
 
         _navigation = ViewModelLocator.NavigationService;
         _output = ViewModelLocator.OutputService;
+        _logWindows = ViewModelLocator.LogWindows;
 
         _settings.AiPanelWidth = NormalizeAiPanelWidth(_settings.AiPanelWidth);
 
@@ -83,8 +86,26 @@ public sealed partial class MainWindow : Window
 
         AppWindow.Closing += (_, args) =>
         {
+            if (_logWindows.DecideMainWindowClose() == MainWindowCloseAction.Hide)
+            {
+                args.Cancel = true;
+                AppWindow.Hide();
+                return;
+            }
+
             TrayService.Stop();
         };
+
+        _logWindows.LastWindowClosed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (AppWindow.IsVisible)
+            {
+                return;
+            }
+
+            TrayService.Stop();
+            Application.Current.Exit();
+        });
 
         TrayService.ShowWindowRequested += () => DispatcherQueue.TryEnqueue(() =>
         {

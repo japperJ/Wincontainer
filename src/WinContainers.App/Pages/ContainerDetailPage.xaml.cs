@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Navigation;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 using WinContainers_App;
+using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Runtime.Models;
 using WinContainers_App.Models;
@@ -194,6 +195,16 @@ public sealed partial class ContainerDetailPage : Page, INotifyPropertyChanged
     // ─── Logs Tab ───────────────────────────────────────────────
 
     private void RetryLogsButton_Click(object sender, RoutedEventArgs e) => _viewModel?.Logs.Retry();
+
+    private void PopOutLogsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null || string.IsNullOrWhiteSpace(_viewModel.ContainerId))
+        {
+            return;
+        }
+
+        ViewModelLocator.LogWindows.Open(LogSource.Container(_viewModel.ContainerId));
+    }
 
     // ─── Inspect Tab ────────────────────────────────────────────
 

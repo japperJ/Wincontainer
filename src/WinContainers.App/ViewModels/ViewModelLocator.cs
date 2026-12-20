@@ -37,4 +37,7 @@ public static class ViewModelLocator
 
     public static IWslcServiceClient ServiceClient =>
         App.Services.GetRequiredService<IWslcServiceClient>();
+
+    public static LogWindowManager LogWindows =>
+        App.Services.GetRequiredService<LogWindowManager>();
 }

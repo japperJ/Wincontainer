@@ -65,6 +65,7 @@ public partial class App : Application
         services.AddSingleton<ContainerLogStreamSource>();
         services.AddSingleton<LogSessionRegistry>(sp =>
             new LogSessionRegistry(sp.GetRequiredService<ContainerLogStreamSource>()));
+        services.AddSingleton<LogWindowManager>();
         services.AddSingleton<TemplateCatalogService>(sp =>
         {
             var output = sp.GetRequiredService<IOutputService>();
