@@ -86,10 +86,16 @@ public sealed partial class LogWindow : Window
 
         if (preferences.Geometry is { } geometry)
         {
-            var displays = DisplayArea.FindAll()
-                .Select(area => new ScreenRect(
-                    area.OuterBounds.X, area.OuterBounds.Y, area.OuterBounds.Width, area.OuterBounds.Height))
-                .ToArray();
+            // DisplayArea.FindAll() is a WinRT-projected list; enumerating it through LINQ throws
+            // InvalidCastException in the CsWinRT projection, so walk it by index instead.
+            var areas = DisplayArea.FindAll();
+            var displays = new ScreenRect[areas.Count];
+            for (var index = 0; index < areas.Count; index++)
+            {
+                var area = areas[index];
+                displays[index] = new ScreenRect(
+                    area.OuterBounds.X, area.OuterBounds.Y, area.OuterBounds.Width, area.OuterBounds.Height);
+            }
             var placed = LogWindowPlacement.EnsureVisible(geometry, displays);
             AppWindow.MoveAndResize(new RectInt32(placed.X, placed.Y, placed.Width, placed.Height));
             if (placed.IsMaximized && AppWindow.Presenter is OverlappedPresenter maximum)
