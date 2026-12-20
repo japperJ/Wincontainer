@@ -4,20 +4,12 @@ namespace WinContainers.Tests.Unit;
 
 public sealed class EndpointSettingsTests
 {
-    private static string ReadAppSource(string relativePath)
-    {
-        var path = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory,
-            "../../../../../src/WinContainers.App",
-            relativePath));
-        return File.ReadAllText(path);
-    }
 
     [Fact]
     public void WslcServiceClient_ShouldExposeTheBaseUrlCapturedAtConstruction()
     {
-        var contract = ReadAppSource("Services/IWslcServiceClient.cs");
-        var client = ReadAppSource("Services/WslcServiceClient.cs");
+        var contract = AppSource.Read("Services/IWslcServiceClient.cs");
+        var client = AppSource.Read("Services/WslcServiceClient.cs");
 
         contract.Should().Contain("string BaseUrl { get; }");
         client.Should().Contain("_baseUrl = baseUrl.TrimEnd('/');");
@@ -27,7 +19,7 @@ public sealed class EndpointSettingsTests
     [Fact]
     public void SettingsViewModel_ShouldReportTheActiveClientEndpointOnLoad()
     {
-        var source = ReadAppSource("ViewModels/SettingsViewModel.cs");
+        var source = AppSource.Read("ViewModels/SettingsViewModel.cs");
 
         source.Should().Contain("StatusText = $\"Current endpoint: {_serviceClient.BaseUrl}\";");
         source.Should().NotContain("StatusText = $\"Current endpoint: {ServiceEndpointResolver.Resolve()}\";");
@@ -36,7 +28,7 @@ public sealed class EndpointSettingsTests
     [Fact]
     public void SettingsViewModel_ApplyPort_ShouldSayRestartIsRequiredAndReportTheActiveEndpoint()
     {
-        var source = ReadAppSource("ViewModels/SettingsViewModel.cs");
+        var source = AppSource.Read("ViewModels/SettingsViewModel.cs");
 
         var methodStart = source.IndexOf("public void ApplyPort()", StringComparison.Ordinal);
         methodStart.Should().BeGreaterThanOrEqualTo(0);
@@ -54,7 +46,7 @@ public sealed class EndpointSettingsTests
     [Fact]
     public void AppSettings_ShouldPersistApiPort()
     {
-        var settings = ReadAppSource("Services/AppSettings.cs");
+        var settings = AppSource.Read("Services/AppSettings.cs");
 
         settings.Should().Contain("public string? ApiPort { get; set; }");
     }
@@ -62,7 +54,7 @@ public sealed class EndpointSettingsTests
     [Fact]
     public void AppStartup_ShouldApplyPersistedApiPortBeforeConstructingTheService()
     {
-        var source = ReadAppSource("App.xaml.cs");
+        var source = AppSource.Read("App.xaml.cs");
 
         var applyIndex = source.IndexOf("Environment.SetEnvironmentVariable(\"WINCONTAINERS_SERVICE_PORT\", startupSettings.ApiPort);", StringComparison.Ordinal);
         applyIndex.Should().BeGreaterThanOrEqualTo(0);
@@ -74,7 +66,7 @@ public sealed class EndpointSettingsTests
     [Fact]
     public void SettingsViewModel_ApplyToken_ShouldReportImmediateEffectAndTheActiveEndpoint()
     {
-        var source = ReadAppSource("ViewModels/SettingsViewModel.cs");
+        var source = AppSource.Read("ViewModels/SettingsViewModel.cs");
 
         var methodStart = source.IndexOf("public void ApplyToken()", StringComparison.Ordinal);
         methodStart.Should().BeGreaterThanOrEqualTo(0);
@@ -91,8 +83,8 @@ public sealed class EndpointSettingsTests
     [Fact]
     public void SettingsPage_ShouldExplainRestartAndRefreshStatusFromTheViewModel()
     {
-        var xaml = ReadAppSource("Pages/SettingsPage.xaml");
-        var codeBehind = ReadAppSource("Pages/SettingsPage.xaml.cs");
+        var xaml = AppSource.Read("Pages/SettingsPage.xaml");
+        var codeBehind = AppSource.Read("Pages/SettingsPage.xaml.cs");
 
         xaml.Should().Contain("API port changes take effect after restarting WinContainers.");
 

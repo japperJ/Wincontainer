@@ -12,6 +12,12 @@ public sealed class LogSessionOptions
     /// <summary>Maximum retained lines (the drop marker is extra).</summary>
     public int MaxLines { get; init; } = 5000;
 
+    /// <summary>
+    /// Maximum Log Sessions the registry keeps alive. Beyond it the least recently used
+    /// unsubscribed session is evicted; a subscribed session is never evicted.
+    /// </summary>
+    public int MaxRetainedSessions { get; init; } = 32;
+
     /// <summary>Maximum retained UTF-8 bytes (the drop marker is extra).</summary>
     public long MaxBytes { get; init; } = 2 * 1024 * 1024;
 

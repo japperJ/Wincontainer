@@ -19,6 +19,8 @@ namespace WinContainers_App;
 /// </summary>
 public sealed partial class LogWindow : Window
 {
+    private static readonly object SettingsWriteGate = new();
+
     private readonly LogWindowManager _manager;
     private readonly LogSessionRegistry _registry;
     private readonly AppSettingsService _settingsService;
@@ -72,7 +74,7 @@ public sealed partial class LogWindow : Window
     }
 
     /// <summary>The Log Source this window mirrors.</summary>
-    public LogSource Source { get; }
+    public LogSource Source { get; private set; }
 
     /// <summary>Per-view projection of the shared Log Session.</summary>
     public LogSessionViewModel ViewModel { get; }
@@ -217,45 +219,52 @@ public sealed partial class LogWindow : Window
             State: OverlappedPresenterState.Maximized,
         };
 
-        var settings = _settingsService.Load();
-        var store = new LogViewPreferencesStore(settings.LogViewPreferencesBySource);
-        var previous = store.GetGeometry(Source);
-        LogWindowGeometry geometry;
-
-        if (isMaximized && previous is not null)
+        SavePreferences(store =>
         {
-            // The reported bounds are the maximized ones; keep the remembered restore bounds.
-            geometry = new LogWindowGeometry
-            {
-                X = previous.X,
-                Y = previous.Y,
-                Width = previous.Width,
-                Height = previous.Height,
-                IsMaximized = true,
-            };
-        }
-        else
-        {
-            geometry = new LogWindowGeometry
-            {
-                X = position.X,
-                Y = position.Y,
-                Width = size.Width,
-                Height = size.Height,
-                IsMaximized = isMaximized,
-            };
-        }
+            var previous = store.GetGeometry(Source);
+            LogWindowGeometry geometry;
 
-        store.SaveGeometry(Source, geometry);
-        _settingsService.Save(settings);
+            if (isMaximized && previous is not null)
+            {
+                // The reported bounds are the maximized ones; keep the remembered restore bounds.
+                geometry = new LogWindowGeometry
+                {
+                    X = previous.X,
+                    Y = previous.Y,
+                    Width = previous.Width,
+                    Height = previous.Height,
+                    IsMaximized = true,
+                };
+            }
+            else
+            {
+                geometry = new LogWindowGeometry
+                {
+                    X = position.X,
+                    Y = position.Y,
+                    Width = size.Width,
+                    Height = size.Height,
+                    IsMaximized = isMaximized,
+                };
+            }
+
+            store.SaveGeometry(Source, geometry);
+        });
     }
 
-    private void SavePreferences(Action<LogViewPreferencesStore> update)
+    private void SavePreferences(Action<LogViewPreferencesStore> update) => UpdatePreferences(update);
+
+    private void UpdatePreferences(Action<LogViewPreferencesStore> update)
     {
-        var settings = _settingsService.Load();
-        var store = new LogViewPreferencesStore(settings.LogViewPreferencesBySource);
-        update(store);
-        _settingsService.Save(settings);
+        // Two Log Windows share one settings file; serialize the load-mutate-save sequence so
+        // they cannot clobber each other's changes.
+        lock (SettingsWriteGate)
+        {
+            var settings = _settingsService.Load();
+            var store = new LogViewPreferencesStore(settings.LogViewPreferencesBySource);
+            update(store);
+            _settingsService.Save(settings);
+        }
     }
 
     private void OnClosed(object sender, WindowEventArgs args)
@@ -276,12 +285,38 @@ public sealed partial class LogWindow : Window
             return;
         }
 
-        SaveGeometry();
+        // Retarget this window in place. If the destination already has a window (or cannot be
+        // registered) the current window is kept and the picker reverts to its source.
+        if (!_manager.Retarget(this, Source, chosen))
+        {
+            RevertSourcePicker();
+            return;
+        }
 
-        // Open first so the tracker never observes zero windows, then close this one. Geometry
-        // is stored per source, so the new window restores its own placement.
-        _manager.Open(chosen);
-        Close();
+        SwitchSource(chosen);
+    }
+
+    private void RevertSourcePicker()
+    {
+        _suppressSelection = true;
+        SourcePicker.SelectedItem = Source;
+        _suppressSelection = false;
+    }
+
+    private void SwitchSource(LogSource chosen)
+    {
+        // Persist the state of the source being left before retitling.
+        _geometrySaveTimer.Stop();
+        SaveGeometry();
+        ViewModel.Detach();
+
+        Source = chosen;
+        Title = $"Logs - {chosen.DisplayName}";
+
+        RestorePreferences();
+        ViewModel.Attach(chosen);
+        PopulateSourcePicker();
+        ApplySourceUi();
     }
 
     private void PauseResumeButton_Click(object sender, RoutedEventArgs e)

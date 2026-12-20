@@ -93,8 +93,12 @@ _Avoid_: elevated cache, runtime staging
 
 **Log Source**:
 A feed whose logs can be viewed: one container's logs or the application Output feed.
-_Avoid_: log target, log stream
+_Avoid_: log target. ("Log stream" names the transport that feeds a session, as in `ILogStreamSource`/`ContainerLogStreamSource`, not the source identity.)
 
 **Log Session**:
 The shared buffer and stream for one **Log Source**, reference counted by the views attached to it.
 _Avoid_: log window state, log cache
+
+**Log Window**:
+A detached top-level window that mirrors one **Log Session**. At most one exists per **Log Source**; closing it detaches its view without discarding the shared buffer, and its source picker retargets the same window instead of opening another.
+_Avoid_: pop-out, detached tab

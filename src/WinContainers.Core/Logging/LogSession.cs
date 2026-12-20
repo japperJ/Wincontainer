@@ -25,6 +25,7 @@ public sealed class LogSessionStatusEventArgs(LogSessionStatus status) : EventAr
 public sealed class LogSession : IDisposable
 {
     private readonly object _gate = new();
+    private readonly object _appendGate = new();
     private readonly LogBuffer _buffer;
     private readonly ILogStreamSource _source;
     private readonly LogSessionOptions _options;
@@ -32,6 +33,7 @@ public sealed class LogSession : IDisposable
 
     private int _subscribers;
     private CancellationTokenSource? _runCts;
+    private Task _runTask = Task.CompletedTask;
     private LogSessionStatus _status = LogSessionStatus.Stopped;
     private string? _lastLine;
 
@@ -92,6 +94,7 @@ public sealed class LogSession : IDisposable
     public IDisposable Subscribe()
     {
         CancellationTokenSource? started = null;
+        Task previous = Task.CompletedTask;
         lock (_gate)
         {
             _subscribers++;
@@ -99,6 +102,7 @@ public sealed class LogSession : IDisposable
             {
                 started = new CancellationTokenSource();
                 _runCts = started;
+                previous = _runTask;
                 _status = new LogSessionStatus(LogConnectionState.Streaming);
             }
         }
@@ -107,8 +111,7 @@ public sealed class LogSession : IDisposable
         {
             StatusChanged?.Invoke(
                 this, new LogSessionStatusEventArgs(new LogSessionStatus(LogConnectionState.Streaming)));
-            var token = started.Token;
-            Task.Run(() => RunAsync(token));
+            StartRun(previous, started);
         }
 
         return new Subscription(this);
@@ -118,6 +121,8 @@ public sealed class LogSession : IDisposable
     public bool Retry()
     {
         CancellationTokenSource cts;
+        CancellationTokenSource? priorCts;
+        Task previous;
         lock (_gate)
         {
             if (_subscribers == 0 || _status.State != LogConnectionState.Failed)
@@ -125,22 +130,29 @@ public sealed class LogSession : IDisposable
                 return false;
             }
 
+            priorCts = _runCts;
             cts = new CancellationTokenSource();
             _runCts = cts;
+            previous = _runTask;
             _status = new LogSessionStatus(LogConnectionState.Streaming);
         }
 
+        CancelQuietly(priorCts);
         StatusChanged?.Invoke(
             this, new LogSessionStatusEventArgs(new LogSessionStatus(LogConnectionState.Streaming)));
-        var token = cts.Token;
-        Task.Run(() => RunAsync(token));
+        StartRun(previous, cts);
         return true;
     }
 
     /// <summary>Empties the buffer without touching the stream.</summary>
     public void Clear()
     {
-        _buffer.Clear();
+        lock (_appendGate)
+        {
+            _buffer.Clear();
+            _lastLine = null;
+        }
+
         BufferCleared?.Invoke(this, EventArgs.Empty);
     }
 
@@ -155,7 +167,7 @@ public sealed class LogSession : IDisposable
             _status = LogSessionStatus.Stopped;
         }
 
-        cts?.Cancel();
+        CancelQuietly(cts);
     }
 
     private void Unsubscribe()
@@ -179,8 +191,67 @@ public sealed class LogSession : IDisposable
 
         if (cts is not null)
         {
-            cts.Cancel();
+            CancelQuietly(cts);
             StatusChanged?.Invoke(this, new LogSessionStatusEventArgs(LogSessionStatus.Stopped));
+        }
+    }
+
+    private void StartRun(Task previous, CancellationTokenSource cts)
+    {
+        // Run after the prior loop has wound down so detach/attach can never run two loops
+        // over the same buffer at once.
+        var run = RunAfterAsync(previous, cts);
+        lock (_gate)
+        {
+            _runTask = run;
+        }
+    }
+
+    private async Task RunAfterAsync(Task previous, CancellationTokenSource cts)
+    {
+        try
+        {
+            await previous.ConfigureAwait(false);
+        }
+        catch
+        {
+            // The previous loop already reported its own outcome.
+        }
+
+        try
+        {
+            await RunAsync(cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_runCts, cts))
+                {
+                    _runCts = null;
+                }
+            }
+
+            // This run owns its token source; disposing it here covers replaced and
+            // cancelled instances instead of leaking one per retry/reattach.
+            cts.Dispose();
+        }
+    }
+
+    private static void CancelQuietly(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The owning run already finished and disposed the token source.
         }
     }
 
@@ -221,6 +292,10 @@ public sealed class LogSession : IDisposable
             if (delivered > 0)
             {
                 AppendLines([LogLine.Separator(_options.RestartSeparator)]);
+
+                // A stream that delivered lines was healthy, so the next attempt starts the
+                // consecutive-failure count over instead of eventually forcing polling.
+                streamAttempt = 0;
             }
 
             streamAttempt++;
@@ -366,15 +441,19 @@ public sealed class LogSession : IDisposable
             return;
         }
 
-        var start = 0;
-        if (_lastLine is not null)
+        int start;
+        lock (_appendGate)
         {
-            for (var i = lines.Count - 1; i >= 0; i--)
+            start = 0;
+            if (_lastLine is not null)
             {
-                if (string.Equals(lines[i], _lastLine, StringComparison.Ordinal))
+                for (var i = lines.Count - 1; i >= 0; i--)
                 {
-                    start = i + 1;
-                    break;
+                    if (string.Equals(lines[i], _lastLine, StringComparison.Ordinal))
+                    {
+                        start = i + 1;
+                        break;
+                    }
                 }
             }
         }
@@ -392,12 +471,15 @@ public sealed class LogSession : IDisposable
             return;
         }
 
-        _buffer.AppendRange(lines);
-        foreach (var line in lines)
+        lock (_appendGate)
         {
-            if (line.Kind == LogLineKind.Normal)
+            _buffer.AppendRange(lines);
+            foreach (var line in lines)
             {
-                _lastLine = line.Text;
+                if (line.Kind == LogLineKind.Normal)
+                {
+                    _lastLine = line.Text;
+                }
             }
         }
 

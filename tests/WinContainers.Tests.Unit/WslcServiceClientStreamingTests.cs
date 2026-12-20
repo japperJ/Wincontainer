@@ -4,13 +4,11 @@ namespace WinContainers.Tests.Unit;
 
 public sealed class WslcServiceClientStreamingTests
 {
-    private static string ReadAppSource(string relativePath) =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, relativePath)));
 
     [Fact]
     public void ServiceClientInterface_ShouldDeclareTheContainerLogStreamMethod()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/Services/IWslcServiceClient.cs");
+        var source = AppSource.Read("Services/IWslcServiceClient.cs");
 
         source.Should().Contain("IAsyncEnumerable<string> GetContainerLogStreamAsync(");
     }
@@ -18,7 +16,7 @@ public sealed class WslcServiceClientStreamingTests
     [Fact]
     public void ContainerLogStreamMethod_ShouldReadServerSentEventsIncrementally()
     {
-        var source = ReadAppSource("../../../../../src/WinContainers.App/Services/WslcServiceClient.cs");
+        var source = AppSource.Read("Services/WslcServiceClient.cs");
         var start = source.IndexOf(
             "public async IAsyncEnumerable<string> GetContainerLogStreamAsync",
             StringComparison.Ordinal);
@@ -31,7 +29,7 @@ public sealed class WslcServiceClientStreamingTests
         method.Should().Contain("HttpCompletionOption.ResponseHeadersRead");
         method.Should().Contain("text/event-stream");
         method.Should().Contain("ReadLineAsync");
-        method.Should().Contain("\"data: \"");
-        method.Should().Contain("ExtractField(payload, \"line\")");
+        method.Should().Contain("new LogEventStreamParser()");
+        method.Should().Contain("parser.TryAccept(line, out var logLine)");
     }
 }

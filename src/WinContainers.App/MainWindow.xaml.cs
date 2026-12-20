@@ -327,12 +327,7 @@ public sealed partial class MainWindow : Window
 
     private void LogLevelFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        _minLogLevel = (LogLevelFilter.SelectedItem as string) switch
-        {
-            "All" => LogLevel.Debug,
-            "Warnings" => LogLevel.Warning,
-            _ => LogLevel.Info
-        };
+        _minLogLevel = LogLevelFilters.MinimumLevel(LogLevelFilter.SelectedItem as string);
     }
 
     private void RootNavigation_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)

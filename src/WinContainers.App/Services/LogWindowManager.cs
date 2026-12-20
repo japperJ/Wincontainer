@@ -76,10 +76,55 @@ public sealed class LogWindowManager
             return null;
         }
 
-        var window = new LogWindow(source, _registry, this, _settingsService, _output);
+        LogWindow window;
+        try
+        {
+            window = new LogWindow(source, _registry, this, _settingsService, _output);
+        }
+        catch (Exception ex)
+        {
+            // Registration happened before creation, so release it or the tracker would keep
+            // reporting an open window that does not exist.
+            _tracker.Unregister(source);
+            System.Diagnostics.Debug.WriteLine($"[LogWindowManager] Log Window creation failed: {ex}");
+            return null;
+        }
+
         _windows[source] = window;
         window.Activate();
         return window;
+    }
+
+    /// <summary>
+    /// Moves an existing window from <paramref name="from"/> to <paramref name="to"/> without
+    /// creating a new window. Returns false when <paramref name="to"/> already has a window (which
+    /// is then focused) or cannot be registered, so the caller can keep the current window.
+    /// </summary>
+    public bool Retarget(LogWindow window, LogSource from, LogSource to)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+
+        if (from == to)
+        {
+            return true;
+        }
+
+        if (_windows.TryGetValue(to, out var existing))
+        {
+            existing.Activate();
+            return false;
+        }
+
+        // Register the destination first so the tracker never observes zero open windows.
+        if (!_tracker.TryRegister(to))
+        {
+            return false;
+        }
+
+        _tracker.Unregister(from);
+        _windows.Remove(from);
+        _windows[to] = window;
+        return true;
     }
 
     /// <summary>

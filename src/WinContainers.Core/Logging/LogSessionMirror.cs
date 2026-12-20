@@ -20,6 +20,7 @@ public sealed class LogSessionMirror : IDisposable
 
     private string _text = string.Empty;
     private bool _dirty = true;
+    private bool _disposed;
 
     public LogSessionMirror(LogSession session)
     {
@@ -37,7 +38,9 @@ public sealed class LogSessionMirror : IDisposable
         {
             lock (_gate)
             {
-                if (_dirty)
+                // Once disposed the mirror stops following the session: it returns the last
+                // rendered text even if a change was marked dirty just before disposal.
+                if (!_disposed && _dirty)
                 {
                     _text = Render(_session.Snapshot());
                     _dirty = false;
@@ -53,6 +56,16 @@ public sealed class LogSessionMirror : IDisposable
 
     public void Dispose()
     {
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+        }
+
         _session.LinesAppended -= OnSessionChanged;
         _session.BufferCleared -= OnSessionChanged;
     }
@@ -61,6 +74,12 @@ public sealed class LogSessionMirror : IDisposable
     {
         lock (_gate)
         {
+            if (_disposed)
+            {
+                // An event already in flight when Dispose ran must not re-dirty the mirror.
+                return;
+            }
+
             _dirty = true;
         }
 

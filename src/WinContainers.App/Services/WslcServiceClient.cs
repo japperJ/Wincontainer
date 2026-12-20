@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using WinContainers.Core;
+using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
 
@@ -125,6 +126,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream);
+        var parser = new LogEventStreamParser();
         while (true)
         {
             var line = await reader.ReadLineAsync(ct);
@@ -133,13 +135,10 @@ public sealed class WslcServiceClient : IWslcServiceClient
                 yield break;
             }
 
-            if (!line.StartsWith("data: ", StringComparison.Ordinal))
+            if (parser.TryAccept(line, out var logLine))
             {
-                continue;
+                yield return logLine;
             }
-
-            var payload = line["data: ".Length..];
-            yield return ExtractField(payload, "line") ?? payload;
         }
     }
 
