@@ -31,7 +31,7 @@ public sealed class WslcServiceClientStreamingTests
         method.Should().Contain("HttpCompletionOption.ResponseHeadersRead");
         method.Should().Contain("text/event-stream");
         method.Should().Contain("ReadLineAsync");
-        method.Should().Contain("\"data: \"");
-        method.Should().Contain("ExtractField(payload, \"line\")");
+        method.Should().Contain("new LogEventStreamParser()");
+        method.Should().Contain("parser.TryAccept(line, out var logLine)");
     }
 }
