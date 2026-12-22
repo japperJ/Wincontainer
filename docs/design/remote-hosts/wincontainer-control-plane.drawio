@@ -1,0 +1,246 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" version="26.0.0">
+  <diagram id="managed-control-plane" name="Phase 4 - managed control plane">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1920" pageHeight="1120" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="cp_title" value="Wincontainer — Phase 4 (optional): managed control plane" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=22;fontStyle=1;fontColor=#1a1a1a;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="1600" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_sub" value="A web front end + backend centrally manages many hosts and tenants. Customer-owned hosts dial out over mTLS and expose no inbound API/MCP; the direct desktop-to-host model (Phases 1–3) stays valid." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontColor=#555555;" vertex="1" parent="1">
+          <mxGeometry x="40" y="58" width="1860" height="24" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_clients" value="Users &amp; clients" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=1;fontSize=14;swimlaneFillColor=#f5f9ff;" vertex="1" parent="1">
+          <mxGeometry x="40" y="120" width="300" height="600" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_c_web" value="Tenant users &amp; admins&#xa;(web browser)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="cp_clients">
+          <mxGeometry x="25" y="95" width="250" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_c_api" value="API / automation clients&#xa;CI/CD · scripts" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="cp_clients">
+          <mxGeometry x="25" y="235" width="250" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_c_mcp" value="External MCP clients &amp;&#xa;AI agents&#xa;(e.g. Copilot, Claude, IDEs)&#xa;scoped per tenant" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="cp_clients">
+          <mxGeometry x="25" y="362" width="250" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_c_app" value="WinUI desktop app&#xa;(one client among several)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="cp_clients">
+          <mxGeometry x="25" y="490" width="250" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_direct" value="&lt;b&gt;Phases 1–3 direct model stays valid&lt;/b&gt;&lt;br&gt;&lt;br&gt;Desktop app → secured link → host service, without a control plane. This topology is additive." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f7f7f7;strokeColor=#999999;dashed=1;fontSize=11;align=left;verticalAlign=middle;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="40" y="770" width="300" height="140" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_plane" value="Control plane (NEW) — web front end + backend" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontStyle=1;fontSize=14;swimlaneFillColor=#fffaf5;" vertex="1" parent="1">
+          <mxGeometry x="390" y="120" width="680" height="790" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_edge" value="Entry points (HTTPS)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff7ef;strokeColor=#d79b00;dashed=1;verticalAlign=top;fontStyle=1;fontSize=12;container=1;pointerEvents=0;spacingTop=6;" vertex="1" parent="cp_plane">
+          <mxGeometry x="20" y="50" width="230" height="430" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_fe" value="Web front end (SPA)&#xa;tenant dashboard&#xa;host inventory&#xa;containers · templates" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="cp_edge">
+          <mxGeometry x="15" y="40" width="200" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_api" value="Control-plane REST API&#xa;/api/*&#xa;tenant-scoped" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="cp_edge">
+          <mxGeometry x="15" y="175" width="200" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_mcp" value="Control-plane MCP endpoint&#xa;/mcp&#xa;tools scoped per tenant" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="cp_edge">
+          <mxGeometry x="15" y="310" width="200" height="100" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_core" value="Core services" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff7ef;strokeColor=#d79b00;dashed=1;verticalAlign=top;fontStyle=1;fontSize=12;container=1;pointerEvents=0;spacingTop=6;" vertex="1" parent="cp_plane">
+          <mxGeometry x="280" y="50" width="380" height="420" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_ident" value="Identity &amp; access&#xa;SSO / OIDC&#xa;RBAC · tenant isolation" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="cp_core">
+          <mxGeometry x="15" y="40" width="160" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_registry" value="Host registry &amp; profiles&#xa;enrolled hosts · configs&#xa;runtime: wslc / Docker / Podman" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="cp_core">
+          <mxGeometry x="205" y="40" width="160" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_ca" value="Enrollment &amp; cert authority&#xa;one-time tokens&#xa;mTLS cert rotation" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="cp_core">
+          <mxGeometry x="15" y="170" width="160" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_relay" value="Relay / tunnel endpoint&#xa;mTLS termination&#xa;outbound WSS from hosts" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="cp_core">
+          <mxGeometry x="205" y="170" width="160" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_vault" value="Secrets vault&#xa;host credentials &amp; keys&#xa;KMS-backed" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="cp_core">
+          <mxGeometry x="15" y="300" width="160" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_audit" value="Audit log&#xa;who · what · where · when&#xa;append-only" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" vertex="1" parent="cp_core">
+          <mxGeometry x="205" y="300" width="160" height="100" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_data" value="State &amp; keys" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff7ef;strokeColor=#d79b00;dashed=1;verticalAlign=top;fontStyle=1;fontSize=12;container=1;pointerEvents=0;spacingTop=6;" vertex="1" parent="cp_plane">
+          <mxGeometry x="20" y="610" width="640" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_store" value="Config &amp; tenant store&#xa;host profiles · tenants&#xa;users" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" vertex="1" parent="cp_data">
+          <mxGeometry x="15" y="40" width="190" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_kms" value="Key management&#xa;KMS / HSM&#xa;control-plane keys" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="cp_data">
+          <mxGeometry x="225" y="40" width="190" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_auditstore" value="Audit store&#xa;append-only events" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=12;" vertex="1" parent="cp_data">
+          <mxGeometry x="435" y="40" width="190" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_note" value="Security note: the control plane holds credentials and keys for every managed host — it is the highest-value target and needs its own hardening, backup, and key-management design." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;align=left;verticalAlign=middle;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="390" y="930" width="680" height="64" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_tunnel" value="Outbound-only tunnel (NEW)&#xa;mTLS over WebSocket (WSS)&#xa;&#xa;Host dials out to the control&#xa;plane — no inbound ports on&#xa;the customer host&#xa;&#xa;Enrollment: one-time token&#xa;+ consent → mTLS client cert" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1110" y="290" width="210" height="200" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_host_cust" value="Customer-owned host (NEW role) — Windows or Linux" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontStyle=1;fontSize=14;swimlaneFillColor=#fafafa;" vertex="1" parent="1">
+          <mxGeometry x="1360" y="120" width="520" height="420" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_agent" value="Host agent (NEW)&#xa;enrollment · cert rotation&#xa;outbound mTLS / WSS only" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="cp_host_cust">
+          <mxGeometry x="25" y="55" width="215" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_svc" value="Headless Wincontainer service&#xa;loopback only&#xa;no customer-facing&#xa;inbound API / MCP" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="cp_host_cust">
+          <mxGeometry x="280" y="55" width="215" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_drv" value="Runtime driver (reused)&#xa;wslc.exe (Windows)&#xa;Docker / Podman (Linux)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="cp_host_cust">
+          <mxGeometry x="280" y="200" width="215" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_rt" value="Container runtime&#xa;containers · images&#xa;volumes · networks" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="cp_host_cust">
+          <mxGeometry x="280" y="315" width="215" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_cust_note" value="No inbound API / MCP to the customer: the service binds loopback and trusts only the control-plane tunnel.&#xa;&#xa;Containers keep running if the control plane is unreachable; the UI shows the host offline until the tunnel reconnects." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#555555;" vertex="1" parent="cp_host_cust">
+          <mxGeometry x="25" y="200" width="235" height="190" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_host_vendor" value="Vendor-operated host (optional) — same host stack" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontStyle=1;fontSize=14;swimlaneFillColor=#fafafa;" vertex="1" parent="1">
+          <mxGeometry x="1360" y="570" width="520" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_v_agent" value="Host agent&#xa;outbound mTLS / WSS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="cp_host_vendor">
+          <mxGeometry x="25" y="50" width="215" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_v_stack" value="Headless service + driver + runtime&#xa;wslc · Docker · Podman" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="cp_host_vendor">
+          <mxGeometry x="280" y="50" width="215" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_v_note" value="Owned and operated by Wincontainer / the operator; enrolled and managed through the same control plane." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#555555;" vertex="1" parent="cp_host_vendor">
+          <mxGeometry x="25" y="145" width="470" height="45" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_selfhost" value="&lt;b&gt;Self-hosted control plane (option)&lt;/b&gt;&lt;br&gt;The same control-plane container can be deployed in the customer's own infrastructure — web front end without a vendor-hosted backend. Hosts then dial this self-hosted control plane." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;dashed=1;fontSize=11;align=left;verticalAlign=middle;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1360" y="810" width="520" height="110" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_lg_title" value="Legend" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontStyle=1;fontColor=#333333;" vertex="1" parent="1">
+          <mxGeometry x="390" y="1015" width="100" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_lg1" value="Client / user" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="390" y="1045" width="130" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_lg2" value="New control plane" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="530" y="1045" width="140" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_lg3" value="Reused host code" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="680" y="1045" width="130" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_lg4" value="Security / transport" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="820" y="1045" width="150" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_lg5" value="Data / audit" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="980" y="1045" width="120" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_lg6" value="Runtime / external" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1110" y="1045" width="140" height="30" as="geometry" />
+        </mxCell>
+
+        <mxCell id="cp_e_web_fe" value="HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_c_web" target="cp_fe">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_api_api" value="REST /api/*" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_c_api" target="cp_api">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_mcp_mcp" value="MCP /mcp" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_c_mcp" target="cp_mcp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_app_api" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.9;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_c_app" target="cp_api">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="365" y="650" />
+              <mxPoint x="365" y="435" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cp_e_fe_api" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_fe" target="cp_api">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_api_ident" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.23;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_api" target="cp_ident">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="650" y="368" />
+              <mxPoint x="650" y="260" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cp_e_api_ca" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.77;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_api" target="cp_ca">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="660" y="422" />
+              <mxPoint x="660" y="390" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cp_e_mcp_core" value="tools" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.857;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_mcp" target="cp_core">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_ca_relay" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_ca" target="cp_relay">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_registry_relay" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_registry" target="cp_relay">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_ca_vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_ca" target="cp_vault">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_relay_audit" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_relay" target="cp_audit">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_vault_kms" value="keys" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_vault" target="cp_kms">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="765" y="670" />
+              <mxPoint x="730" y="670" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cp_e_audit_store" value="events" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_audit" target="cp_auditstore">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="955" y="670" />
+              <mxPoint x="940" y="670" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="cp_e_relay_tunnel" value="mTLS/WSS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_relay" target="cp_tunnel">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_tunnel_agent" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_tunnel" target="cp_agent">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_tunnel_vagent" value="mTLS / WSS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_tunnel" target="cp_v_agent">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_agent_svc" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_agent" target="cp_svc">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_svc_drv" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_svc" target="cp_drv">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_drv_rt" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_drv" target="cp_rt">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cp_e_vagent_vstack" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp_v_agent" target="cp_v_stack">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
