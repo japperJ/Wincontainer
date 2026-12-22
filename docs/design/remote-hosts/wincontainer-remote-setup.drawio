@@ -1,0 +1,316 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" version="26.0.0">
+  <diagram id="proposed-remote" name="Proposed remote setup">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1920" pageHeight="1280" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="p1_title" value="Wincontainer — proposed setup: control remote Windows and Linux hosts" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=22;fontStyle=1;fontColor=#1a1a1a;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="1600" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_sub" value="Local WinUI 3 app drives one or more headless Wincontainer services on other Windows or Linux machines over a secured link." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontColor=#555555;" vertex="1" parent="1">
+          <mxGeometry x="40" y="58" width="1700" height="24" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_ws" value="Operator workstation (local PC)" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=1;fontSize=14;swimlaneFillColor=#f5f9ff;" vertex="1" parent="1">
+          <mxGeometry x="40" y="110" width="560" height="780" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_ui" value="WinUI 3 App&#xa;UI pages · ViewModels (MVVM)&#xa;30 pages · 48 XAML files" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="p1_ws">
+          <mxGeometry x="30" y="60" width="230" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_conn" value="Connection Manager (NEW)&#xa;Host profiles · active-host switcher&#xa;Token vault (DPAPI) · TLS pinning" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="p1_ws">
+          <mxGeometry x="300" y="60" width="230" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_ai" value="AI Chat Service (CHANGED)&#xa;Microsoft.Extensions.AI&#xa;tool calls routed to active host" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="p1_ws">
+          <mxGeometry x="30" y="220" width="230" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_client" value="WslcServiceClient (CHANGED)&#xa;HTTP → active host base URL&#xa;was hardcoded to 127.0.0.1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="p1_ws">
+          <mxGeometry x="300" y="220" width="230" height="100" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_loc" value="Existing local stack — unchanged (used when the active host is this PC)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f7f7f7;strokeColor=#999999;dashed=1;verticalAlign=top;fontStyle=1;fontSize=12;container=1;pointerEvents=0;spacingTop=6;" vertex="1" parent="p1_ws">
+          <mxGeometry x="30" y="380" width="500" height="340" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_loc_svc" value="Local ServiceHost (in-process)&#xa;ASP.NET Core&#xa;REST /api + MCP /mcp" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p1_loc">
+          <mxGeometry x="20" y="40" width="210" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_loc_drv" value="WslcDriver → wslc.exe" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p1_loc">
+          <mxGeometry x="20" y="150" width="210" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_loc_wslc" value="WSLC runtime (local)&#xa;containers · images · volumes · networks" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="p1_loc">
+          <mxGeometry x="20" y="250" width="210" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_loc_note" value="Same local path as today:&#xa;the app can still manage&#xa;containers on this PC.&#xa;&#xa;Remote hosts use the same&#xa;service code, just deployed&#xa;headless and reached over&#xa;the secured link." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=11;fontColor=#555555;" vertex="1" parent="p1_loc">
+          <mxGeometry x="250" y="50" width="230" height="250" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_tunnel" value="Secured link (NEW)&#xa;HTTPS / TLS + per-host&#xa;Bearer token&#xa;over VPN or private network&#xa;firewall: only service port exposed" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="670" y="280" width="240" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_llm" value="LLM provider (cloud)&#xa;e.g. OpenAI&#xa;called by local AI chat" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="670" y="650" width="240" height="90" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_hostA" value="Remote Windows host A (NEW role)" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontStyle=1;fontSize=14;swimlaneFillColor=#fafafa;" vertex="1" parent="1">
+          <mxGeometry x="960" y="110" width="620" height="450" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_r_svc" value="Headless WinContainers Service (NEW host mode)&#xa;ASP.NET Core&#xa;REST /api/* + MCP /mcp&#xa;TLS endpoint · token auth" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="p1_hostA">
+          <mxGeometry x="30" y="70" width="260" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_r_state" value="Service-side state&#xa;Template catalog · provenance&#xa;install previews · upload staging" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p1_hostA">
+          <mxGeometry x="330" y="70" width="260" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_r_drv" value="WslcDriver&#xa;spawns wslc.exe, parses output" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p1_hostA">
+          <mxGeometry x="30" y="230" width="260" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_r_wslc" value="wslc.exe (WSLC CLI)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p1_hostA">
+          <mxGeometry x="30" y="330" width="260" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_r_runtime" value="WSLC runtime&#xa;containers · images&#xa;volumes · networks" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="p1_hostA">
+          <mxGeometry x="330" y="230" width="260" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_r_account" value="Runs as a Windows service account&#xa;with access to WSLC" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="p1_hostA">
+          <mxGeometry x="330" y="345" width="260" height="50" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_hostB" value="Remote Windows host B (optional — same layout)" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontStyle=1;fontSize=14;swimlaneFillColor=#fafafa;" vertex="1" parent="1">
+          <mxGeometry x="960" y="600" width="620" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_b_svc" value="Headless WinContainers Service&#xa;+ WslcDriver + wslc.exe" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="p1_hostB">
+          <mxGeometry x="30" y="50" width="260" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_b_runtime" value="WSLC runtime&#xa;containers · images · volumes · networks" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="p1_hostB">
+          <mxGeometry x="330" y="50" width="260" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_hostC" value="Remote Linux host C (optional — same secured link)" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontStyle=1;fontSize=14;swimlaneFillColor=#fafafa;" vertex="1" parent="1">
+          <mxGeometry x="960" y="800" width="620" height="330" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_c_svc" value="Headless WinContainers Service (NEW Linux host mode)&#xa;same ASP.NET Core service&#xa;REST /api/* + MCP /mcp&#xa;TLS endpoint · token auth" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="p1_hostC">
+          <mxGeometry x="30" y="60" width="260" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_c_state" value="Service-side state (reused)&#xa;Template catalog · provenance&#xa;install previews · upload staging" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p1_hostC">
+          <mxGeometry x="330" y="60" width="260" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_c_drv" value="Linux runtime driver (NEW)&#xa;Docker / Podman / containerd&#xa;implements the runtime contract" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;" vertex="1" parent="p1_hostC">
+          <mxGeometry x="30" y="200" width="260" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_c_engine" value="Linux container engine&#xa;containers · images&#xa;volumes · networks" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="p1_hostC">
+          <mxGeometry x="330" y="200" width="260" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_c_account" value="Runs as a systemd service under a dedicated Linux user · access to the container engine socket" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="p1_hostC">
+          <mxGeometry x="30" y="285" width="560" height="35" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_linux_note" value="Linux host notes&#xa;&#xa;• Same REST + MCP contract: UI, AI chat and external MCP clients stay unchanged.&#xa;&#xa;• Only the runtime driver and deployment differ.&#xa;&#xa;• Templates are OCI images and portable; volume host paths resolve on the Linux host.&#xa;&#xa;• Needs a Linux build of the service + Linux runtime driver." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=11;align=left;verticalAlign=top;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="1640" y="800" width="240" height="300" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_ext" value="External MCP clients&#xa;&amp; AI agents&#xa;(e.g. Copilot, Claude, IDEs)&#xa;connect per host" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1640" y="110" width="230" height="130" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_lg_title" value="Legend" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontStyle=1;fontColor=#333333;" vertex="1" parent="1">
+          <mxGeometry x="960" y="1160" width="200" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_lg1" value="Existing app UI" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="960" y="1190" width="130" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_lg2" value="New / changed" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1100" y="1190" width="130" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_lg3" value="Reused service code" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1240" y="1190" width="140" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_lg4" value="Security / transport" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1390" y="1190" width="140" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_lg5" value="External / runtime" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1540" y="1190" width="140" height="30" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p1_e_ui_conn" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_ui" target="p1_conn">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_conn_client" value="base URL + token" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_conn" target="p1_client">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_ai_client" value="tool calls" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=10;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_ai" target="p1_client">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_conn_tunnel" value="host profile: URL + token" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.15;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_conn" target="p1_tunnel">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="640" y="220" />
+              <mxPoint x="640" y="306" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="p1_e_client_tunnel" value="HTTPS REST /api/*" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.35;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_client" target="p1_tunnel">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_ai_llm" value="HTTPS to LLM API" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_ai" target="p1_llm">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="128" y="460" />
+              <mxPoint x="620" y="460" />
+              <mxPoint x="620" y="695" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="p1_e_tunnel_rsvc" value="TLS + Bearer token" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.3;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_tunnel" target="p1_r_svc">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_tunnel_bsvc" value="same secured link" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.8;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_tunnel" target="p1_b_svc">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_rsvc_rstate" value="templates / uploads" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_r_svc" target="p1_r_state">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_rsvc_rdrv" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_r_svc" target="p1_r_drv">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_rdrv_rwslc" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_r_drv" target="p1_r_wslc">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_rwslc_runtime" value="container ops" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.75;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_r_wslc" target="p1_r_runtime">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_rsvc_ext" value="MCP over HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=0.88;exitY=0;exitDx=0;exitDy=0;entryX=0;entryY=0.45;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_r_svc" target="p1_ext">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1219" y="168" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="p1_e_bsvc_bruntime" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_b_svc" target="p1_b_runtime">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_tunnel_csvc" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.9;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_tunnel" target="p1_c_svc">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="930" y="433" />
+              <mxPoint x="930" y="910" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="p1_e_csvc_cstate" value="templates / uploads" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_c_svc" target="p1_c_state">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_csvc_cdrv" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_c_svc" target="p1_c_drv">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1_e_cdrv_cengine" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p1_c_drv" target="p1_c_engine">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <diagram id="today-local" name="Today (local only)">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1920" pageHeight="780" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="p2_title" value="Wincontainer — today's setup (all local on one Windows PC)" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=22;fontStyle=1;fontColor=#1a1a1a;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="1400" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_sub" value="The WinUI 3 app hosts the ASP.NET Core service in-process and talks to it over loopback HTTP; the service drives the local WSLC runtime via wslc.exe." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontColor=#555555;" vertex="1" parent="1">
+          <mxGeometry x="40" y="58" width="1700" height="24" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p2_host" value="Single Windows PC" style="swimlane;startSize=36;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontStyle=1;fontSize=14;swimlaneFillColor=#ffffff;" vertex="1" parent="1">
+          <mxGeometry x="40" y="110" width="1560" height="600" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p2_app" value="WinUI 3 App (WinContainers.App)" style="swimlane;startSize=32;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=1;fontSize=13;swimlaneFillColor=#f5f9ff;" vertex="1" parent="p2_host">
+          <mxGeometry x="30" y="50" width="380" height="500" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_ui" value="UI pages + ViewModels&#xa;MVVM · 30 pages&#xa;48 XAML files" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="p2_app">
+          <mxGeometry x="20" y="50" width="160" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_client" value="WslcServiceClient&#xa;HTTP → 127.0.0.1:5123&#xa;Bearer token" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="p2_app">
+          <mxGeometry x="200" y="50" width="160" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_ai" value="AiChatService&#xa;Microsoft.Extensions.AI&#xa;calls IWslcDriver directly" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="p2_app">
+          <mxGeometry x="20" y="180" width="160" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_settings" value="AppSettingsService&#xa;DPAPI-protected secrets&#xa;settings" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="p2_app">
+          <mxGeometry x="200" y="180" width="160" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_tmpl" value="TemplateCatalogService&#xa;TrayService&#xa;WslcUpdateService" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="p2_app">
+          <mxGeometry x="20" y="310" width="160" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_hostnote" value="App.xaml.cs&#xa;starts ServiceHost&#xa;in-process" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;" vertex="1" parent="p2_app">
+          <mxGeometry x="200" y="310" width="160" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p2_svc" value="WinContainers.Service (hosted in-process, ASP.NET Core)" style="swimlane;startSize=32;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;fontSize=13;swimlaneFillColor=#f6fbf5;" vertex="1" parent="p2_host">
+          <mxGeometry x="460" y="50" width="470" height="500" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_rest" value="REST API /api/*&#xa;containers · images · volumes&#xa;networks · logs · exec · health" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p2_svc">
+          <mxGeometry x="20" y="50" width="200" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_mcp" value="MCP over HTTP /mcp&#xa;32 tools · skills · prompts&#xa;resources" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p2_svc">
+          <mxGeometry x="250" y="50" width="200" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_tools" value="Tool handlers&#xa;container lifecycle · images · volumes · networks&#xa;templates: search · get · preview · install&#xa;exec · write file · image upload chunks" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p2_svc">
+          <mxGeometry x="20" y="160" width="430" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_driver" value="WslcDriver (IWslcDriver)&#xa;spawns wslc.exe · parses stdout" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p2_svc">
+          <mxGeometry x="20" y="280" width="430" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_auth" value="Auth gate&#xa;Bearer token · AllowRemoteApiAccess&#xa;loopback default" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p2_svc">
+          <mxGeometry x="20" y="370" width="200" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_state" value="Service state&#xa;Template catalog · provenance&#xa;preview store · upload staging" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=12;" vertex="1" parent="p2_svc">
+          <mxGeometry x="250" y="370" width="200" height="70" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p2_runtime" value="WSLC runtime (same PC)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;dashed=1;verticalAlign=top;fontStyle=1;fontSize=13;container=1;pointerEvents=0;spacingTop=6;" vertex="1" parent="p2_host">
+          <mxGeometry x="980" y="300" width="540" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_wslc" value="wslc.exe&#xa;WSLC CLI" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="p2_runtime">
+          <mxGeometry x="30" y="60" width="200" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_runtimebox" value="WSLC runtime&#xa;containers · images&#xa;volumes · networks" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="p2_runtime">
+          <mxGeometry x="290" y="60" width="220" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_rtnote" value="Containers, images, volumes and networks live only on this machine." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#555555;" vertex="1" parent="p2_runtime">
+          <mxGeometry x="30" y="170" width="480" height="50" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p2_ext" value="External MCP clients&#xa;&amp; AI agents&#xa;(e.g. Copilot, Claude, IDEs)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#333333;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="1640" y="130" width="220" height="120" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p2_e_ui_client" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p2_ui" target="p2_client">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_e_client_rest" value="HTTP loopback" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=10;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p2_client" target="p2_rest">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_e_rest_tools" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.25;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p2_rest" target="p2_tools">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_e_mcp_tools" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.75;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p2_mcp" target="p2_tools">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_e_tools_driver" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p2_tools" target="p2_driver">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_e_driver_wslc" value="wslc commands" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=10;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p2_driver" target="p2_wslc">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_e_wslc_runtime" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p2_wslc" target="p2_runtimebox">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2_e_ext_mcp" value="MCP /mcp + Bearer token" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=11;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="p2_ext" target="p2_mcp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
