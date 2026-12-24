@@ -114,12 +114,19 @@ public sealed record ComposeProject
     public DateTimeOffset UpdatedAt { get; init; }
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(JsonStringEnumConverter<ComposeReviewOutcome>))]
 public enum ComposeReviewOutcome
 {
+    [JsonStringEnumMemberName("supported")]
     Supported,
+
+    [JsonStringEnumMemberName("approximated")]
     Approximated,
+
+    [JsonStringEnumMemberName("ignored-warning")]
     Ignored,
+
+    [JsonStringEnumMemberName("blocked")]
     Blocked
 }
 
@@ -128,6 +135,20 @@ public sealed record ComposeReviewRow(
     string Setting,
     ComposeReviewOutcome Outcome,
     string Message);
+
+public sealed record ComposeEngineEvidence(
+    string Version,
+    bool MeetsMinimumVersion,
+    bool Probed,
+    IReadOnlyList<string> SupportedCapabilities,
+    IReadOnlyList<string> MissingCapabilities);
+
+public sealed record ComposeInventoryEvidence(
+    int Containers,
+    int Volumes,
+    int Networks,
+    int Images,
+    bool Available);
 
 public sealed record ComposeServiceSummary(
     string Service,
@@ -145,6 +166,16 @@ public sealed record ComposeReview(
     IReadOnlyList<ComposeReviewRow> Rows,
     IReadOnlyList<ComposeServiceSummary> Services)
 {
+    public ComposeEngineEvidence? Engine { get; init; }
+
+    public ComposeInventoryEvidence? Inventory { get; init; }
+
+    [JsonIgnore]
+    public string InventoryFingerprint { get; init; } = string.Empty;
+
+    [JsonIgnore]
+    public string ImageFingerprint { get; init; } = string.Empty;
+
     public bool HasBlockers => Rows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked);
 
     public bool CanApply => !HasBlockers;

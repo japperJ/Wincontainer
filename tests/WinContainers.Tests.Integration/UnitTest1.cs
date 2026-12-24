@@ -823,6 +823,7 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
     public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
     public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("integration");
+    public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
 
     public Task<string> GetContainersAsync(CancellationToken ct)
         => Task.FromResult(_createdContainers.Count == 0

@@ -1,0 +1,849 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using FluentAssertions;
+using WinContainers.Core;
+using WinContainers.Core.Compose;
+using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
+
+namespace WinContainers.Tests.Unit.Compose;
+
+/// <summary>
+/// Exercises the full Compatibility Review contract through the Runtime façade with a temp project
+/// store, a fake clock, and a recording fake driver whose capabilities and inventory are scripted.
+/// </summary>
+public sealed class ComposeReviewContractTests : IDisposable
+{
+    private const string EnvSecret = "env-secret-sentinel-234";
+    private const string BuildArgSecret = "build-arg-sentinel-234";
+    private const string ServiceSecretSentinel = "service-secret-content-sentinel-234";
+    private const string ServiceConfigSentinel = "service-config-content-sentinel-234";
+    private const string TopLevelSecretSentinel = "top-level-secret-file-sentinel-234";
+    private const string TopLevelConfigSentinel = "top-level-config-content-sentinel-234";
+    private const string IgnoredValueSentinel = "ignored-value-sentinel-234";
+
+    private const string RichYaml = """
+        name: demo
+        foo: ignored-value-sentinel-234
+        services:
+          web:
+            image: nginx:alpine
+            container_name: demo-web
+            ports:
+              - "8080:80"
+            volumes:
+              - data:/usr/share/nginx/html
+            environment:
+              GREETING: hello
+              API_TOKEN: env-secret-sentinel-234
+          worker:
+            image: busybox:latest
+            environment:
+              WORKER_TOKEN: env-secret-sentinel-234
+        """;
+
+    private const string BlockedSensitiveYaml = """
+        name: sensitive
+        secrets:
+          db_secret:
+            file: ./top-level-secret-file-sentinel-234
+        configs:
+          app_cfg:
+            content: top-level-config-content-sentinel-234
+        services:
+          web:
+            image: nginx:alpine
+            environment:
+              API_TOKEN: env-secret-sentinel-234
+            build:
+              context: .
+              args:
+                BUILD_TOKEN: build-arg-sentinel-234
+            secrets:
+              - source: db_secret
+                target: /run/service-secret-content-sentinel-234
+            configs:
+              - source: app_cfg
+                target: /etc/service-config-content-sentinel-234
+            unknown_setting: ignored-value-sentinel-234
+        """;
+
+    private readonly string _directory = Path.Combine(
+        AppContext.BaseDirectory,
+        "compose-review-tests",
+        Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_directory))
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Import_ProducesValueFreeReviewWithEngineAndInventoryEvidence()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.AddImage("nginx", "alpine", "img-1");
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        result.Review.ProjectName.Should().Be("demo");
+        result.Review.Engine.Should().NotBeNull();
+        result.Review.Engine!.Probed.Should().BeTrue();
+        result.Review.Engine.MeetsMinimumVersion.Should().BeTrue();
+        result.Review.Engine.Version.Should().Be("3.0.5.0");
+        result.Review.Engine.SupportedCapabilities.Should().Contain(WslcCapabilityNames.Labels);
+
+        result.Review.Inventory.Should().NotBeNull();
+        result.Review.Inventory!.Available.Should().BeTrue();
+        result.Review.Inventory.Containers.Should().Be(0);
+        result.Review.Inventory.Volumes.Should().Be(0);
+        result.Review.Inventory.Networks.Should().Be(0);
+        result.Review.Inventory.Images.Should().Be(1);
+
+        var webRows = result.Review.Rows.Where(row => row.Service == "web").ToList();
+        webRows.Should().Contain(row => row.Setting == "image" && row.Outcome == ComposeReviewOutcome.Supported);
+        webRows.Should().Contain(row => row.Setting == "container_name" && row.Outcome == ComposeReviewOutcome.Supported);
+        webRows.Should().Contain(row => row.Setting == "ports" && row.Outcome == ComposeReviewOutcome.Supported);
+        webRows.Should().Contain(row => row.Setting == "volumes" && row.Outcome == ComposeReviewOutcome.Supported);
+        webRows.Should().Contain(row => row.Setting == "environment" && row.Outcome == ComposeReviewOutcome.Supported);
+        webRows.Should().Contain(row => row.Setting == "network" && row.Outcome == ComposeReviewOutcome.Supported);
+        webRows.Single(row => row.Setting == "image").Message.Should().Contain("available locally");
+        webRows.Single(row => row.Setting == "network").Message.Should().Contain("will be created");
+
+        result.Review.Rows.Should().Contain(row =>
+            row.Service == string.Empty
+            && row.Setting == "engine"
+            && row.Outcome == ComposeReviewOutcome.Supported);
+        result.Review.Rows.Should().Contain(row =>
+            row.Service == string.Empty
+            && row.Setting == "inventory"
+            && row.Outcome == ComposeReviewOutcome.Supported);
+        result.Review.Rows.Should().Contain(row =>
+            row.Setting == "foo" && row.Outcome == ComposeReviewOutcome.Ignored);
+
+        var reviewJson = JsonSerializer.Serialize(result.Review, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        reviewJson.Should().NotContain(EnvSecret);
+        reviewJson.Should().NotContain("hello");
+        reviewJson.Should().NotContain("/usr/share/nginx/html");
+        reviewJson.Should().NotContain(IgnoredValueSentinel);
+        reviewJson.Should().Contain("API_TOKEN");
+        reviewJson.Should().Contain("\"outcome\":\"supported\"");
+        reviewJson.Should().Contain("\"outcome\":\"ignored-warning\"");
+
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Import_MissingRequiredEngineCapability_BlocksSettingWithoutRaisingWslFloor()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = MissingCapability(WslcCapabilityNames.Ports);
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        result.Review.Engine!.Version.Should().Be("3.0.5.0");
+        result.Review.Engine.MeetsMinimumVersion.Should().BeTrue();
+        result.Review.Engine.MissingCapabilities.Should().Contain(WslcCapabilityNames.Ports);
+        result.Review.Rows.Should().Contain(row =>
+            row.Service == string.Empty
+            && row.Setting == "engine"
+            && row.Outcome == ComposeReviewOutcome.Supported);
+
+        var portsRow = result.Review.Rows.Should().ContainSingle(row =>
+            row.Service == "web"
+            && row.Setting == "ports"
+            && row.Outcome == ComposeReviewOutcome.Blocked).Subject;
+        portsRow.Message.Should().Contain("publish");
+        result.Review.HasBlockers.Should().BeTrue();
+        result.Review.CanApply.Should().BeFalse();
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, result.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Store.Get("demo")!.Applied.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Import_OldEngineAtFloor_MissingOptionalCapabilityApproximatesInsteadOfBlocking()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = new WslcCapabilities
+        {
+            Version = "2.9.3.0",
+            ParsedVersion = new Version(2, 9, 3, 0),
+            ProbeSucceeded = true,
+            MeetsMinimumVersion = true,
+            SupportedCapabilities = WslcCapabilityNames.All
+                .Where(name => name is not WslcCapabilityNames.NetworkLabels and not WslcCapabilityNames.VolumeLabels)
+                .ToList(),
+            MissingCapabilities = [WslcCapabilityNames.NetworkLabels, WslcCapabilityNames.VolumeLabels]
+        };
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        result.Review.Engine!.Version.Should().Be("2.9.3.0");
+        result.Review.Engine.MeetsMinimumVersion.Should().BeTrue();
+        result.Review.Engine.MissingCapabilities.Should().Contain(WslcCapabilityNames.NetworkLabels);
+        result.Review.HasBlockers.Should().BeFalse();
+
+        var networkRow = result.Review.Rows.Should().ContainSingle(row =>
+            row.Service == "web"
+            && row.Setting == "network"
+            && row.Outcome == ComposeReviewOutcome.Approximated).Subject;
+        networkRow.Message.Should().Contain("labels");
+
+        var volumeRow = result.Review.Rows.Should().ContainSingle(row =>
+            row.Service == "web"
+            && row.Setting == "volumes"
+            && row.Outcome == ComposeReviewOutcome.Approximated).Subject;
+        volumeRow.Message.Should().Contain("labels");
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, result.Review.ReviewToken);
+        outcome.Success.Should().BeTrue(outcome.Message);
+    }
+
+    [Fact]
+    public async Task Apply_OldEngineWithoutResourceLabelSupport_CreatesResourcesWithoutLabels()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = new WslcCapabilities
+        {
+            Version = "2.9.3.0",
+            ParsedVersion = new Version(2, 9, 3, 0),
+            ProbeSucceeded = true,
+            MeetsMinimumVersion = true,
+            SupportedCapabilities = WslcCapabilityNames.All
+                .Where(name => name is not WslcCapabilityNames.NetworkLabels and not WslcCapabilityNames.VolumeLabels)
+                .ToList(),
+            MissingCapabilities = [WslcCapabilityNames.NetworkLabels, WslcCapabilityNames.VolumeLabels]
+        };
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "network"
+            && row.Outcome == ComposeReviewOutcome.Approximated);
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "volumes"
+            && row.Outcome == ComposeReviewOutcome.Approximated);
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeTrue(outcome.Message);
+        harness.Driver.NetworkCreates.Should().ContainSingle().Which.Labels.Should().BeEmpty();
+        harness.Driver.VolumeCreates.Should().ContainSingle().Which.Labels.Should().BeEmpty();
+        var run = harness.Driver.RunSpecs.Should().NotBeEmpty().And.Subject.First();
+        run.Labels.Should().ContainKey(ComposeLabels.Project);
+    }
+
+    [Fact]
+    public async Task Import_EngineBelowFloor_BlocksWithExplicitUpgradeMessage()
+    {
+        var harness = new Harness(_directory);
+        var belowFloor = WslcCapabilities.AllSupported("2.1.5.0", new Version(2, 1, 5, 0));
+        harness.Driver.Capabilities = belowFloor with { MeetsMinimumVersion = false };
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        result.Review.Engine!.MeetsMinimumVersion.Should().BeFalse();
+        var engineRow = result.Review.Rows.Should().ContainSingle(row =>
+            row.Service == string.Empty
+            && row.Setting == "engine"
+            && row.Outcome == ComposeReviewOutcome.Blocked).Subject;
+        engineRow.Message.Should().Contain("2.9.3");
+        engineRow.Message.Should().Contain("wsl --update");
+        result.Review.HasBlockers.Should().BeTrue();
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, result.Review.ReviewToken);
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Import_UnavailableEngineProbe_BlocksWithoutCrypticFailure()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = WslcCapabilities.Unavailable();
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        result.Review.Engine!.Probed.Should().BeFalse();
+        var engineRow = result.Review.Rows.Should().ContainSingle(row =>
+            row.Service == string.Empty
+            && row.Setting == "engine"
+            && row.Outcome == ComposeReviewOutcome.Blocked).Subject;
+        engineRow.Message.Should().Contain("could not be probed");
+        engineRow.Message.Should().Contain("wsl --update");
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, result.Review.ReviewToken);
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Import_ContainerNameCollisionWithUnownedContainer_Blocks()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.AddContainer("other-id", "demo-web", new Dictionary<string, string>
+        {
+            [ComposeLabels.Project] = "someone-else"
+        });
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        var row = result.Review.Rows.Should().ContainSingle(candidate =>
+            candidate.Service == "web"
+            && candidate.Setting == "container_name"
+            && candidate.Outcome == ComposeReviewOutcome.Blocked).Subject;
+        row.Message.Should().Contain("demo-web");
+        result.Review.HasBlockers.Should().BeTrue();
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, result.Review.ReviewToken);
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Import_ContainerNameOwnedBySameProjectService_IsNotBlocked()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.AddContainer("owned-id", "demo-web", new Dictionary<string, string>
+        {
+            [ComposeLabels.Project] = "demo",
+            [ComposeLabels.Service] = "web",
+            [ComposeLabels.Managed] = "true"
+        });
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        result.Review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "container_name"
+            && row.Outcome == ComposeReviewOutcome.Supported);
+        result.Review.HasBlockers.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Apply_WithMissingToken_MutatesNothing(string? token)
+    {
+        var harness = new Harness(_directory);
+        await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, token);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("invalid_token");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Store.Get("demo")!.Applied.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("container")]
+    [InlineData("volume")]
+    [InlineData("network")]
+    public async Task Apply_WhenInventoryDriftsAfterReview_RejectsStaleAndConsumesToken(string driftKind)
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        switch (driftKind)
+        {
+            case "container":
+                harness.Driver.AddContainer("external-id", "external-web");
+                break;
+            case "volume":
+                harness.Driver.AddVolume("external-volume");
+                break;
+            case "network":
+                harness.Driver.AddNetwork("external-network");
+                break;
+        }
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("inventory_drift");
+        outcome.Message.Should().Contain("inventory");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Store.Get("demo")!.Applied.Should().BeNull();
+
+        var retry = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        retry.FailureReason.Should().Be("invalid_token");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Apply_WhenImageInventoryDriftsAfterReview_RejectsStaleWithoutMutation()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        harness.Driver.AddImage("nginx", "alpine", "img-appeared");
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("image_drift");
+        outcome.Message.Should().Contain("image");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Store.Get("demo")!.Applied.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ApplyDown_WhenInventoryDriftsAfterReview_RejectsStaleWithoutMutation()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        var downReview = await harness.Service.ReviewAsync("demo");
+        downReview.Should().NotBeNull();
+        var mutationsBefore = harness.Driver.MutatingCalls.Count;
+        harness.Driver.AddNetwork("external-network");
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, downReview!.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("inventory_drift");
+        harness.Driver.MutatingCalls.Should().HaveCount(mutationsBefore);
+        harness.Store.Get("demo")!.Applied!.CreatedNetworks.Should().Contain("demo_default");
+    }
+
+    [Fact]
+    public async Task Apply_WhenFreshCapabilitiesNoLongerSupportReview_RejectsWithoutMutation()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        harness.Driver.Capabilities = MissingCapability(WslcCapabilityNames.Labels);
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Store.Get("demo")!.Applied.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ReviewAndRefusedOutcome_NeverContainSensitivePropertyValues()
+    {
+        var harness = new Harness(_directory);
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(BlockedSensitiveYaml));
+        var outcome = await harness.Service.ApplyAsync("sensitive", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+
+        var reviewJson = JsonSerializer.Serialize(imported.Review);
+        var outcomeJson = JsonSerializer.Serialize(outcome);
+        var storedText = File.ReadAllText(harness.Store.GetFilePath());
+
+        foreach (var sentinel in new[]
+                 {
+                     EnvSecret,
+                     BuildArgSecret,
+                     ServiceSecretSentinel,
+                     ServiceConfigSentinel,
+                     TopLevelSecretSentinel,
+                     TopLevelConfigSentinel,
+                     IgnoredValueSentinel
+                 })
+        {
+            reviewJson.Should().NotContain(sentinel);
+            outcomeJson.Should().NotContain(sentinel);
+            storedText.Should().NotContain(sentinel);
+        }
+
+        reviewJson.Should().Contain("API_TOKEN");
+        reviewJson.Should().Contain("build");
+        reviewJson.Should().Contain("secrets");
+        reviewJson.Should().Contain("configs");
+        reviewJson.Should().Contain("unknown_setting");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyOutcome_WhenRuntimeEchoesSecretValue_RedactsBeforeReturning()
+    {
+        var harness = new Harness(_directory);
+        var yaml = """
+            name: runtime
+            services:
+              web:
+                image: nginx:alpine
+                environment:
+                  API_TOKEN: env-secret-sentinel-234
+            """;
+        harness.Driver.RunContainerError =
+            $"wslc error (1): failed API_TOKEN={EnvSecret} with ./{ServiceSecretSentinel}";
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        var outcome = await harness.Service.ApplyAsync("runtime", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        var message = outcome.Message ?? string.Empty;
+        message.Should().NotContain(EnvSecret);
+        message.Should().NotContain("API_TOKEN=" + EnvSecret);
+        message.Should().Contain("***");
+        var outcomeJson = JsonSerializer.Serialize(outcome);
+        outcomeJson.Should().NotContain(EnvSecret);
+        outcome.Services.Should().Contain(service => service.Error != null && !service.Error.Contains(EnvSecret));
+    }
+
+    [Fact]
+    public void ReviewStore_TokensAreProjectScopedSingleUseAndExpireAfterTenMinutes()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+        var store = new ComposeReviewStore(clock);
+        var request = new ComposeReviewCreateRequest(
+            "demo",
+            "hash-1",
+            [new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "ok")],
+            [new ComposeServiceSummary("web", "nginx:alpine", null, [], [], 0)],
+            new ComposeEngineEvidence("3.0.5.0", true, true, WslcCapabilityNames.All, []),
+            new ComposeInventoryEvidence(0, 0, 0, 0, true),
+            "inventory-1",
+            "images-1");
+
+        var first = store.Create(request);
+        first.ReviewToken.Should().MatchRegex("^[A-Za-z0-9_-]{43,}$");
+        first.ExpiresAt.Should().Be(clock.GetUtcNow().AddMinutes(10));
+
+        var wrongProject = store.Consume(first.ReviewToken, "other", "hash-1", "inventory-1", "images-1");
+        wrongProject.Status.Should().Be(ComposeReviewConsumeStatus.ProjectMismatch);
+        // A rejected token is burned; replay is not found.
+        store.Consume(first.ReviewToken, "demo", "hash-1", "inventory-1", "images-1")
+            .Status.Should().Be(ComposeReviewConsumeStatus.NotFound);
+
+        var second = store.Create(request);
+        clock.Advance(TimeSpan.FromMinutes(9) + TimeSpan.FromSeconds(59));
+        store.Consume(second.ReviewToken, "demo", "hash-1", "inventory-1", "images-1")
+            .Status.Should().Be(ComposeReviewConsumeStatus.Consumed);
+
+        var third = store.Create(request);
+        clock.Advance(TimeSpan.FromMinutes(10));
+        store.Consume(third.ReviewToken, "demo", "hash-1", "inventory-1", "images-1")
+            .Status.Should().Be(ComposeReviewConsumeStatus.Expired);
+
+        var fourth = store.Create(request);
+        store.Consume(fourth.ReviewToken, "demo", "hash-2", "inventory-1", "images-1")
+            .Status.Should().Be(ComposeReviewConsumeStatus.ConfigDrift);
+
+        var fifth = store.Create(request);
+        store.Consume(fifth.ReviewToken, "demo", "hash-1", "inventory-2", "images-1")
+            .Status.Should().Be(ComposeReviewConsumeStatus.InventoryDrift);
+
+        var sixth = store.Create(request);
+        store.Consume(sixth.ReviewToken, "demo", "hash-1", "inventory-1", "images-2")
+            .Status.Should().Be(ComposeReviewConsumeStatus.ImageDrift);
+    }
+
+    [Fact]
+    public async Task ReviewStore_ConcurrentConsume_OnlyOneApplyWins()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+        var store = new ComposeReviewStore(clock);
+        var review = store.Create(new ComposeReviewCreateRequest(
+            "demo",
+            "hash-1",
+            [new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "ok")],
+            [new ComposeServiceSummary("web", "nginx:alpine", null, [], [], 0)],
+            InventoryFingerprint: "inventory-1",
+            ImageFingerprint: "images-1"));
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() =>
+            store.Consume(review.ReviewToken, "demo", "hash-1", "inventory-1", "images-1"))));
+
+        results.Count(result => result.IsConsumed).Should().Be(1);
+        results.Count(result => result.Status == ComposeReviewConsumeStatus.NotFound).Should().Be(15);
+    }
+
+    [Fact]
+    public async Task Import_WhenInventoryCannotBeRead_BlocksWithoutMutation()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.NetworkListError = "wslc error (1): network daemon unavailable";
+        harness.Driver.AddImage("nginx", "alpine", "img-1");
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+
+        imported.Review.Inventory.Should().NotBeNull();
+        imported.Review.Inventory!.Available.Should().BeFalse();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == string.Empty
+            && row.Setting == "inventory"
+            && row.Outcome == ComposeReviewOutcome.Blocked);
+        imported.Review.HasBlockers.Should().BeTrue();
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Store.Get("demo")!.Applied.Should().BeNull();
+    }
+
+    private static WslcCapabilities MissingCapability(string missing)
+    {
+        var all = WslcCapabilities.AllSupported();
+        return all with
+        {
+            SupportedCapabilities = WslcCapabilityNames.All
+                .Where(name => !string.Equals(name, missing, StringComparison.Ordinal))
+                .ToList(),
+            MissingCapabilities = [missing]
+        };
+    }
+
+    private sealed class Harness
+    {
+        public Harness(string directory)
+        {
+            Protector = new RecordingProtector();
+            Store = new ComposeProjectStore(directory, Protector);
+            Clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+            Driver = new RecordingDriver();
+            var reviewStore = new ComposeReviewStore(Clock);
+            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock);
+        }
+
+        public RecordingProtector Protector { get; }
+        public ComposeProjectStore Store { get; }
+        public ManualTimeProvider Clock { get; }
+        public RecordingDriver Driver { get; }
+        public ComposeProjectService Service { get; }
+    }
+
+    private sealed class RecordingProtector : IContainerConfigProtector
+    {
+        public string ProtectionScheme => "test-protector";
+        public string Protect(string plaintext)
+        {
+            var payload = "protected:" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(plaintext));
+            return payload.Replace(EnvSecret, "masked", StringComparison.Ordinal);
+        }
+        public string Unprotect(string protectedValue) =>
+            System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(protectedValue["protected:".Length..]));
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset _now = now;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now += delta;
+    }
+
+    private sealed record ResourceCreateCall(string Name, IReadOnlyDictionary<string, string> Labels);
+
+    private sealed class FakeContainer
+    {
+        public required string Id { get; init; }
+        public required string Name { get; init; }
+        public string Status { get; init; } = "Up 1 minute";
+        public IReadOnlyDictionary<string, string> Labels { get; init; } = new Dictionary<string, string>();
+    }
+
+    private sealed class RecordingDriver : IWslcDriver
+    {
+        private readonly List<FakeContainer> _containers = [];
+        private readonly HashSet<string> _networks = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _volumes = new(StringComparer.Ordinal);
+        private readonly List<(string Repository, string Tag, string Id)> _images = [];
+
+        public List<string> AllCalls { get; } = [];
+        public List<string> MutatingCalls { get; } = [];
+        public List<ResourceCreateCall> NetworkCreates { get; } = [];
+        public List<ResourceCreateCall> VolumeCreates { get; } = [];
+        public List<ContainerRunSpec> RunSpecs { get; } = [];
+        public string? RunContainerError { get; set; }
+        public string? NetworkListError { get; set; }
+        public WslcCapabilities Capabilities { get; set; } = WslcCapabilities.AllSupported();
+
+        public void AddContainer(string id, string name, IReadOnlyDictionary<string, string>? labels = null)
+        {
+            _containers.Add(new FakeContainer
+            {
+                Id = id,
+                Name = name,
+                Labels = labels ?? new Dictionary<string, string>()
+            });
+        }
+
+        public void AddVolume(string name) => _volumes.Add(name);
+        public void AddNetwork(string name) => _networks.Add(name);
+        public void AddImage(string repository, string tag, string id) => _images.Add((repository, tag, id));
+
+        public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
+        public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("wslc 3.0.5.0");
+        public Task<WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(Capabilities);
+
+        public Task<string> GetContainersAsync(CancellationToken ct)
+        {
+            AllCalls.Add("ps");
+            var json = JsonSerializer.Serialize(_containers.Select(container => new
+            {
+                ID = container.Id,
+                Names = container.Name,
+                Status = container.Status,
+                Labels = string.Join(",", container.Labels.Select(pair => $"{pair.Key}={pair.Value}"))
+            }));
+            return Task.FromResult(json);
+        }
+
+        public Task<string> StartContainerAsync(string id, CancellationToken ct)
+        {
+            MutatingCalls.Add($"start {id}");
+            return Task.FromResult("ok");
+        }
+
+        public Task<string> StopContainerAsync(string id, CancellationToken ct)
+        {
+            MutatingCalls.Add($"stop {id}");
+            return Task.FromResult("ok");
+        }
+
+        public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult("ok");
+
+        public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
+        {
+            MutatingCalls.Add($"rm {id}");
+            _containers.RemoveAll(container =>
+                string.Equals(container.Id, id, StringComparison.Ordinal)
+                || string.Equals(container.Name, id, StringComparison.Ordinal));
+            return Task.FromResult("ok");
+        }
+
+        public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+        public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct) => Task.FromResult("");
+
+        public Task<string> GetImagesAsync(CancellationToken ct)
+        {
+            AllCalls.Add("images");
+            var json = JsonSerializer.Serialize(_images.Select(image => new
+            {
+                Repository = image.Repository,
+                Tag = image.Tag,
+                ID = image.Id
+            }));
+            return Task.FromResult(json);
+        }
+
+        public Task<string> PullImageAsync(string image, CancellationToken ct)
+        {
+            MutatingCalls.Add($"pull {image}");
+            return Task.FromResult($"pulled {image}");
+        }
+
+        public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult("ok");
+        public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult("ok");
+        public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+
+        public Task<string> GetVolumesAsync(CancellationToken ct)
+        {
+            AllCalls.Add("volumes");
+            return Task.FromResult(JsonSerializer.Serialize(_volumes.OrderBy(name => name).Select(name => new { Name = name })));
+        }
+
+        public Task<string> CreateVolumeAsync(string name, CancellationToken ct) =>
+            CreateVolumeAsync(name, new Dictionary<string, string>(), ct);
+
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct)
+        {
+            MutatingCalls.Add($"volume {name}");
+            VolumeCreates.Add(new ResourceCreateCall(name, labels));
+            _volumes.Add(name);
+            return Task.FromResult($"created {name}");
+        }
+
+        public Task<string> RemoveVolumeAsync(string name, CancellationToken ct)
+        {
+            MutatingCalls.Add($"rm-volume {name}");
+            _volumes.Remove(name);
+            return Task.FromResult("ok");
+        }
+
+        public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult("{}");
+
+        public Task<string> GetNetworksAsync(CancellationToken ct)
+        {
+            AllCalls.Add("networks");
+            if (NetworkListError is not null)
+                return Task.FromResult(NetworkListError);
+            return Task.FromResult(JsonSerializer.Serialize(_networks.OrderBy(name => name).Select(name => new { Name = name })));
+        }
+
+        public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult("[]");
+
+        public Task<string> CreateNetworkAsync(string name, CancellationToken ct) =>
+            CreateNetworkAsync(name, new Dictionary<string, string>(), ct);
+
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct)
+        {
+            MutatingCalls.Add($"network {name}");
+            NetworkCreates.Add(new ResourceCreateCall(name, labels));
+            _networks.Add(name);
+            return Task.FromResult($"created {name}");
+        }
+
+        public Task<string> RemoveNetworkAsync(string name, CancellationToken ct)
+        {
+            MutatingCalls.Add($"rm-network {name}");
+            _networks.Remove(name);
+            return Task.FromResult("ok");
+        }
+
+        public Task<string> RunContainerAsync(
+            string image,
+            string? name = null,
+            IEnumerable<string>? ports = null,
+            IEnumerable<string>? volumes = null,
+            IEnumerable<string>? env = null,
+            CancellationToken ct = default,
+            string? network = null,
+            string? entrypoint = null,
+            string? command = null) =>
+            RunContainerAsync(new ContainerRunSpec
+            {
+                Image = image,
+                Name = name,
+                Ports = ports?.ToList() ?? [],
+                Volumes = volumes?.ToList() ?? [],
+                Environment = env?.ToList() ?? [],
+                Network = network,
+                Entrypoint = entrypoint,
+                Command = command
+            }, ct);
+
+        public Task<string> RunContainerAsync(ContainerRunSpec spec, CancellationToken ct)
+        {
+            MutatingCalls.Add($"run {spec.Image}");
+            RunSpecs.Add(spec);
+            if (RunContainerError is not null)
+                return Task.FromResult(RunContainerError);
+
+            var id = $"id-{spec.Name ?? spec.Image}".Replace(':', '-');
+            _containers.Add(new FakeContainer
+            {
+                Id = id,
+                Name = spec.Name ?? id,
+                Labels = spec.Labels
+            });
+            return Task.FromResult(id);
+        }
+
+        public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult("ok");
+        public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult("ok");
+    }
+}

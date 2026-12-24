@@ -144,6 +144,7 @@ public sealed class ContainerAccessServiceTests
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("ok");
+        public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
         public Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult("[]");
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> StopContainerAsync(string id, CancellationToken ct)

@@ -197,6 +197,217 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             Directory.Delete(tempDirectory, recursive: true);
     }
 
+    [Fact]
+    public async Task ComposeReview_ShouldExposeEvidenceAndValueFreeOutcomes()
+    {
+        const string envSecret = "compose-http-env-sentinel-234";
+        const string buildSecret = "compose-http-build-arg-sentinel-234";
+        const string secretContent = "compose-http-secret-content-sentinel-234";
+        const string configContent = "compose-http-config-content-sentinel-234";
+        const string ignoredValue = "compose-http-ignored-value-sentinel-234";
+        const string yaml = """
+            name: review
+            foo: compose-http-ignored-value-sentinel-234
+            secrets:
+              db_secret:
+                file: ./compose-http-secret-content-sentinel-234
+            configs:
+              app_cfg:
+                content: compose-http-config-content-sentinel-234
+            services:
+              web:
+                image: nginx:alpine
+                environment:
+                  API_TOKEN: compose-http-env-sentinel-234
+                build:
+                  context: .
+                  args:
+                    BUILD_TOKEN: compose-http-build-arg-sentinel-234
+                unknown_setting: compose-http-ignored-value-sentinel-234
+            """;
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = await importResponse.Content.ReadAsStringAsync();
+
+            foreach (var sentinel in new[] { envSecret, buildSecret, secretContent, configContent, ignoredValue })
+            {
+                body.Should().NotContain(sentinel);
+                File.ReadAllText(store.GetFilePath()).Should().NotContain(sentinel);
+            }
+
+            body.Should().Contain("API_TOKEN");
+            body.Should().Contain("\"engine\":");
+            body.Should().Contain("\"inventory\":");
+            body.Should().Contain("\"outcome\":\"supported\"");
+            body.Should().Contain("\"outcome\":\"blocked\"");
+            body.Should().Contain("\"outcome\":\"ignored-warning\"");
+
+            using var doc = JsonDocument.Parse(body);
+            var review = doc.RootElement.GetProperty("review");
+            review.GetProperty("engine").GetProperty("probed").GetBoolean().Should().BeTrue();
+            review.GetProperty("engine").GetProperty("meetsMinimumVersion").GetBoolean().Should().BeTrue();
+            review.GetProperty("inventory").GetProperty("available").GetBoolean().Should().BeTrue();
+            review.GetProperty("hasBlockers").GetBoolean().Should().BeTrue();
+            review.TryGetProperty("inventoryFingerprint", out _).Should().BeFalse();
+            review.TryGetProperty("imageFingerprint", out _).Should().BeFalse();
+
+            var token = review.GetProperty("reviewToken").GetString();
+            using var upResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/review/up",
+                new { reviewToken = token });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            var upBody = await upResponse.Content.ReadAsStringAsync();
+            upBody.Should().Contain("blocked_configuration");
+            foreach (var sentinel in new[] { envSecret, buildSecret, secretContent, configContent, ignoredValue })
+                upBody.Should().NotContain(sentinel);
+            driver.MutatingCalls.Should().BeEmpty();
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ComposeUp_WithInventoryOrImageDrift_ShouldReturnConflictAndTouchNothing()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var importDoc = JsonDocument.Parse(await importResponse.Content.ReadAsStringAsync());
+            var inventoryToken = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+
+            driver.AddNetwork("external-network");
+            using var inventoryDriftResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = inventoryToken });
+            inventoryDriftResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await inventoryDriftResponse.Content.ReadAsStringAsync()).Should().Contain("inventory_drift");
+            driver.MutatingCalls.Should().BeEmpty();
+            store.Get("demo")!.Applied.Should().BeNull();
+
+            using var reviewResponse = await client.PostAsync("/api/compose/projects/demo/review", null);
+            using var reviewDoc = JsonDocument.Parse(await reviewResponse.Content.ReadAsStringAsync());
+            var imageToken = reviewDoc.RootElement.GetProperty("reviewToken").GetString();
+            driver.ImagesJson = """[{"Repository":"nginx","Tag":"alpine","ID":"img-1"}]""";
+
+            using var imageDriftResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = imageToken });
+            imageDriftResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await imageDriftResponse.Content.ReadAsStringAsync()).Should().Contain("image_drift");
+            driver.MutatingCalls.Should().BeEmpty();
+            store.Get("demo")!.Applied.Should().BeNull();
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ComposeUp_OnOldEngineAtFloorWithMissingOptionalCapability_ShouldApproveAsApproximation()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver
+        {
+            Capabilities = new WslcCapabilities
+            {
+                Version = "2.9.3.0",
+                ParsedVersion = new Version(2, 9, 3, 0),
+                ProbeSucceeded = true,
+                MeetsMinimumVersion = true,
+                SupportedCapabilities = WslcCapabilityNames.All
+                    .Where(name => name != WslcCapabilityNames.NetworkLabels)
+                    .ToList(),
+                MissingCapabilities = [WslcCapabilityNames.NetworkLabels]
+            }
+        };
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var importBody = await importResponse.Content.ReadAsStringAsync();
+            importBody.Should().Contain("\"outcome\":\"approximated\"");
+            importBody.Should().Contain("\"meetsMinimumVersion\":true");
+            using var importDoc = JsonDocument.Parse(importBody);
+            var token = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+
+            using var upResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = token });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var upBody = await upResponse.Content.ReadAsStringAsync();
+            upBody.Should().Contain("\"success\":true");
+            driver.RunSpecs.Should().ContainSingle();
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ComposeUp_WhenEngineMissingRequiredCapability_ShouldConflictAndTouchNothing()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var all = WslcCapabilities.AllSupported();
+        var driver = new ComposeRestDriver
+        {
+            Capabilities = all with
+            {
+                SupportedCapabilities = WslcCapabilityNames.All
+                    .Where(name => name != WslcCapabilityNames.Ports)
+                    .ToList(),
+                MissingCapabilities = [WslcCapabilityNames.Ports]
+            }
+        };
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var importBody = await importResponse.Content.ReadAsStringAsync();
+            importBody.Should().Contain("\"outcome\":\"blocked\"");
+            importBody.Should().Contain("publish");
+            using var importDoc = JsonDocument.Parse(importBody);
+            var token = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+
+            using var upResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = token });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await upResponse.Content.ReadAsStringAsync()).Should().Contain("blocked_configuration");
+            driver.MutatingCalls.Should().BeEmpty();
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
     private static async Task WithHostAsync(
         ComposeRestDriver driver,
         ComposeProjectStore store,
@@ -267,9 +478,14 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         public List<string> RemovedNetworks { get; } = [];
         public List<string> RemovedVolumes { get; } = [];
         public IReadOnlyCollection<string> RemainingVolumes => _volumes;
+        public string ImagesJson { get; set; } = "[]";
+        public WslcCapabilities Capabilities { get; set; } = WslcCapabilities.AllSupported();
+
+        public void AddNetwork(string name) => _networks.Add(name);
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("wslc 3.0.5.0");
+        public Task<WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(Capabilities);
 
         public Task<string> GetContainersAsync(CancellationToken ct)
         {
@@ -298,7 +514,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
 
         public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult("{}");
         public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct) => Task.FromResult("");
-        public Task<string> GetImagesAsync(CancellationToken ct) { AllCalls.Add("images"); return Task.FromResult("[]"); }
+        public Task<string> GetImagesAsync(CancellationToken ct) { AllCalls.Add("images"); return Task.FromResult(ImagesJson); }
         public Task<string> PullImageAsync(string image, CancellationToken ct) { MutatingCalls.Add($"pull {image}"); return Task.FromResult("ok"); }
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult("ok");

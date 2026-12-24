@@ -9,7 +9,9 @@ public enum ComposeReviewConsumeStatus
     NotFound,
     Expired,
     ProjectMismatch,
-    ConfigDrift
+    ConfigDrift,
+    InventoryDrift,
+    ImageDrift
 }
 
 public sealed record ComposeReviewConsumeResult(
@@ -19,15 +21,26 @@ public sealed record ComposeReviewConsumeResult(
     public bool IsConsumed => Status == ComposeReviewConsumeStatus.Consumed;
 }
 
+public sealed record ComposeReviewCreateRequest(
+    string ProjectName,
+    string ConfigHash,
+    IReadOnlyList<ComposeReviewRow> Rows,
+    IReadOnlyList<ComposeServiceSummary> Services,
+    ComposeEngineEvidence? Engine = null,
+    ComposeInventoryEvidence? Inventory = null,
+    string InventoryFingerprint = "",
+    string ImageFingerprint = "");
+
 public interface IComposeReviewStore
 {
-    ComposeReview Create(
+    ComposeReview Create(ComposeReviewCreateRequest request);
+
+    ComposeReviewConsumeResult Consume(
+        string reviewToken,
         string projectName,
         string configHash,
-        IReadOnlyList<ComposeReviewRow> rows,
-        IReadOnlyList<ComposeServiceSummary> services);
-
-    ComposeReviewConsumeResult Consume(string reviewToken, string projectName, string configHash);
+        string? inventoryFingerprint = null,
+        string? imageFingerprint = null);
 }
 
 /// <summary>
@@ -42,14 +55,11 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
     private readonly Lock _gate = new();
     private readonly Dictionary<string, ComposeReview> _reviews = new(StringComparer.Ordinal);
 
-    public ComposeReview Create(
-        string projectName,
-        string configHash,
-        IReadOnlyList<ComposeReviewRow> rows,
-        IReadOnlyList<ComposeServiceSummary> services)
+    public ComposeReview Create(ComposeReviewCreateRequest request)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
-        ArgumentException.ThrowIfNullOrWhiteSpace(configHash);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.ProjectName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.ConfigHash);
 
         lock (_gate)
         {
@@ -59,18 +69,36 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
             var token = GenerateToken();
             var expiresAt = now + ReviewLifetime;
             var review = new ComposeReview(
-                projectName,
-                configHash,
+                request.ProjectName,
+                request.ConfigHash,
                 token,
                 expiresAt,
-                rows.ToList(),
-                services.ToList());
+                request.Rows.ToList(),
+                request.Services.ToList())
+            {
+                Engine = request.Engine,
+                Inventory = request.Inventory,
+                InventoryFingerprint = request.InventoryFingerprint,
+                ImageFingerprint = request.ImageFingerprint
+            };
             _reviews[token] = review;
             return review;
         }
     }
 
-    public ComposeReviewConsumeResult Consume(string reviewToken, string projectName, string configHash)
+    public ComposeReview Create(
+        string projectName,
+        string configHash,
+        IReadOnlyList<ComposeReviewRow> rows,
+        IReadOnlyList<ComposeServiceSummary> services) =>
+        Create(new ComposeReviewCreateRequest(projectName, configHash, rows, services));
+
+    public ComposeReviewConsumeResult Consume(
+        string reviewToken,
+        string projectName,
+        string configHash,
+        string? inventoryFingerprint = null,
+        string? imageFingerprint = null)
     {
         if (string.IsNullOrWhiteSpace(reviewToken))
             return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.NotFound, null);
@@ -89,6 +117,20 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
 
             if (!string.Equals(review.ConfigHash, configHash, StringComparison.Ordinal))
                 return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.ConfigDrift, null);
+
+            if (inventoryFingerprint is not null
+                && !string.IsNullOrEmpty(review.InventoryFingerprint)
+                && !string.Equals(review.InventoryFingerprint, inventoryFingerprint, StringComparison.Ordinal))
+            {
+                return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.InventoryDrift, null);
+            }
+
+            if (imageFingerprint is not null
+                && !string.IsNullOrEmpty(review.ImageFingerprint)
+                && !string.Equals(review.ImageFingerprint, imageFingerprint, StringComparison.Ordinal))
+            {
+                return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.ImageDrift, null);
+            }
 
             return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.Consumed, review);
         }
