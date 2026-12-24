@@ -31,7 +31,16 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Header="Paste Compose YAML" Text="{x:Bind _viewModel.ImportYaml, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Import Compose YAML" />
+                <TextBox Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3"
+                         Header="Paste Compose YAML"
+                         PlaceholderText="Paste docker-compose.yml contents here"
+                         Text="{x:Bind _viewModel.ImportYaml, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                         AcceptsReturn="True"
+                         TextWrapping="Wrap"
+                         Height="150"
+                         FontFamily="Consolas"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         AutomationProperties.Name="Import Compose YAML" />
                 <TextBox Grid.Row="1" Grid.Column="0" Header="Compose file path (optional)" Text="{x:Bind _viewModel.ImportFilePath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Compose file path" />
                 <TextBox Grid.Row="1" Grid.Column="1" Header="Project name (optional)" Text="{x:Bind _viewModel.ImportProjectName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Compose project name" />
                 <Button Grid.Row="1" Grid.Column="2" Content="Import YAML" VerticalAlignment="Bottom" Click="ImportYaml_Click" AutomationProperties.Name="Import YAML" />

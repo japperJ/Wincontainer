@@ -1844,6 +1844,9 @@ public class RuntimeContractTests
         navigation.Should().NotContain("Content=\"Compose\" Tag=\"Compose\"");
         dashboard.Should().Contain("<local:StacksControl");
         stacks.Should().Contain("Import YAML");
+        stacks.Should().Contain("Header=\"Paste Compose YAML\"");
+        stacks.Should().Contain("AcceptsReturn=\"True\"");
+        stacks.Should().Contain("TextWrapping=\"Wrap\"");
         stacks.Should().Contain("Up").And.Contain("Restart").And.Contain("Stop").And.Contain("Down").And.Contain("Remove");
         stacks.Should().Contain("Profiles");
         stacks.Should().NotContain("{Binding");
