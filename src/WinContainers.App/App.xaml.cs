@@ -31,6 +31,8 @@ public partial class App : Application
         UnhandledException += OnUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
             WriteCrashLog($"AppDomain.UnhandledException: {args.ExceptionObject}");
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            WriteCrashLog("ProcessExit (application exiting)");
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
             WriteCrashLog($"UnobservedTaskException: {args.Exception}");
