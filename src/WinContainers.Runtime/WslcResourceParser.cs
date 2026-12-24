@@ -15,6 +15,7 @@ public static class WslcResourceParser
                 return string.IsNullOrWhiteSpace(name) ? null : new ResourceEntryData
                 {
                     Name = name,
+                    Labels = WslcLabelParser.Parse(element),
                     Details = string.Join(" · ", new[]
                     {
                         GetString(element, "Driver"),
@@ -43,6 +44,7 @@ public static class WslcResourceParser
                 {
                     Name = name,
                     CanDelete = !IsBuiltInNetwork(name),
+                    Labels = WslcLabelParser.Parse(element),
                     Details = string.Join(" · ", new[]
                     {
                         GetString(element, "ID"),

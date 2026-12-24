@@ -528,6 +528,33 @@ public static class ServiceHost
             return ComposeOutcomeResult(outcome);
         });
 
+        app.MapPost("/api/compose/projects/{name}/stop", async (
+            string name,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var outcome = await compose.StopAsync(name, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/remove", async (
+            string name,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var outcome = await compose.RemoveAsync(name, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapDelete("/api/compose/projects/{name}", async (
+            string name,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var outcome = await compose.RemoveAsync(name, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
         app.MapGet("/api/runtime/version", async (CancellationToken ct) =>
             Results.Ok(new { version = await driver.GetVersionAsync(ct) }));
 

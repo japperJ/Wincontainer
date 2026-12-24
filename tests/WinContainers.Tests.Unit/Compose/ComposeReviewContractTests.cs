@@ -308,7 +308,7 @@ public sealed class ComposeReviewContractTests : IDisposable
 
         var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, result.Review.ReviewToken);
         outcome.Success.Should().BeFalse();
-        outcome.FailureReason.Should().Be("blocked_configuration");
+        outcome.FailureReason.Should().Be("container_name_conflict");
         harness.Driver.MutatingCalls.Should().BeEmpty();
     }
 

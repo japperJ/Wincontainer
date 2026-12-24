@@ -149,53 +149,8 @@ public static class WslcContainerParser
         };
     }
 
-    private static Dictionary<string, string> ParseLabels(JsonElement container)
-    {
-        var labels = new Dictionary<string, string>();
-        if (!container.TryGetProperty("Labels", out var labelsElement))
-            return labels;
-
-        if (labelsElement.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var prop in labelsElement.EnumerateObject())
-                labels[prop.Name] = prop.Value.GetString() ?? "";
-            return labels;
-        }
-
-        if (labelsElement.ValueKind == JsonValueKind.String)
-        {
-            var raw = labelsElement.GetString();
-            if (!string.IsNullOrWhiteSpace(raw))
-                ParseLabelPairs(raw, labels);
-            return labels;
-        }
-
-        if (labelsElement.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in labelsElement.EnumerateArray())
-            {
-                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } pair)
-                    ParseLabelPairs(pair, labels);
-            }
-        }
-
-        return labels;
-    }
-
-    private static void ParseLabelPairs(string raw, Dictionary<string, string> labels)
-    {
-        foreach (var pair in raw.Split(',', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var separator = pair.IndexOf('=');
-            if (separator <= 0)
-                continue;
-
-            var key = pair[..separator].Trim();
-            if (key.Length == 0)
-                continue;
-            labels[key] = pair[(separator + 1)..].Trim();
-        }
-    }
+    private static Dictionary<string, string> ParseLabels(JsonElement container) =>
+        WslcLabelParser.Parse(container);
 
     private static string GetStateStatus(JsonElement element)
     {

@@ -18,6 +18,15 @@ public interface IComposeProjectService
         string? reviewToken,
         CancellationToken ct = default);
 
+    /// <summary>Stops project-owned containers from ownership labels; no review token required.</summary>
+    Task<ComposeApplyOutcome> StopAsync(string projectName, CancellationToken ct = default);
+
+    /// <summary>
+    /// Explicit project removal: removes project-owned containers, created networks, and
+    /// project-owned volumes only, then forgets the saved project. No review token required.
+    /// </summary>
+    Task<ComposeApplyOutcome> RemoveAsync(string projectName, CancellationToken ct = default);
+
     Task<ComposeProjectStatus?> GetStatusAsync(string projectName, CancellationToken ct = default);
 
     Task<IReadOnlyList<ComposeProjectStatus>> ListStatusAsync(CancellationToken ct = default);

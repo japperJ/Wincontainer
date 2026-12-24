@@ -163,6 +163,28 @@ internal static class ComposeReviewPlanner
             AddNetworkRow(rows, desired, service, capabilities, inventory);
         }
 
+        foreach (var network in desired.Networks.Values
+                     .Where(network => network.External)
+                     .OrderBy(network => network.Name, StringComparer.Ordinal))
+        {
+            rows.Add(new ComposeReviewRow(
+                string.Empty,
+                "networks",
+                ComposeReviewOutcome.Supported,
+                $"External network '{network.RuntimeName}' is referenced by its declared name and is never created or removed."));
+        }
+
+        foreach (var volume in desired.Volumes.Values
+                     .Where(volume => volume.External)
+                     .OrderBy(volume => volume.Name, StringComparer.Ordinal))
+        {
+            rows.Add(new ComposeReviewRow(
+                string.Empty,
+                "volumes",
+                ComposeReviewOutcome.Supported,
+                $"External volume '{volume.RuntimeName}' is referenced by its declared name and is never created or removed."));
+        }
+
         foreach (var diagnostic in desired.ReviewRows)
         {
             rows.Add(diagnostic with
@@ -284,35 +306,44 @@ internal static class ComposeReviewPlanner
         WslcCapabilities capabilities,
         ComposeInventorySnapshot inventory)
     {
-        if (string.IsNullOrWhiteSpace(service.ContainerName))
-        {
-            if (!capabilities.ProbeSucceeded || !capabilities.MeetsMinimumVersion)
-                return;
-            if (!capabilities.Supports(WslcCapabilityNames.ContainerName))
-            {
-                rows.Add(new ComposeReviewRow(
-                    service.Name,
-                    "container_name",
-                    ComposeReviewOutcome.Blocked,
-                    "The installed wslc runtime does not support assigning container names required for this service."));
-            }
-
-            return;
-        }
-
         var declared = service.ContainerName;
-        var colliding = inventory.Containers.Any(container =>
-            string.Equals(container.Name.TrimStart('/'), declared, StringComparison.Ordinal)
-            && !IsOwnedContainer(container, desired.ProjectName, service.Name));
-        if (colliding)
+        var effectiveName = declared ?? ComposeResourceNaming.DefaultContainer(desired.ProjectName, service.Name);
+        var duplicate = desired.Services.Values.Count(candidate =>
+            string.Equals(
+                candidate.ContainerName ?? ComposeResourceNaming.DefaultContainer(desired.ProjectName, candidate.Name),
+                effectiveName,
+                StringComparison.Ordinal)) > 1;
+        if (duplicate)
         {
             rows.Add(new ComposeReviewRow(
                 service.Name,
                 "container_name",
                 ComposeReviewOutcome.Blocked,
-                $"Container name '{declared}' is already in use by a container not owned by this Compose Project."));
+                $"Container name '{effectiveName}' is declared by more than one service in this Compose Project."));
             return;
         }
+
+        var existing = inventory.Containers.FirstOrDefault(container =>
+            string.Equals(container.Name.TrimStart('/'), effectiveName, StringComparison.Ordinal));
+        if (existing is not null)
+        {
+            if (!IsOwnedContainer(existing, desired.ProjectName, service.Name))
+            {
+                var ownedBySameProject = IsOwnedByProject(existing, desired.ProjectName);
+                var message = ownedBySameProject
+                    ? $"Container name '{effectiveName}' is already used by another service in this Compose Project."
+                    : $"Container name '{effectiveName}' is already used by a container not owned by this Compose Project.";
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    "container_name",
+                    ComposeReviewOutcome.Blocked,
+                    message));
+                return;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(declared))
+            return;
 
         if (capabilities.ProbeSucceeded && capabilities.MeetsMinimumVersion
             && !capabilities.Supports(WslcCapabilityNames.ContainerName))
@@ -325,14 +356,11 @@ internal static class ComposeReviewPlanner
             return;
         }
 
-        var existing = inventory.Containers.Any(container =>
-            string.Equals(container.Name.TrimStart('/'), declared, StringComparison.Ordinal)
-            && IsOwnedContainer(container, desired.ProjectName, service.Name));
         rows.Add(new ComposeReviewRow(
             service.Name,
             "container_name",
             ComposeReviewOutcome.Supported,
-            existing
+            existing is not null
                 ? $"Container name '{declared}' will be honored and matches the existing project container."
                 : $"Container name '{declared}' will be honored."));
     }
@@ -382,13 +410,15 @@ internal static class ComposeReviewPlanner
             return;
         }
 
-        var namedCount = service.Volumes.Count(volume => volume.IsNamedVolume);
-        var distinctNamedSources = service.Volumes
-            .Where(volume => volume.IsNamedVolume)
+        var namedVolumes = service.Volumes.Where(volume => volume.IsNamedVolume).ToList();
+        var externalNamedCount = namedVolumes.Count(volume =>
+            desired.Volumes.TryGetValue(volume.Source, out var config) && config.External);
+        var projectNamedCount = namedVolumes.Count - externalNamedCount;
+        var distinctNamedSources = namedVolumes
             .Select(volume => volume.Source)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        if (namedCount > 0 && !capabilities.Supports(WslcCapabilityNames.VolumeCreate))
+        if (projectNamedCount > 0 && !capabilities.Supports(WslcCapabilityNames.VolumeCreate))
         {
             rows.Add(new ComposeReviewRow(
                 service.Name,
@@ -401,12 +431,17 @@ internal static class ComposeReviewPlanner
         var existingNamed = distinctNamedSources.Count(source =>
             inventory.Volumes.Any(volume => string.Equals(
                 volume.Name,
-                ComposeResourceNaming.Volume(desired.ProjectName, source),
+                ResolveVolumeName(desired, source),
                 StringComparison.OrdinalIgnoreCase)));
-        var missingNamed = distinctNamedSources.Count - existingNamed;
-        var message = $"{service.Volumes.Count} volume mount(s) will be attached; {namedCount} project-owned named volume(s) ({existingNamed} existing, {missingNamed} to create).";
+        var missingOwned = distinctNamedSources.Count(source =>
+            !(desired.Volumes.TryGetValue(source, out var config) && config.External)
+            && !inventory.Volumes.Any(volume => string.Equals(
+                volume.Name,
+                ResolveVolumeName(desired, source),
+                StringComparison.OrdinalIgnoreCase)));
+        var message = $"{service.Volumes.Count} volume mount(s) will be attached; {projectNamedCount} project-owned named volume(s) ({existingNamed} existing, {missingOwned} to create), {externalNamedCount} external named volume(s).";
         var outcome = ComposeReviewOutcome.Supported;
-        if (namedCount > 0 && !capabilities.Supports(WslcCapabilityNames.VolumeLabels))
+        if (projectNamedCount > 0 && !capabilities.Supports(WslcCapabilityNames.VolumeLabels))
         {
             outcome = ComposeReviewOutcome.Approximated;
             message += " Project volume labels are not supported by this engine; ownership is tracked by name.";
@@ -448,38 +483,69 @@ internal static class ComposeReviewPlanner
         WslcCapabilities capabilities,
         ComposeInventorySnapshot inventory)
     {
-        var networkName = ComposeResourceNaming.DefaultNetwork(desired.ProjectName);
-        if (!capabilities.Supports(WslcCapabilityNames.Network)
-            || !capabilities.Supports(WslcCapabilityNames.NetworkCreate))
+        var networkKeys = service.Networks.Count == 0
+            ? [ComposeResourceNaming.DefaultNetworkKey]
+            : service.Networks.Distinct(StringComparer.Ordinal).ToList();
+        foreach (var networkKey in networkKeys)
         {
-            rows.Add(new ComposeReviewRow(
-                service.Name,
-                "network",
-                ComposeReviewOutcome.Blocked,
-                $"Project network '{networkName}' requires engine support for network creation and attachments."));
-            return;
-        }
+            var hasConfig = desired.Networks.TryGetValue(networkKey, out var networkConfig);
+            var external = hasConfig && networkConfig!.External;
+            var networkName = hasConfig
+                ? ComposeResourceNaming.Network(desired.ProjectName, networkConfig!)
+                : ComposeResourceNaming.Network(desired.ProjectName, networkKey);
+            if (external)
+            {
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    "network",
+                    ComposeReviewOutcome.Supported,
+                    $"Service will join external network '{networkName}' by its declared name; it is never created or removed."));
+                continue;
+            }
 
-        var status = !inventory.NetworksAvailable
-            ? "inventory unavailable"
-            : inventory.Networks.Any(network => string.Equals(network.Name, networkName, StringComparison.OrdinalIgnoreCase))
-                ? "existing"
-                : "will be created";
-        var message = $"Service will join project network '{networkName}' ({status}).";
-        var outcome = ComposeReviewOutcome.Supported;
-        if (!capabilities.Supports(WslcCapabilityNames.NetworkLabels))
-        {
-            outcome = ComposeReviewOutcome.Approximated;
-            message = $"Service will join project network '{networkName}' ({status}); network labels are not supported by this engine, so ownership is tracked by name.";
-        }
+            if (!capabilities.Supports(WslcCapabilityNames.Network)
+                || !capabilities.Supports(WslcCapabilityNames.NetworkCreate))
+            {
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    "network",
+                    ComposeReviewOutcome.Blocked,
+                    $"Project network '{networkName}' requires engine support for network creation and attachments."));
+                continue;
+            }
 
-        rows.Add(new ComposeReviewRow(service.Name, "network", outcome, message));
+            var status = !inventory.NetworksAvailable
+                ? "inventory unavailable"
+                : inventory.Networks.Any(network => string.Equals(network.Name, networkName, StringComparison.OrdinalIgnoreCase))
+                    ? "existing"
+                    : "will be created";
+            var message = $"Service will join project network '{networkName}' ({status}).";
+            var outcome = ComposeReviewOutcome.Supported;
+            if (!capabilities.Supports(WslcCapabilityNames.NetworkLabels))
+            {
+                outcome = ComposeReviewOutcome.Approximated;
+                message = $"Service will join project network '{networkName}' ({status}); network labels are not supported by this engine, so ownership is tracked by name.";
+            }
+
+            rows.Add(new ComposeReviewRow(service.Name, "network", outcome, message));
+        }
     }
 
-    private static bool IsOwnedContainer(ContainerCardData container, string projectName, string serviceName) =>
+    private static string ResolveVolumeName(ComposeDesiredConfiguration desired, string source) =>
+        desired.Volumes.TryGetValue(source, out var config)
+            ? ComposeResourceNaming.Volume(desired.ProjectName, config)
+            : ComposeResourceNaming.Volume(desired.ProjectName, source);
+
+    private static bool IsOwnedByProject(ContainerCardData container, string projectName) =>
         container.Labels is not null
         && container.Labels.TryGetValue(ComposeLabels.Project, out var owner)
         && string.Equals(owner, projectName, StringComparison.Ordinal)
+        && container.Labels.TryGetValue(ComposeLabels.Managed, out var managed)
+        && string.Equals(managed, ComposeLabels.ManagedValue, StringComparison.Ordinal);
+
+    private static bool IsOwnedContainer(ContainerCardData container, string projectName, string serviceName) =>
+        IsOwnedByProject(container, projectName)
+        && container.Labels is not null
         && container.Labels.TryGetValue(ComposeLabels.Service, out var service)
         && string.Equals(service, serviceName, StringComparison.Ordinal);
 

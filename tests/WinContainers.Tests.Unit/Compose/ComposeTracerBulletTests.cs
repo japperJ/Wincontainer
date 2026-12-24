@@ -465,8 +465,8 @@ public sealed class ComposeTracerBulletTests : IDisposable
     private sealed class RecordingDriver : IWslcDriver
     {
         private readonly List<FakeContainer> _containers = [];
-        private readonly HashSet<string> _networks = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _volumes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _networks = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _volumes = new(StringComparer.Ordinal);
 
         public List<string> AllCalls { get; } = [];
         public List<string> MutatingCalls { get; } = [];
@@ -479,8 +479,8 @@ public sealed class ComposeTracerBulletTests : IDisposable
         public List<string> RemovedVolumes { get; } = [];
         public string? RunContainerError { get; set; }
         public string ImagesJson { get; set; } = "[]";
-        public IReadOnlyCollection<string> RemainingNetworks => _networks;
-        public IReadOnlyCollection<string> RemainingVolumes => _volumes;
+        public IReadOnlyCollection<string> RemainingNetworks => _networks.Keys;
+        public IReadOnlyCollection<string> RemainingVolumes => _volumes.Keys;
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("wslc 3.0.5.0");
@@ -541,7 +541,11 @@ public sealed class ComposeTracerBulletTests : IDisposable
         public Task<string> GetVolumesAsync(CancellationToken ct)
         {
             AllCalls.Add("volumes");
-            var json = System.Text.Json.JsonSerializer.Serialize(_volumes.Select(name => new { Name = name }));
+            var json = System.Text.Json.JsonSerializer.Serialize(_volumes.Select(pair => new
+            {
+                Name = pair.Key,
+                Labels = string.Join(",", pair.Value.Select(label => $"{label.Key}={label.Value}"))
+            }));
             return Task.FromResult(json);
         }
 
@@ -552,7 +556,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
         {
             MutatingCalls.Add($"volume {name}");
             VolumeCreates.Add(new ResourceCreateCall(name, labels));
-            _volumes.Add(name);
+            _volumes[name] = labels;
             return Task.FromResult($"created {name}");
         }
 
@@ -569,7 +573,11 @@ public sealed class ComposeTracerBulletTests : IDisposable
         public Task<string> GetNetworksAsync(CancellationToken ct)
         {
             AllCalls.Add("networks");
-            var json = System.Text.Json.JsonSerializer.Serialize(_networks.Select(name => new { Name = name }));
+            var json = System.Text.Json.JsonSerializer.Serialize(_networks.Select(pair => new
+            {
+                Name = pair.Key,
+                Labels = string.Join(",", pair.Value.Select(label => $"{label.Key}={label.Value}"))
+            }));
             return Task.FromResult(json);
         }
 
@@ -582,7 +590,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
         {
             MutatingCalls.Add($"network {name}");
             NetworkCreates.Add(new ResourceCreateCall(name, labels));
-            _networks.Add(name);
+            _networks[name] = labels;
             return Task.FromResult($"created {name}");
         }
 

@@ -8,6 +8,8 @@ namespace WinContainers.Runtime.Compose;
 /// Compose review/apply façade. Reviews are read-only and value-free, bound to project-scoped,
 /// single-use, expiring tokens. Apply consumes the token atomically, re-plans against fresh
 /// capability, inventory, config, and image evidence, and rejects drift before any mutation.
+/// Stop, Down, and Remove operate from durable ownership labels and stay available even when
+/// the saved Desired Configuration is blocked or its source file can no longer be parsed.
 /// </summary>
 public sealed class ComposeProjectService(
     ComposeProjectStore store,
@@ -33,7 +35,7 @@ public sealed class ComposeProjectService(
         };
         store.Save(project);
 
-        var review = await CreateReviewAsync(desired, ct);
+        var review = await CreateReviewAsync(project, ct);
         var summary = new ComposeProjectSummary(
             desired.ProjectName,
             desired.SourcePath,
@@ -46,7 +48,7 @@ public sealed class ComposeProjectService(
     {
         ct.ThrowIfCancellationRequested();
         var project = store.Get(projectName);
-        return project is null ? null : await CreateReviewAsync(project.Desired, ct);
+        return project is null ? null : await CreateReviewAsync(project, ct);
     }
 
     public async Task<ComposeApplyOutcome> ApplyAsync(
@@ -60,6 +62,8 @@ public sealed class ComposeProjectService(
         {
             ComposeOperation.Up => await ApplyUpAsync(projectName, reviewToken, ct),
             ComposeOperation.Down => await ApplyDownAsync(projectName, reviewToken, ct),
+            ComposeOperation.Stop => await StopAsync(projectName, ct),
+            ComposeOperation.Remove => await RemoveAsync(projectName, ct),
             _ => ComposeApplyOutcome.Refused(
                 projectName,
                 operation,
@@ -93,13 +97,244 @@ public sealed class ComposeProjectService(
             .ToList();
     }
 
+    public async Task<ComposeApplyOutcome> StopAsync(string projectName, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var project = store.Get(projectName);
+        var desired = project?.Desired;
+
+        var containersOutput = await driver.GetContainersAsync(ct);
+        if (IsRuntimeError(containersOutput))
+            return FailRuntime(projectName, desired, ComposeOperation.Stop, containersOutput, [], []);
+
+        var containers = WslcContainerParser.ParseContainers(containersOutput);
+        var ownedContainers = containers
+            .Where(container => IsOwnedBy(container.Labels, projectName))
+            .OrderBy(container => container.Name, StringComparer.Ordinal)
+            .ToList();
+        if (project is null && ownedContainers.Count == 0)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Stop,
+                "project_not_found",
+                "Compose Project was not found.");
+        }
+
+        var serviceOutcomes = new List<ComposeServiceOutcome>();
+        var handledServices = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var container in ownedContainers)
+        {
+            var serviceName = ResolveServiceName(container);
+            handledServices.Add(serviceName);
+            if (!WslcContainerParser.IsRunningStatus(container.Status))
+            {
+                serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "stop", "already_stopped", container.Id));
+                continue;
+            }
+
+            var stopResult = await driver.StopContainerAsync(container.Id, ct);
+            if (IsRuntimeError(stopResult))
+            {
+                serviceOutcomes.Add(new ComposeServiceOutcome(
+                    serviceName,
+                    "stop",
+                    "failed",
+                    container.Id,
+                    ComposeRedaction.Redact(stopResult, desired)));
+                return FailRuntime(projectName, desired, ComposeOperation.Stop, stopResult, [], serviceOutcomes);
+            }
+
+            serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "stop", "stopped", container.Id));
+        }
+
+        if (desired is not null)
+        {
+            foreach (var serviceName in desired.Services.Keys.OrderBy(name => name, StringComparer.Ordinal))
+            {
+                if (!handledServices.Contains(serviceName))
+                    serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "stop", "missing"));
+            }
+        }
+
+        return new ComposeApplyOutcome
+        {
+            ProjectName = projectName,
+            Operation = ComposeOperation.Stop,
+            Success = true,
+            Services = serviceOutcomes
+        };
+    }
+
+    public async Task<ComposeApplyOutcome> RemoveAsync(string projectName, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var project = store.Get(projectName);
+        var desired = project?.Desired;
+
+        var containersOutput = await driver.GetContainersAsync(ct);
+        if (IsRuntimeError(containersOutput))
+            return FailRuntime(projectName, desired, ComposeOperation.Remove, containersOutput, [], []);
+        var containers = WslcContainerParser.ParseContainers(containersOutput);
+
+        var networksOutput = await driver.GetNetworksAsync(ct);
+        if (IsRuntimeError(networksOutput))
+            return FailRuntime(projectName, desired, ComposeOperation.Remove, networksOutput, [], []);
+        var networks = WslcResourceParser.ParseNetworks(networksOutput);
+
+        var volumesOutput = await driver.GetVolumesAsync(ct);
+        if (IsRuntimeError(volumesOutput))
+            return FailRuntime(projectName, desired, ComposeOperation.Remove, volumesOutput, [], []);
+        var volumes = WslcResourceParser.ParseVolumes(volumesOutput);
+
+        var externalNetworks = ExternalNetworkNames(desired);
+        var externalVolumes = ExternalVolumeNames(desired);
+
+        var ownedContainers = containers
+            .Where(container => IsOwnedBy(container.Labels, projectName))
+            .OrderBy(container => container.Name, StringComparer.Ordinal)
+            .ToList();
+        var ownedNetworks = networks
+            .Where(network => IsOwnedBy(network.Labels, projectName, "network")
+                && !externalNetworks.Contains(network.Name))
+            .OrderBy(network => network.Name, StringComparer.Ordinal)
+            .ToList();
+        var ownedVolumes = volumes
+            .Where(volume => IsOwnedBy(volume.Labels, projectName, "volume")
+                && !externalVolumes.Contains(volume.Name))
+            .OrderBy(volume => volume.Name, StringComparer.Ordinal)
+            .ToList();
+
+        if (project is null && ownedContainers.Count == 0 && ownedNetworks.Count == 0 && ownedVolumes.Count == 0)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Remove,
+                "project_not_found",
+                "Compose Project was not found.");
+        }
+
+        var serviceOutcomes = new List<ComposeServiceOutcome>();
+        var removedServices = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var container in ownedContainers)
+        {
+            var removeResult = await driver.RemoveContainerAsync(container.Id, force: true, ct);
+            var serviceName = ResolveServiceName(container);
+            if (IsRuntimeError(removeResult))
+            {
+                serviceOutcomes.Add(new ComposeServiceOutcome(
+                    serviceName,
+                    "remove",
+                    "failed",
+                    container.Id,
+                    ComposeRedaction.Redact(removeResult, desired)));
+                return FailRuntime(projectName, desired, ComposeOperation.Remove, removeResult, [], serviceOutcomes);
+            }
+
+            removedServices.Add(serviceName);
+            serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "removed", "removed", container.Id));
+        }
+
+        foreach (var network in ownedNetworks)
+        {
+            var removeResult = await driver.RemoveNetworkAsync(network.Name, ct);
+            if (IsRuntimeError(removeResult))
+            {
+                return FailRuntime(
+                    projectName,
+                    desired,
+                    ComposeOperation.Remove,
+                    removeResult,
+                    [],
+                    serviceOutcomes,
+                    retained: ownedNetworks.Select(entry => $"network:{entry.Name}")
+                        .Concat(ownedVolumes.Select(entry => $"volume:{entry.Name}"))
+                        .ToList());
+            }
+        }
+
+        foreach (var volume in ownedVolumes)
+        {
+            var removeResult = await driver.RemoveVolumeAsync(volume.Name, ct);
+            if (IsRuntimeError(removeResult))
+            {
+                return FailRuntime(
+                    projectName,
+                    desired,
+                    ComposeOperation.Remove,
+                    removeResult,
+                    [],
+                    serviceOutcomes,
+                    retained: ownedVolumes.Select(entry => $"volume:{entry.Name}").ToList());
+            }
+        }
+
+        if (desired is not null)
+        {
+            foreach (var serviceName in desired.Services.Keys.OrderBy(name => name, StringComparer.Ordinal))
+            {
+                if (!removedServices.Contains(serviceName))
+                    serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "remove", "missing"));
+            }
+        }
+
+        if (project is not null)
+            store.Delete(projectName);
+
+        return new ComposeApplyOutcome
+        {
+            ProjectName = projectName,
+            Operation = ComposeOperation.Remove,
+            Success = true,
+            Services = serviceOutcomes
+        };
+    }
+
     private async Task<ComposeApplyOutcome> ApplyDownAsync(
         string projectName,
         string? reviewToken,
         CancellationToken ct)
     {
         var project = store.Get(projectName);
-        if (project is null)
+        var desired = project?.Desired;
+        var blockedOrInvalid = desired is null
+            || desired.Services.Count == 0
+            || desired.ReviewRows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked);
+        if (project is not null && !blockedOrInvalid && !string.IsNullOrWhiteSpace(reviewToken))
+        {
+            var inventory = await CollectInventoryAsync(ct);
+            var consumed = reviewStore.Consume(
+                reviewToken,
+                desired!.ProjectName,
+                desired.ConfigHash,
+                inventory.InventoryFingerprint,
+                inventory.ImageFingerprint);
+            if (!consumed.IsConsumed)
+                return RefusalForConsumeStatus(projectName, ComposeOperation.Down, consumed.Status);
+        }
+
+        var containersOutput = await driver.GetContainersAsync(ct);
+        if (IsRuntimeError(containersOutput))
+            return FailRuntime(projectName, desired, ComposeOperation.Down, containersOutput, [], []);
+        var containers = WslcContainerParser.ParseContainers(containersOutput);
+
+        var networksOutput = await driver.GetNetworksAsync(ct);
+        if (IsRuntimeError(networksOutput))
+            return FailRuntime(projectName, desired, ComposeOperation.Down, networksOutput, [], []);
+        var networks = WslcResourceParser.ParseNetworks(networksOutput);
+
+        var externalNetworks = ExternalNetworkNames(desired);
+        var projectContainers = containers
+            .Where(container => IsOwnedBy(container.Labels, projectName))
+            .OrderBy(container => container.Name, StringComparer.Ordinal)
+            .ToList();
+        var ownedNetworks = networks
+            .Where(network => IsOwnedBy(network.Labels, projectName, "network")
+                && !externalNetworks.Contains(network.Name))
+            .OrderBy(network => network.Name, StringComparer.Ordinal)
+            .ToList();
+
+        if (project is null && projectContainers.Count == 0 && ownedNetworks.Count == 0)
         {
             return ComposeApplyOutcome.Refused(
                 projectName,
@@ -108,28 +343,7 @@ public sealed class ComposeProjectService(
                 "Compose Project was not found.");
         }
 
-        var desired = project.Desired;
-        var inventory = await CollectInventoryAsync(ct);
-        var consumed = reviewStore.Consume(
-            reviewToken ?? string.Empty,
-            desired.ProjectName,
-            desired.ConfigHash,
-            inventory.InventoryFingerprint,
-            inventory.ImageFingerprint);
-        if (!consumed.IsConsumed)
-            return RefusalForConsumeStatus(projectName, ComposeOperation.Down, consumed.Status);
-
         var serviceOutcomes = new List<ComposeServiceOutcome>();
-        if (!inventory.ContainersAvailable || !inventory.NetworksAvailable)
-        {
-            return FailRuntime(project, ComposeOperation.Down, inventory.ErrorOutput, [], serviceOutcomes);
-        }
-
-        var projectContainers = inventory.Containers.Where(container =>
-            container.Labels is not null
-            && container.Labels.TryGetValue(ComposeLabels.Project, out var owner)
-            && string.Equals(owner, desired.ProjectName, StringComparison.Ordinal)).ToList();
-
         var removedByService = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var container in projectContainers)
         {
@@ -142,7 +356,7 @@ public sealed class ComposeProjectService(
                     "failed",
                     container.Id,
                     ComposeRedaction.Redact(removeResult, desired)));
-                return FailRuntime(project, ComposeOperation.Down, removeResult, [], serviceOutcomes);
+                return FailRuntime(projectName, desired, ComposeOperation.Down, removeResult, [], serviceOutcomes);
             }
 
             var serviceName = ResolveServiceName(container);
@@ -150,51 +364,48 @@ public sealed class ComposeProjectService(
             serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "removed", "removed", container.Id));
         }
 
-        foreach (var serviceName in desired.Services.Keys.OrderBy(name => name, StringComparer.Ordinal))
+        if (desired is not null)
         {
-            if (!removedByService.ContainsKey(serviceName))
-                serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "remove", "missing"));
+            foreach (var serviceName in desired.Services.Keys.OrderBy(name => name, StringComparer.Ordinal))
+            {
+                if (!removedByService.ContainsKey(serviceName))
+                    serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "remove", "missing"));
+            }
         }
 
-        var existingNetworks = inventory.Networks
-            .Select(network => network.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var networkCandidates = (project.Applied?.CreatedNetworks ?? [])
-            .Concat([ComposeResourceNaming.DefaultNetwork(desired.ProjectName)])
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
         var removedNetworks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var networkName in networkCandidates)
+        foreach (var network in ownedNetworks)
         {
-            if (!existingNetworks.Contains(networkName))
-                continue;
-            var removeResult = await driver.RemoveNetworkAsync(networkName, ct);
+            var removeResult = await driver.RemoveNetworkAsync(network.Name, ct);
             if (IsRuntimeError(removeResult))
-                return FailRuntime(project, ComposeOperation.Down, removeResult, [], serviceOutcomes);
-            removedNetworks.Add(networkName);
+                return FailRuntime(projectName, desired, ComposeOperation.Down, removeResult, [], serviceOutcomes);
+            removedNetworks.Add(network.Name);
         }
 
-        var preservedVolumes = (project.Applied?.CreatedVolumes ?? [])
+        var preservedVolumes = (project?.Applied?.CreatedVolumes ?? [])
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var remainingNetworks = (project.Applied?.CreatedNetworks ?? [])
-            .Where(network => !removedNetworks.Contains(network))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var now = timeProvider.GetUtcNow();
-        var updatedApplied = new ComposeAppliedSnapshot
+        if (project is not null)
         {
-            ConfigHash = desired.ConfigHash,
-            Services = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal),
-            CreatedNetworks = remainingNetworks,
-            CreatedVolumes = preservedVolumes,
-            AppliedAt = now
-        };
-        store.Save(project with { Applied = updatedApplied, UpdatedAt = now });
+            var remainingNetworks = (project.Applied?.CreatedNetworks ?? [])
+                .Where(network => !removedNetworks.Contains(network))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var now = timeProvider.GetUtcNow();
+            var updatedApplied = new ComposeAppliedSnapshot
+            {
+                ConfigHash = desired!.ConfigHash,
+                Services = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal),
+                CreatedNetworks = remainingNetworks,
+                CreatedVolumes = preservedVolumes,
+                AppliedAt = now
+            };
+            store.Save(project with { Applied = updatedApplied, UpdatedAt = now });
+        }
 
         return new ComposeApplyOutcome
         {
-            ProjectName = desired.ProjectName,
+            ProjectName = projectName,
             Operation = ComposeOperation.Down,
             Success = true,
             Services = serviceOutcomes,
@@ -277,6 +488,16 @@ public sealed class ComposeProjectService(
         }
 
         var desired = project.Desired;
+        // blocked configurations must not consume or depend on a review token: they simply refuse.
+        if (desired.ReviewRows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked))
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Up,
+                "blocked_configuration",
+                "The Compose Project has blocked settings and cannot be applied.");
+        }
+
         var inventory = await CollectInventoryAsync(ct);
         var capabilities = await ProbeCapabilitiesSafeAsync(ct);
         var consumed = reviewStore.Consume(
@@ -287,6 +508,19 @@ public sealed class ComposeProjectService(
             inventory.ImageFingerprint);
         if (!consumed.IsConsumed)
             return RefusalForConsumeStatus(projectName, ComposeOperation.Up, consumed.Status);
+
+        // Whole-graph preflight: any fixed container_name collision with an unowned container
+        // blocks the apply before a single network, volume, or container is mutated.
+        var containers = inventory.Containers;
+        var conflict = FindContainerNameConflict(desired, containers);
+        if (conflict is not null)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Up,
+                "container_name_conflict",
+                conflict);
+        }
 
         // Re-plan against fresh capability and inventory evidence before any mutation.
         var freshPlan = ComposeReviewPlanner.Build(desired, capabilities, inventory);
@@ -307,9 +541,21 @@ public sealed class ComposeProjectService(
         var existingNetworks = inventory.Networks
             .Select(network => network.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var networkName = ComposeResourceNaming.DefaultNetwork(desired.ProjectName);
-        if (!existingNetworks.Contains(networkName))
+
+        var requiredNetworkKeys = desired.Services.Values
+            .Select(ServiceNetworkKey)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToList();
+        foreach (var networkKey in requiredNetworkKeys)
         {
+            if (desired.Networks.TryGetValue(networkKey, out var networkConfig) && networkConfig.External)
+                continue;
+
+            var networkName = ResolveNetworkName(desired, networkKey);
+            if (existingNetworks.Contains(networkName))
+                continue;
+
             var networkResult = capabilities.Supports(WslcCapabilityNames.NetworkLabels)
                 ? await driver.CreateNetworkAsync(
                     networkName,
@@ -317,7 +563,7 @@ public sealed class ComposeProjectService(
                     ct)
                 : await driver.CreateNetworkAsync(networkName, ct);
             if (IsRuntimeError(networkResult))
-                return FailRuntime(project, ComposeOperation.Up, networkResult, createdResources, serviceOutcomes);
+                return FailRuntime(projectName, desired, ComposeOperation.Up, networkResult, createdResources, serviceOutcomes);
             createdResources.Add($"network:{networkName}");
             createdNetworkNames.Add(networkName);
         }
@@ -335,7 +581,10 @@ public sealed class ComposeProjectService(
 
         foreach (var source in namedVolumeSources)
         {
-            var volumeName = ComposeResourceNaming.Volume(desired.ProjectName, source);
+            if (desired.Volumes.TryGetValue(source, out var volumeConfig) && volumeConfig.External)
+                continue;
+
+            var volumeName = ResolveVolumeName(desired, source);
             if (existingVolumes.Contains(volumeName))
                 continue;
 
@@ -346,13 +595,13 @@ public sealed class ComposeProjectService(
                     ct)
                 : await driver.CreateVolumeAsync(volumeName, ct);
             if (IsRuntimeError(volumeResult))
-                return FailRuntime(project, ComposeOperation.Up, volumeResult, createdResources, serviceOutcomes);
+                return FailRuntime(projectName, desired, ComposeOperation.Up, volumeResult, createdResources, serviceOutcomes);
             createdResources.Add($"volume:{volumeName}");
             createdVolumeNames.Add(volumeName);
         }
 
         var images = inventory.Images;
-        var containers = inventory.Containers;
+
         var now = timeProvider.GetUtcNow();
         var snapshots = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal);
 
@@ -389,7 +638,8 @@ public sealed class ComposeProjectService(
                     null,
                     "Service image is missing."));
                 return FailRuntime(
-                    project,
+                    projectName,
+                    desired,
                     ComposeOperation.Up,
                     "Service image is missing.",
                     createdResources,
@@ -407,11 +657,11 @@ public sealed class ComposeProjectService(
                         "failed",
                         null,
                         ComposeRedaction.Redact(pullResult, desired)));
-                    return FailRuntime(project, ComposeOperation.Up, pullResult, createdResources, serviceOutcomes);
+                    return FailRuntime(projectName, desired, ComposeOperation.Up, pullResult, createdResources, serviceOutcomes);
                 }
             }
 
-            var spec = BuildRunSpec(desired, service, networkName);
+            var spec = BuildRunSpec(desired, service);
             var runResult = await driver.RunContainerAsync(spec, ct);
             if (IsRuntimeError(runResult))
             {
@@ -421,7 +671,7 @@ public sealed class ComposeProjectService(
                     "failed",
                     null,
                     ComposeRedaction.Redact(runResult, desired)));
-                return FailRuntime(project, ComposeOperation.Up, runResult, createdResources, serviceOutcomes);
+                return FailRuntime(projectName, desired, ComposeOperation.Up, runResult, createdResources, serviceOutcomes);
             }
 
             var containerId = string.IsNullOrWhiteSpace(runResult) ? null : runResult.Trim();
@@ -462,21 +712,23 @@ public sealed class ComposeProjectService(
         };
     }
 
-    private ComposeApplyOutcome FailRuntime(
-        ComposeProject project,
+    private static ComposeApplyOutcome FailRuntime(
+        string projectName,
+        ComposeDesiredConfiguration? desired,
         ComposeOperation operation,
         string rawError,
         List<string> createdResources,
-        List<ComposeServiceOutcome> serviceOutcomes) => new()
+        List<ComposeServiceOutcome> serviceOutcomes,
+        List<string>? retained = null) => new()
         {
-            ProjectName = project.Desired.ProjectName,
+            ProjectName = projectName,
             Operation = operation,
             Success = false,
             FailureReason = "runtime_error",
-            Message = ComposeRedaction.Redact(rawError, project.Desired),
+            Message = ComposeRedaction.Redact(rawError, desired),
             Services = serviceOutcomes.ToList(),
             CreatedResources = createdResources.ToList(),
-            RetainedResources = createdResources.ToList()
+            RetainedResources = (retained ?? createdResources).ToList()
         };
 
     private static ComposeApplyOutcome RefusalForConsumeStatus(
@@ -503,7 +755,7 @@ public sealed class ComposeProjectService(
                 projectName,
                 operation,
                 "inventory_drift",
-                "Runtime inventory changed after the review. Request a new Compatibility Review."),
+                "Runtime container, volume, or network inventory changed after the review. Request a new Compatibility Review."),
             ComposeReviewConsumeStatus.ImageDrift => ComposeApplyOutcome.Refused(
                 projectName,
                 operation,
@@ -518,13 +770,12 @@ public sealed class ComposeProjectService(
 
     private static ContainerRunSpec BuildRunSpec(
         ComposeDesiredConfiguration desired,
-        ComposeServiceConfig service,
-        string networkName)
+        ComposeServiceConfig service)
     {
         var volumes = service.Volumes.Select(volume =>
         {
             var source = volume.IsNamedVolume
-                ? ComposeResourceNaming.Volume(desired.ProjectName, volume.Source)
+                ? ResolveVolumeName(desired, volume.Source)
                 : volume.Source;
             return string.IsNullOrWhiteSpace(volume.Mode)
                 ? $"{source}:{volume.Target}"
@@ -539,11 +790,11 @@ public sealed class ComposeProjectService(
         return new ContainerRunSpec
         {
             Image = service.Image,
-            Name = service.ContainerName ?? ComposeResourceNaming.DefaultContainer(desired.ProjectName, service.Name),
+            Name = EffectiveContainerName(desired.ProjectName, service),
             Ports = service.Ports.ToList(),
             Volumes = volumes,
             Environment = environment,
-            Network = networkName,
+            Network = ResolveServiceNetworkName(desired, service),
             Labels = ComposeLabels.ForContainer(desired.ProjectName, service.Name, desired.ConfigHash)
         };
     }
@@ -589,10 +840,9 @@ public sealed class ComposeProjectService(
             || trimmed.StartsWith("Error response", StringComparison.Ordinal);
     }
 
-    private async Task<ComposeReview> CreateReviewAsync(
-        ComposeDesiredConfiguration desired,
-        CancellationToken ct)
+    private async Task<ComposeReview> CreateReviewAsync(ComposeProject project, CancellationToken ct)
     {
+        var desired = project.Desired;
         var capabilities = await ProbeCapabilitiesSafeAsync(ct);
         var inventory = await CollectInventoryAsync(ct);
         var plan = ComposeReviewPlanner.Build(desired, capabilities, inventory);
@@ -677,5 +927,133 @@ public sealed class ComposeProjectService(
         {
             return (ex.Message, false);
         }
+    }
+
+    private static IEnumerable<ComposeReviewRow> BuildPreflightRows(
+        ComposeDesiredConfiguration desired,
+        IReadOnlyList<ContainerCardData> containers)
+    {
+        var duplicateNames = desired.Services.Values
+            .GroupBy(service => EffectiveContainerName(desired.ProjectName, service), StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (var service in desired.Services.Values.OrderBy(service => service.Name, StringComparer.Ordinal))
+        {
+            var containerName = EffectiveContainerName(desired.ProjectName, service);
+            if (duplicateNames.Contains(containerName))
+            {
+                yield return new ComposeReviewRow(
+                    service.Name,
+                    "container_name",
+                    ComposeReviewOutcome.Blocked,
+                    $"Container name '{containerName}' is declared by more than one service in this Compose Project.");
+                continue;
+            }
+
+            var existing = containers.FirstOrDefault(container =>
+                string.Equals(container.Name.TrimStart('/'), containerName, StringComparison.Ordinal));
+            if (existing is null)
+                continue;
+
+            if (!IsOwnedBy(existing.Labels, desired.ProjectName))
+            {
+                yield return new ComposeReviewRow(
+                    service.Name,
+                    "container_name",
+                    ComposeReviewOutcome.Blocked,
+                    $"Container name '{containerName}' is already used by a container not owned by this Compose Project.");
+                continue;
+            }
+
+            if (existing.Labels is not null
+                && existing.Labels.TryGetValue(ComposeLabels.Service, out var existingService)
+                && !string.Equals(existingService, service.Name, StringComparison.Ordinal))
+            {
+                yield return new ComposeReviewRow(
+                    service.Name,
+                    "container_name",
+                    ComposeReviewOutcome.Blocked,
+                    $"Container name '{containerName}' is already used by another service in this Compose Project.");
+            }
+        }
+    }
+
+    private static string? FindContainerNameConflict(
+        ComposeDesiredConfiguration desired,
+        IReadOnlyList<ContainerCardData> containers)
+    {
+        var row = BuildPreflightRows(desired, containers)
+            .FirstOrDefault(candidate => candidate.Outcome == ComposeReviewOutcome.Blocked);
+        return row?.Message;
+    }
+
+    private static string EffectiveContainerName(string projectName, ComposeServiceConfig service) =>
+        service.ContainerName ?? ComposeResourceNaming.DefaultContainer(projectName, service.Name);
+
+    private static string ServiceNetworkKey(ComposeServiceConfig service) =>
+        service.Networks.Count == 0 ? ComposeResourceNaming.DefaultNetworkKey : service.Networks[0];
+
+    private static string ResolveServiceNetworkName(ComposeDesiredConfiguration desired, ComposeServiceConfig service) =>
+        ResolveNetworkName(desired, ServiceNetworkKey(service));
+
+    private static string ResolveNetworkName(ComposeDesiredConfiguration desired, string networkKey)
+    {
+        if (desired.Networks.TryGetValue(networkKey, out var config))
+            return ComposeResourceNaming.Network(desired.ProjectName, config);
+        return string.Equals(networkKey, ComposeResourceNaming.DefaultNetworkKey, StringComparison.Ordinal)
+            ? ComposeResourceNaming.DefaultNetwork(desired.ProjectName)
+            : ComposeResourceNaming.Network(desired.ProjectName, networkKey);
+    }
+
+    private static string ResolveVolumeName(ComposeDesiredConfiguration desired, string source) =>
+        desired.Volumes.TryGetValue(source, out var config)
+            ? ComposeResourceNaming.Volume(desired.ProjectName, config)
+            : ComposeResourceNaming.Volume(desired.ProjectName, source);
+
+    private static HashSet<string> ExternalNetworkNames(ComposeDesiredConfiguration? desired) =>
+        desired is null
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : desired.Networks.Values
+                .Where(network => network.External)
+                .Select(network => network.RuntimeName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static HashSet<string> ExternalVolumeNames(ComposeDesiredConfiguration? desired) =>
+        desired is null
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : desired.Volumes.Values
+                .Where(volume => volume.External)
+                .Select(volume => volume.RuntimeName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsOwnedBy(
+        IReadOnlyDictionary<string, string>? labels,
+        string projectName,
+        string? resourceType = null)
+    {
+        if (labels is null)
+            return false;
+        if (!labels.TryGetValue(ComposeLabels.Project, out var owner)
+            || !string.Equals(owner, projectName, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!labels.TryGetValue(ComposeLabels.Managed, out var managed)
+            || !string.Equals(managed, ComposeLabels.ManagedValue, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (resourceType is not null
+            && labels.TryGetValue(ComposeLabels.Resource, out var resource)
+            && !string.Equals(resource, resourceType, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return true;
     }
 }
