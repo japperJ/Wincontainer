@@ -1,0 +1,5 @@
+services:
+  web:
+    image: [unterminated
+    environment:
+      SECRET: fixture-malformed-secret-do-not-leak
