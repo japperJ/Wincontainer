@@ -202,7 +202,7 @@ public sealed class StacksViewModel : ViewModelBase
 
     private void Log(string message, ServiceLogLevel level = ServiceLogLevel.Info)
     {
-        Log(message, level);
+        _output.Write(message, level);
         App.WriteDiagnosticLog(message);
     }
 
