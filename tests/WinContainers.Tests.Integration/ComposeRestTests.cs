@@ -119,6 +119,21 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             using var downDoc = JsonDocument.Parse(downBody);
             downDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(downBody);
 
+            const string editedYaml = """
+                name: demo
+                services:
+                  web:
+                    image: nginx:1.27
+                """;
+            using var updateResponse = await client.PutAsJsonAsync(
+                "/api/compose/projects/demo",
+                new { yaml = editedYaml });
+            updateResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var updateBody = await updateResponse.Content.ReadAsStringAsync();
+            updateBody.Should().NotContain(SecretValue);
+            using var updateDoc = JsonDocument.Parse(updateBody);
+            updateDoc.RootElement.GetProperty("project").GetProperty("projectName").GetString().Should().Be("demo");
+
             driver.RemovedContainers.Should().Contain("id-demo-web");
             driver.RemovedNetworks.Should().Equal("demo_default");
             driver.RemovedVolumes.Should().BeEmpty();

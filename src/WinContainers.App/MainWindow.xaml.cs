@@ -476,7 +476,7 @@ public sealed partial class MainWindow : Window
 
         Type pageType = tag switch
         {
-            "Dashboard" or "Overview" or "Containers" or "Images" or "CreateContainer" or "TemplateCatalog" or "Compose" or "Volumes" or "Networks" => typeof(DashboardPage),
+            "Dashboard" or "Overview" or "Containers" or "Images" or "CreateContainer" or "TemplateCatalog" or "Stacks" or "Volumes" or "Networks" => typeof(DashboardPage),
             "AI" => typeof(AiPage),
             "Terminal" => typeof(TerminalPage),
             "Settings" => typeof(SettingsPage),
@@ -523,7 +523,7 @@ public sealed partial class MainWindow : Window
         => tag switch
         {
             "Dashboard" or "Overview" => "Overview",
-            "Containers" or "Images" or "CreateContainer" or "TemplateCatalog" or "Compose" or "Volumes" or "Networks" => tag,
+            "Containers" or "Images" or "CreateContainer" or "TemplateCatalog" or "Stacks" or "Volumes" or "Networks" => tag,
             _ => "Overview"
         };
 

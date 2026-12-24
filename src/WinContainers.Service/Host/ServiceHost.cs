@@ -479,6 +479,40 @@ public static class ServiceHost
             }
         });
 
+        app.MapPut("/api/compose/projects/{name}", async (
+            string name,
+            ComposeImportRequestDto request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var files = request.Files is { Count: > 0 }
+                ? request.Files
+                : request.ComposeFiles ?? [];
+            if (string.IsNullOrWhiteSpace(request.Yaml)
+                && string.IsNullOrWhiteSpace(request.SourcePath)
+                && files.Count == 0)
+            {
+                return Results.BadRequest(new { error = "The Compose YAML is required." });
+            }
+
+            try
+            {
+                var result = await compose.ImportAsync(
+                    new ComposeImportRequest(request.Yaml ?? string.Empty, name, request.SourcePath)
+                    {
+                        Files = files,
+                        MergeFiles = request.MergeFiles ?? [],
+                        Environment = request.Environment
+                    },
+                    ct);
+                return Results.Ok(result);
+            }
+            catch (ComposeParseException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         app.MapGet("/api/compose/projects", async (
             IComposeProjectService compose,
             CancellationToken ct) =>

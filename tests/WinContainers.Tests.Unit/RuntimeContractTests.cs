@@ -1831,6 +1831,36 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void StacksUi_ShouldReplaceComposeNavigationAndExposeReviewedLifecycleActions()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src/WinContainers.App"));
+        var navigation = File.ReadAllText(Path.Combine(root, "MainWindow.xaml"));
+        var dashboard = File.ReadAllText(Path.Combine(root, "Pages/DashboardPage.xaml"));
+        var stacks = File.ReadAllText(Path.Combine(root, "Pages/StacksControl.xaml"));
+        var codeBehind = File.ReadAllText(Path.Combine(root, "Pages/StacksControl.xaml.cs"));
+
+        navigation.Should().Contain("Content=\"Stacks\" Tag=\"Stacks\"");
+        navigation.Should().NotContain("Content=\"Compose\" Tag=\"Compose\"");
+        dashboard.Should().Contain("<local:StacksControl");
+        stacks.Should().Contain("Import YAML");
+        stacks.Should().Contain("Up").And.Contain("Restart").And.Contain("Stop").And.Contain("Down").And.Contain("Remove");
+        codeBehind.Should().Contain("ReviewAsync");
+        codeBehind.Should().Contain("ReviewToken");
+        codeBehind.Should().Contain("ReviewAndApplyAsync");
+    }
+
+    [Fact]
+    public void ContainersUi_ShouldRecognizeWincontainerComposeOwnershipLabel()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Models/ContainerViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("wincontainer.compose.project");
+    }
+
+    [Fact]
     public void SettingsPage_ShouldShowTheAiEnableToggleAndCollapseProviderConfiguration()
     {
         var xamlPath = Path.GetFullPath(Path.Combine(
@@ -2256,7 +2286,7 @@ public class RuntimeContractTests
         var dashboard = File.ReadAllText(dashboardPath);
         var mainWindowCode = File.ReadAllText(mainWindowCodePath);
 
-        foreach (var tag in new[] { "Containers", "Images", "CreateContainer", "TemplateCatalog", "Compose", "Volumes", "Networks" })
+        foreach (var tag in new[] { "Containers", "Images", "CreateContainer", "TemplateCatalog", "Stacks", "Volumes", "Networks" })
         {
             mainWindow.Should().Contain($"Tag=\"{tag}\"");
             mainWindowCode.Should().Contain($"\"{tag}\"");

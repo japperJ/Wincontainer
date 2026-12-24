@@ -44,7 +44,7 @@ public sealed partial class DashboardPage : Page
         ImagesContent.Visibility = Visibility.Collapsed;
         QuickActionsContent.Visibility = Visibility.Collapsed;
         TemplateCatalogContent.Visibility = Visibility.Collapsed;
-        ComposeContent.Visibility = Visibility.Collapsed;
+        StacksContent.Visibility = Visibility.Collapsed;
         VolumesContent.Visibility = Visibility.Collapsed;
         NetworksContent.Visibility = Visibility.Collapsed;
         DetailContent.Visibility = Visibility.Collapsed;
@@ -66,7 +66,7 @@ public sealed partial class DashboardPage : Page
                 case "Images": ImagesContent.Visibility = Visibility.Visible; break;
                 case "CreateContainer": QuickActionsContent.Visibility = Visibility.Visible; break;
                 case "TemplateCatalog": TemplateCatalogContent.Visibility = Visibility.Visible; break;
-                case "Compose": ComposeContent.Visibility = Visibility.Visible; break;
+                case "Stacks": StacksContent.Visibility = Visibility.Visible; break;
                 case "Volumes": VolumesContent.Visibility = Visibility.Visible; break;
                 case "Networks": NetworksContent.Visibility = Visibility.Visible; break;
             }

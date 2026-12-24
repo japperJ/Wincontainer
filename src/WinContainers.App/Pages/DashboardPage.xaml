@@ -51,7 +51,7 @@
                 <local:ImagesPage x:Name="ImagesContent" Visibility="Collapsed" />
                 <local:QuickActionsControl x:Name="QuickActionsContent" Visibility="Collapsed" />
                 <local:TemplateCatalogControl x:Name="TemplateCatalogContent" Visibility="Collapsed" />
-                <local:ComposeControl x:Name="ComposeContent" Visibility="Collapsed" />
+                <local:StacksControl x:Name="StacksContent" Visibility="Collapsed" />
                 <local:ResourcesControl x:Name="VolumesContent" Visibility="Collapsed" ResourceType="Volumes" />
                 <local:ResourcesControl x:Name="NetworksContent" Visibility="Collapsed" ResourceType="Networks" />
                 <ContentControl x:Name="DetailContent" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
