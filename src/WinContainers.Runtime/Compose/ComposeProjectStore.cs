@@ -219,6 +219,18 @@ public sealed class ComposeProjectStore
                         Name = entry.Key,
                         Aliases = entry.Value.Aliases.ToList()
                     }).ToList(),
+                Secrets = service.Secrets.Select(secret => new MountDocument
+                {
+                    Source = secret.Source,
+                    ProtectedTarget = _protector.Protect(secret.Target),
+                    Mode = secret.Mode
+                }).ToList(),
+                Configs = service.Configs.Select(config => new MountDocument
+                {
+                    Source = config.Source,
+                    ProtectedTarget = _protector.Protect(config.Target),
+                    Mode = config.Mode
+                }).ToList(),
                 Healthcheck = service.Healthcheck is { } healthcheck
                     ? new HealthcheckDocument
                     {
@@ -256,6 +268,20 @@ public sealed class ComposeProjectStore
                     Name = volume.Name,
                     External = volume.External,
                     RuntimeNameOverride = volume.RuntimeNameOverride
+                }).ToList(),
+            Secrets = desired.Secrets.Values
+                .OrderBy(secret => secret.Name, StringComparer.Ordinal)
+                .Select(secret => new ProtectedValueDocument
+                {
+                    Name = secret.Name,
+                    ProtectedValue = _protector.Protect(secret.Value)
+                }).ToList(),
+            Configs = desired.Configs.Values
+                .OrderBy(config => config.Name, StringComparer.Ordinal)
+                .Select(config => new ProtectedValueDocument
+                {
+                    Name = config.Name,
+                    ProtectedValue = _protector.Protect(config.Content)
                 }).ToList(),
             ReviewRows = desired.ReviewRows.Select(row => new RowDocument
             {
@@ -296,6 +322,24 @@ public sealed class ComposeProjectStore
     private ComposeProject ToProject(ProjectDocument document)
     {
         var services = new Dictionary<string, ComposeServiceConfig>(StringComparer.Ordinal);
+        var secrets = (document.Desired.Secrets ?? [])
+            .ToDictionary(
+                secret => secret.Name,
+                secret => new ComposeSecretConfig
+                {
+                    Name = secret.Name,
+                    Value = _protector.Unprotect(secret.ProtectedValue)
+                },
+                StringComparer.Ordinal);
+        var configs = (document.Desired.Configs ?? [])
+            .ToDictionary(
+                config => config.Name,
+                config => new ComposeConfigConfig
+                {
+                    Name = config.Name,
+                    Content = _protector.Unprotect(config.ProtectedValue)
+                },
+                StringComparer.Ordinal);
         foreach (var service in document.Desired.Services ?? [])
         {
             Dictionary<string, string> environment;
@@ -377,6 +421,18 @@ public sealed class ComposeProjectStore
                 EnvFiles = service.EnvFiles?.ToList() ?? [],
                 DependsOn = dependsOn,
                 Networks = serviceNetworks,
+                Secrets = service.Secrets?.Select(secret => new ComposeSecretMount
+                {
+                    Source = secret.Source,
+                    Target = UnprotectTarget(secret),
+                    Mode = secret.Mode
+                }).ToList() ?? [],
+                Configs = service.Configs?.Select(config => new ComposeConfigMount
+                {
+                    Source = config.Source,
+                    Target = UnprotectTarget(config),
+                    Mode = config.Mode
+                }).ToList() ?? [],
                 Healthcheck = healthcheck,
                 HasBuild = service.HasBuild
             };
@@ -412,6 +468,8 @@ public sealed class ComposeProjectStore
             Services = services,
             Networks = networks,
             Volumes = volumes,
+            Secrets = secrets,
+            Configs = configs,
             ReviewRows = document.Desired.ReviewRows?.Select(row => new ComposeReviewRow(
                 row.Service,
                 row.Setting,
@@ -515,6 +573,8 @@ public sealed class ComposeProjectStore
         public List<ServiceDocument>? Services { get; set; } = [];
         public List<DeclaredNetworkDocument>? Networks { get; set; } = [];
         public List<DeclaredVolumeDocument>? Volumes { get; set; } = [];
+        public List<ProtectedValueDocument>? Secrets { get; set; } = [];
+        public List<ProtectedValueDocument>? Configs { get; set; } = [];
         public List<RowDocument>? ReviewRows { get; set; } = [];
     }
 
@@ -553,6 +613,8 @@ public sealed class ComposeProjectStore
         public List<string>? EnvFiles { get; set; } = [];
         public List<DependencyDocument>? DependsOn { get; set; } = [];
         public List<NetworkDocument>? Networks { get; set; } = [];
+        public List<MountDocument>? Secrets { get; set; } = [];
+        public List<MountDocument>? Configs { get; set; } = [];
         public HealthcheckDocument? Healthcheck { get; set; }
         public bool HasBuild { get; set; }
         public string? ProtectedEnvironment { get; set; }
@@ -587,6 +649,25 @@ public sealed class ComposeProjectStore
         public string? Mode { get; set; }
         public bool IsNamedVolume { get; set; }
         public bool IsTmpfs { get; set; }
+    }
+
+    private string UnprotectTarget(MountDocument mount) =>
+        !string.IsNullOrEmpty(mount.ProtectedTarget)
+            ? _protector.Unprotect(mount.ProtectedTarget)
+            : mount.Target ?? string.Empty;
+
+    private sealed class MountDocument
+    {
+        public string Source { get; set; } = string.Empty;
+        public string? ProtectedTarget { get; set; }
+        public string? Target { get; set; }
+        public string? Mode { get; set; }
+    }
+
+    private sealed class ProtectedValueDocument
+    {
+        public string Name { get; set; } = string.Empty;
+        public string ProtectedValue { get; set; } = string.Empty;
     }
 
     private sealed class DeployResourcesDocument

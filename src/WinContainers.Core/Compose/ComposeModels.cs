@@ -101,6 +101,37 @@ public sealed record ComposeVolumeMount
     public bool IsTmpfs { get; init; }
 }
 
+/// <summary>A value-backed top-level Compose secret. The value is intentionally not part of
+/// any review or outcome contract; it is only available to the local protected store and the
+/// staging projection while a project is being applied.</summary>
+public sealed record ComposeSecretConfig
+{
+    public required string Name { get; init; }
+    public required string Value { get; init; }
+}
+
+/// <summary>A value-backed top-level Compose config. Both file and inline content are normalized
+/// to content before persistence so the source path is never retained in the project document.</summary>
+public sealed record ComposeConfigConfig
+{
+    public required string Name { get; init; }
+    public required string Content { get; init; }
+}
+
+public sealed record ComposeSecretMount
+{
+    public required string Source { get; init; }
+    public required string Target { get; init; }
+    public string? Mode { get; init; }
+}
+
+public sealed record ComposeConfigMount
+{
+    public required string Source { get; init; }
+    public required string Target { get; init; }
+    public string? Mode { get; init; }
+}
+
 public sealed record ComposeServiceNetwork
 {
     public IReadOnlyList<string> Aliases { get; init; } = [];
@@ -134,6 +165,8 @@ public sealed record ComposeServiceConfig
         new Dictionary<string, string>(StringComparer.Ordinal);
     public IReadOnlyList<string> Profiles { get; init; } = [];
     public IReadOnlyList<string> EnvFiles { get; init; } = [];
+    public IReadOnlyList<ComposeSecretMount> Secrets { get; init; } = [];
+    public IReadOnlyList<ComposeConfigMount> Configs { get; init; } = [];
     public IReadOnlyDictionary<string, string> DependsOn { get; init; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, ComposeServiceNetwork> Networks { get; init; } =
@@ -198,6 +231,10 @@ public sealed record ComposeDesiredConfiguration
         new Dictionary<string, ComposeNetworkConfig>(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, ComposeVolumeConfig> Volumes { get; init; } =
         new Dictionary<string, ComposeVolumeConfig>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, ComposeSecretConfig> Secrets { get; init; } =
+        new Dictionary<string, ComposeSecretConfig>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, ComposeConfigConfig> Configs { get; init; } =
+        new Dictionary<string, ComposeConfigConfig>(StringComparer.Ordinal);
     public string ConfigHash { get; init; } = string.Empty;
     public IReadOnlyList<ComposeReviewRow> ReviewRows { get; init; } = [];
 }

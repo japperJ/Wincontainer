@@ -681,6 +681,30 @@ internal static class ComposeReviewPlanner
                     ? "Service labels will be applied to the container."
                     : "Service labels require engine support for container labels."));
         }
+
+        if (service.Secrets.Count > 0)
+        {
+            var names = string.Join(", ", service.Secrets.Select(secret => secret.Source)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal));
+            rows.Add(new ComposeReviewRow(
+                service.Name,
+                "secrets",
+                ComposeReviewOutcome.Supported,
+                $"{service.Secrets.Count} secret mount(s) will be staged and bind-mounted read-only: {names}."));
+        }
+
+        if (service.Configs.Count > 0)
+        {
+            var names = string.Join(", ", service.Configs.Select(config => config.Source)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal));
+            rows.Add(new ComposeReviewRow(
+                service.Name,
+                "configs",
+                ComposeReviewOutcome.Supported,
+                $"{service.Configs.Count} config mount(s) will be staged and bind-mounted read-only: {names}."));
+        }
     }
 
     private static string ResolveVolumeName(ComposeDesiredConfiguration desired, string source) =>

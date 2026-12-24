@@ -44,6 +44,18 @@ public static class ComposeConfigurationHasher
                         .Select(entry => new { name = entry.Key, value = entry.Value }),
                     profiles = pair.Value.Profiles.OrderBy(profile => profile, StringComparer.Ordinal),
                     envFiles = pair.Value.EnvFiles,
+                    secrets = pair.Value.Secrets.Select(secret => new
+                    {
+                        source = secret.Source,
+                        target = secret.Target,
+                        mode = secret.Mode
+                    }),
+                    configs = pair.Value.Configs.Select(config => new
+                    {
+                        source = config.Source,
+                        target = config.Target,
+                        mode = config.Mode
+                    }),
                     hasBuild = pair.Value.HasBuild,
                     dependsOn = pair.Value.DependsOn
                         .OrderBy(entry => entry.Key, StringComparer.Ordinal)
@@ -94,7 +106,13 @@ public static class ComposeConfigurationHasher
                     name = volume.Name,
                     external = volume.External,
                     runtimeName = volume.RuntimeNameOverride
-                })
+                }),
+            secrets = desired.Secrets.Values
+                .OrderBy(secret => secret.Name, StringComparer.Ordinal)
+                .Select(secret => new { name = secret.Name, value = secret.Value }),
+            configs = desired.Configs.Values
+                .OrderBy(config => config.Name, StringComparer.Ordinal)
+                .Select(config => new { name = config.Name, content = config.Content })
         };
 
         return Hash(canonical);
@@ -105,6 +123,17 @@ public static class ComposeConfigurationHasher
     /// Snapshot. Only the changed service differs, so unrelated services are kept on <c>up</c>.
     /// </summary>
     public static string ComputeService(ComposeServiceConfig service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        return ComputeService(service, desired: null);
+    }
+
+    /// <summary>
+    /// Per-service fingerprint including the referenced top-level secret/config values when the
+    /// Desired Configuration is available. Rotating a secret or config recreates only the
+    /// services that mount it.
+    /// </summary>
+    public static string ComputeService(ComposeServiceConfig service, ComposeDesiredConfiguration? desired)
     {
         ArgumentNullException.ThrowIfNull(service);
 
@@ -127,6 +156,32 @@ public static class ComposeConfigurationHasher
                 .Select(entry => new { name = entry.Key, value = entry.Value }),
             profiles = service.Profiles,
             envFiles = service.EnvFiles,
+            secrets = service.Secrets,
+            configs = service.Configs,
+            secretValues = service.Secrets
+                .OrderBy(mount => mount.Source, StringComparer.Ordinal)
+                .ThenBy(mount => mount.Target, StringComparer.Ordinal)
+                .Select(mount => new
+                {
+                    source = mount.Source,
+                    target = mount.Target,
+                    mode = mount.Mode,
+                    value = desired is not null && desired.Secrets.TryGetValue(mount.Source, out var secretDefinition)
+                        ? secretDefinition.Value
+                        : null
+                }),
+            configValues = service.Configs
+                .OrderBy(mount => mount.Source, StringComparer.Ordinal)
+                .ThenBy(mount => mount.Target, StringComparer.Ordinal)
+                .Select(mount => new
+                {
+                    source = mount.Source,
+                    target = mount.Target,
+                    mode = mount.Mode,
+                    content = desired is not null && desired.Configs.TryGetValue(mount.Source, out var configDefinition)
+                        ? configDefinition.Content
+                        : null
+                }),
             dependsOn = service.DependsOn.OrderBy(entry => entry.Key, StringComparer.Ordinal),
             networks = service.Networks.OrderBy(entry => entry.Key, StringComparer.Ordinal)
                 .Select(entry => new { name = entry.Key, aliases = entry.Value.Aliases }),

@@ -481,7 +481,7 @@ public static class ComposeReconciliationPlanner
         ContainerCardData existing,
         ImageIdentityEvidence? identity)
     {
-        var desiredFingerprint = ComposeConfigurationHasher.ComputeService(service);
+        var desiredFingerprint = ComposeConfigurationHasher.ComputeService(service, context.Desired);
         if (appliedService is null)
         {
             var labelHash = existing.Labels?.GetValueOrDefault(ComposeLabels.ConfigHash);

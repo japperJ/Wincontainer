@@ -35,10 +35,15 @@ public sealed class ComposeTracerBulletTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_directory))
+        if (!Directory.Exists(_directory))
+            return;
+        foreach (var file in Directory.EnumerateFiles(_directory, "*", SearchOption.AllDirectories))
         {
-            Directory.Delete(_directory, recursive: true);
+            var attributes = File.GetAttributes(file);
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
         }
+        Directory.Delete(_directory, recursive: true);
     }
 
     [Fact]
@@ -739,6 +744,397 @@ public sealed class ComposeTracerBulletTests : IDisposable
         changed.ConfigHash.Should().NotBe(first.ConfigHash);
     }
 
+    [Fact]
+    public async Task TopLevelSecretsAndConfigs_StageVerifiedReadOnlyFilesMountThemAndRedactValues()
+    {
+        const string fileSecretSentinel = "file-secret-sentinel-237-distinctive";
+        const string envSecretSentinel = "env-secret-sentinel-237-distinctive";
+        const string inlineConfigSentinel = "inline-config-sentinel-237-distinctive";
+        const string fileConfigSentinel = "file-config-sentinel-237-distinctive";
+        const string secretTargetSentinel = "/run/secrets/target-sentinel-237";
+        const string configTargetSentinel = "/etc/target-sentinel-237";
+
+        Directory.CreateDirectory(_directory);
+        var secretPath = Path.Combine(_directory, "db-password.txt");
+        File.WriteAllText(secretPath, fileSecretSentinel);
+        var fileConfigPath = Path.Combine(_directory, "app-file.conf");
+        File.WriteAllText(fileConfigPath, fileConfigSentinel);
+        var sourcePath = Path.Combine(_directory, "docker-compose.yml");
+        const string yaml = """
+            name: secretdemo
+            secrets:
+              db_password:
+                file: ./db-password.txt
+            configs:
+              app_config:
+                content: |
+                  inline-config-sentinel-237-distinctive
+                  second-config-line
+              file_config:
+                file: ./app-file.conf
+            services:
+              web:
+                image: nginx:alpine
+                environment:
+                  API_TOKEN: env-secret-sentinel-237-distinctive
+                secrets:
+                  - source: db_password
+                    target: /run/secrets/target-sentinel-237
+                configs:
+                  - source: app_config
+                    target: /etc/target-sentinel-237
+                  - source: file_config
+                    target: /etc/file-config.conf
+              worker:
+                image: busybox:latest
+                secrets:
+                  - db_password
+                configs:
+                  - file_config
+            """;
+        var harness = new Harness(_directory);
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: sourcePath));
+
+        imported.Review.CanApply.Should().BeTrue();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "secrets" && row.Outcome == ComposeReviewOutcome.Supported);
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "configs" && row.Outcome == ComposeReviewOutcome.Supported);
+        var storedProject = harness.Store.Get("secretdemo")!;
+        storedProject.Desired.Secrets["db_password"].Value.Should().Be(fileSecretSentinel);
+        storedProject.Desired.Configs["app_config"].Content.Should().Contain(inlineConfigSentinel);
+        storedProject.Desired.Configs["file_config"].Content.Should().Be(fileConfigSentinel);
+
+        var storedText = File.ReadAllText(harness.Store.GetFilePath());
+        var reviewJson = System.Text.Json.JsonSerializer.Serialize(imported.Review);
+        foreach (var sentinel in new[]
+                 {
+                     fileSecretSentinel,
+                     envSecretSentinel,
+                     inlineConfigSentinel,
+                     fileConfigSentinel,
+                     secretTargetSentinel,
+                     configTargetSentinel
+                 })
+        {
+            storedText.Should().NotContain(sentinel);
+            reviewJson.Should().NotContain(sentinel);
+        }
+        harness.Protector.ProtectCalls.Should().Contain(fileSecretSentinel);
+        harness.Protector.ProtectCalls.Should().Contain(call => call.Contains(inlineConfigSentinel, StringComparison.Ordinal));
+
+        var up = await harness.Service.ApplyAsync("secretdemo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        up.Success.Should().BeTrue(up.Message);
+        up.CreatedResources.Should().NotContain(resource => resource.StartsWith("staging:", StringComparison.Ordinal));
+        var webRun = harness.Driver.RunSpecs.Single(spec => spec.Name == "secretdemo_web");
+        var workerRun = harness.Driver.RunSpecs.Single(spec => spec.Name == "secretdemo_worker");
+        var secretMount = webRun.Volumes.Single(volume => volume.EndsWith($"{secretTargetSentinel}:ro", StringComparison.Ordinal));
+        var inlineMount = webRun.Volumes.Single(volume => volume.EndsWith($"{configTargetSentinel}:ro", StringComparison.Ordinal));
+        var fileConfigMount = webRun.Volumes.Single(volume => volume.EndsWith("/etc/file-config.conf:ro", StringComparison.Ordinal));
+        var defaultSecretMount = workerRun.Volumes.Single(volume => volume.EndsWith("/run/secrets/db_password:ro", StringComparison.Ordinal));
+        var defaultConfigMount = workerRun.Volumes.Single(volume => volume.EndsWith("/file_config:ro", StringComparison.Ordinal));
+
+        var secretSource = StagedSource(secretMount, secretTargetSentinel);
+        var inlineSource = StagedSource(inlineMount, configTargetSentinel);
+        var fileConfigSource = StagedSource(fileConfigMount, "/etc/file-config.conf");
+        secretSource.Should().StartWith(Path.Combine(_directory, "compose-staging", "secretdemo"));
+        File.ReadAllText(secretSource).Should().Be(fileSecretSentinel);
+        File.ReadAllText(inlineSource).Should().Contain(inlineConfigSentinel);
+        File.ReadAllText(fileConfigSource).Should().Be(fileConfigSentinel);
+        (File.GetAttributes(secretSource) & FileAttributes.ReadOnly).Should().NotBe(0);
+        (File.GetAttributes(inlineSource) & FileAttributes.ReadOnly).Should().NotBe(0);
+        StagedSource(defaultSecretMount, "/run/secrets/db_password").Should().Be(secretSource);
+        StagedSource(defaultConfigMount, "/file_config").Should().Be(fileConfigSource);
+
+        var outcomeJson = System.Text.Json.JsonSerializer.Serialize(up);
+        foreach (var sentinel in new[]
+                 {
+                     fileSecretSentinel,
+                     envSecretSentinel,
+                     inlineConfigSentinel,
+                     fileConfigSentinel,
+                     secretTargetSentinel,
+                     configTargetSentinel
+                 })
+        {
+            outcomeJson.Should().NotContain(sentinel);
+        }
+
+        // Re-applying the same read-only staging directory must remain idempotent.
+        var secondReview = await harness.Service.ReviewAsync("secretdemo");
+        var secondUp = await harness.Service.ApplyAsync("secretdemo", ComposeOperation.Up, secondReview!.ReviewToken);
+        secondUp.Success.Should().BeTrue(secondUp.Message);
+        harness.Driver.RunSpecs.Should().HaveCount(2);
+        File.ReadAllText(secretSource).Should().Be(fileSecretSentinel);
+
+        var downReview = await harness.Service.ReviewAsync("secretdemo");
+        var down = await harness.Service.ApplyAsync("secretdemo", ComposeOperation.Down, downReview!.ReviewToken);
+
+        down.Success.Should().BeTrue(down.Message);
+        Directory.Exists(Path.Combine(_directory, "compose-staging", "secretdemo")).Should().BeFalse();
+        File.Exists(secretSource).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ApplyUp_WhenStagingFails_RefusesBeforeRuntimeMutationWithSafeMessage()
+    {
+        const string secretSentinel = "staging-failure-secret-sentinel-237";
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: stagefail
+            configs:
+              inline_cfg:
+                content: staging-failure-secret-sentinel-237
+            services:
+              web:
+                image: nginx:alpine
+                configs:
+                  - inline_cfg
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        Directory.CreateDirectory(_directory);
+        var blockingFile = Path.Combine(_directory, "compose-staging");
+        File.WriteAllText(blockingFile, "not a directory");
+
+        var outcome = await harness.Service.ApplyAsync("stagefail", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("staging_failed");
+        outcome.Message.Should().NotContain(secretSentinel);
+        System.Text.Json.JsonSerializer.Serialize(outcome).Should().NotContain(secretSentinel);
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Driver.RunSpecs.Should().BeEmpty();
+        harness.Store.Get("stagefail")!.Applied.Should().BeNull();
+        outcome.RetainedResources.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyUp_WhenRuntimeFailsAfterStaging_ReportsRetainedStagingCandidateHonestly()
+    {
+        const string secretSentinel = "runtime-staging-secret-237";
+        const string targetSentinel = "/etc/runtime-target-237";
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: stageretain
+            configs:
+              inline_cfg:
+                content: runtime-staging-secret-237
+            services:
+              web:
+                image: nginx:alpine
+                configs:
+                  - source: inline_cfg
+                    target: /etc/runtime-target-237
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        harness.Driver.RunContainerError =
+            $"wslc error (1): failed with {secretSentinel} at {targetSentinel}";
+
+        var outcome = await harness.Service.ApplyAsync("stageretain", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("runtime_error");
+        outcome.RetainedResources.Should().Contain("staging:stageretain");
+        outcome.Message.Should().NotContain(secretSentinel);
+        outcome.Message.Should().NotContain(targetSentinel);
+        System.Text.Json.JsonSerializer.Serialize(outcome).Should().NotContain(secretSentinel);
+        outcome.Services.Should().Contain(service => service.Error != null && !service.Error.Contains(secretSentinel));
+        Directory.Exists(Path.Combine(_directory, "compose-staging", "stageretain")).Should().BeTrue();
+        var stagedFile = Directory.GetFiles(
+            Path.Combine(_directory, "compose-staging", "stageretain"),
+            "*",
+            SearchOption.AllDirectories).Single();
+        File.ReadAllText(stagedFile).Should().Be(secretSentinel);
+        File.SetAttributes(stagedFile, File.GetAttributes(stagedFile) & ~FileAttributes.ReadOnly);
+    }
+
+    [Fact]
+    public async Task ApplyDown_WhenStagingCleanupFails_ReportsRetainedCandidateAndAllowsRetry()
+    {
+        const string secretSentinel = "cleanup-secret-sentinel-237";
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: cleanupfail
+            configs:
+              inline_cfg:
+                content: cleanup-secret-sentinel-237
+            services:
+              web:
+                image: nginx:alpine
+                configs:
+                  - source: inline_cfg
+                    target: /etc/cleanup-237
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var up = await harness.Service.ApplyAsync("cleanupfail", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        var stagedFile = Directory.GetFiles(
+            Path.Combine(_directory, "compose-staging", "cleanupfail"),
+            "*",
+            SearchOption.AllDirectories).Single();
+
+        using (var hold = new FileStream(stagedFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var downReview = await harness.Service.ReviewAsync("cleanupfail");
+            var down = await harness.Service.ApplyAsync("cleanupfail", ComposeOperation.Down, downReview!.ReviewToken);
+
+            down.Success.Should().BeFalse();
+            down.FailureReason.Should().Be("staging_cleanup_failed");
+            down.RetainedResources.Should().Contain("staging:cleanupfail");
+            down.Message.Should().Contain("retained");
+            System.Text.Json.JsonSerializer.Serialize(down).Should().NotContain(secretSentinel);
+            Directory.Exists(Path.Combine(_directory, "compose-staging", "cleanupfail")).Should().BeTrue();
+        }
+
+        var retryReview = await harness.Service.ReviewAsync("cleanupfail");
+        var retry = await harness.Service.ApplyAsync("cleanupfail", ComposeOperation.Down, retryReview!.ReviewToken);
+
+        retry.Success.Should().BeTrue(retry.Message);
+        Directory.Exists(Path.Combine(_directory, "compose-staging", "cleanupfail")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task RemoveAsync_WhenContainerRemovalFails_ReportsRetainedStagingCandidateAndRetryCleansIt()
+    {
+        const string secretSentinel = "remove-failure-secret-237";
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: removefail
+            configs:
+              inline_cfg:
+                content: remove-failure-secret-237
+            services:
+              web:
+                image: nginx:alpine
+                configs:
+                  - source: inline_cfg
+                    target: /etc/remove-237
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var up = await harness.Service.ApplyAsync("removefail", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        harness.Driver.RemoveContainerError = $"wslc error (1): failed with {secretSentinel}";
+
+        var outcome = await harness.Service.RemoveAsync("removefail");
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("runtime_error");
+        outcome.RetainedResources.Should().Contain("staging:removefail");
+        outcome.Message.Should().NotContain(secretSentinel);
+        System.Text.Json.JsonSerializer.Serialize(outcome).Should().NotContain(secretSentinel);
+        Directory.Exists(Path.Combine(_directory, "compose-staging", "removefail")).Should().BeTrue();
+        harness.Store.Get("removefail").Should().NotBeNull();
+
+        harness.Driver.RemoveContainerError = null;
+        var retry = await harness.Service.RemoveAsync("removefail");
+
+        retry.Success.Should().BeTrue(retry.Message);
+        Directory.Exists(Path.Combine(_directory, "compose-staging", "removefail")).Should().BeFalse();
+        harness.Store.Get("removefail").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ApplyUp_WhenTopLevelSecretValueChanges_RecreatesMountingServiceAndStagesNewValue()
+    {
+        const string firstValue = "rotation-secret-first-237";
+        const string secondValue = "rotation-secret-second-237";
+        Directory.CreateDirectory(_directory);
+        var secretPath = Path.Combine(_directory, "rotating-secret.txt");
+        File.WriteAllText(secretPath, firstValue);
+        var sourcePath = Path.Combine(_directory, "docker-compose.yml");
+        const string yaml = """
+            name: rotation
+            secrets:
+              api_key:
+                file: ./rotating-secret.txt
+            services:
+              web:
+                image: nginx:alpine
+                secrets:
+                  - api_key
+            """;
+        var harness = new Harness(_directory);
+        var firstImport = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: sourcePath));
+        var firstUp = await harness.Service.ApplyAsync("rotation", ComposeOperation.Up, firstImport.Review.ReviewToken);
+        firstUp.Success.Should().BeTrue(firstUp.Message);
+        var firstRun = harness.Driver.RunSpecs.Should().ContainSingle().Subject;
+        var firstMount = firstRun.Volumes.Single();
+        var firstStaged = StagedSource(firstMount, "/run/secrets/api_key");
+        File.ReadAllText(firstStaged).Should().Be(firstValue);
+
+        File.WriteAllText(secretPath, secondValue);
+        var secondImport = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: sourcePath));
+        secondImport.Project.ConfigHash.Should().NotBe(firstImport.Project.ConfigHash);
+        var secondUp = await harness.Service.ApplyAsync("rotation", ComposeOperation.Up, secondImport.Review.ReviewToken);
+
+        secondUp.Success.Should().BeTrue(secondUp.Message);
+        harness.Driver.RemovedContainers.Should().Contain("id-rotation_web");
+        harness.Driver.RunSpecs.Should().HaveCount(2);
+        var secondStaged = StagedSource(harness.Driver.RunSpecs[1].Volumes.Single(), "/run/secrets/api_key");
+        secondStaged.Should().NotBe(firstStaged);
+        File.ReadAllText(secondStaged).Should().Be(secondValue);
+
+        var downReview = await harness.Service.ReviewAsync("rotation");
+        var down = await harness.Service.ApplyAsync("rotation", ComposeOperation.Down, downReview!.ReviewToken);
+        down.Success.Should().BeTrue(down.Message);
+        Directory.Exists(Path.Combine(_directory, "compose-staging", "rotation")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void ComposeRedaction_ScrubsSecretConfigValuesAndMountTargets()
+    {
+        const string secretSentinel = "redact-secret-237";
+        const string configSentinel = "redact-config-237";
+        const string targetSentinel = "/run/secrets/redact-target-237";
+        var desired = new ComposeDesiredConfiguration
+        {
+            ProjectName = "redaction",
+            Services = new Dictionary<string, ComposeServiceConfig>(StringComparer.Ordinal)
+            {
+                ["web"] = new()
+                {
+                    Name = "web",
+                    Image = "nginx:alpine",
+                    Secrets =
+                    [
+                        new ComposeSecretMount
+                        {
+                            Source = "db_password",
+                            Target = targetSentinel
+                        }
+                    ]
+                }
+            },
+            Secrets = new Dictionary<string, ComposeSecretConfig>(StringComparer.Ordinal)
+            {
+                ["db_password"] = new() { Name = "db_password", Value = secretSentinel }
+            },
+            Configs = new Dictionary<string, ComposeConfigConfig>(StringComparer.Ordinal)
+            {
+                ["app_config"] = new() { Name = "app_config", Content = configSentinel }
+            }
+        };
+
+        var redacted = ComposeRedaction.Redact(
+            $"failed db_password={secretSentinel} app_config={configSentinel} target={targetSentinel}",
+            desired);
+
+        redacted.Should().NotContain(secretSentinel);
+        redacted.Should().NotContain(configSentinel);
+        redacted.Should().NotContain(targetSentinel);
+        redacted.Should().Contain("db_password");
+        redacted.Should().Contain(ComposeRedaction.Placeholder);
+    }
+
+    private static string StagedSource(string volume, string target)
+    {
+        var suffix = $":{target}:ro";
+        volume.Should().EndWith(suffix);
+        return volume[..^suffix.Length];
+    }
+
     private sealed class Harness
     {
         public Harness(string directory)
@@ -807,6 +1203,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
         public List<string> RemovedNetworks { get; } = [];
         public List<string> RemovedVolumes { get; } = [];
         public string? RunContainerError { get; set; }
+        public string? RemoveContainerError { get; set; }
         public string ImagesJson { get; set; } = "[]";
         public IReadOnlyCollection<string> RemainingNetworks => _networks.Keys;
         public IReadOnlyCollection<string> RemainingVolumes => _volumes.Keys;
@@ -851,6 +1248,8 @@ public sealed class ComposeTracerBulletTests : IDisposable
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
         {
             MutatingCalls.Add($"rm {id}");
+            if (RemoveContainerError is not null)
+                return Task.FromResult(RemoveContainerError);
             RemovedContainers.Add(id);
             _containers.RemoveAll(container =>
                 string.Equals(container.Id, id, StringComparison.Ordinal)
