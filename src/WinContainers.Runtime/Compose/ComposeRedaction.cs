@@ -33,6 +33,30 @@ public static class ComposeRedaction
                     if (volume.Target.Length >= 2)
                         secrets.Add(volume.Target);
                 }
+
+                foreach (var secretMount in service.Secrets)
+                {
+                    if (secretMount.Target.Length >= 2)
+                        secrets.Add(secretMount.Target);
+                }
+
+                foreach (var configMount in service.Configs)
+                {
+                    if (configMount.Target.Length >= 2)
+                        secrets.Add(configMount.Target);
+                }
+            }
+
+            foreach (var secret in desired.Secrets.Values)
+            {
+                if (!string.IsNullOrEmpty(secret.Value))
+                    secrets.Add(secret.Value);
+            }
+
+            foreach (var config in desired.Configs.Values)
+            {
+                if (!string.IsNullOrEmpty(config.Content))
+                    secrets.Add(config.Content);
             }
         }
 

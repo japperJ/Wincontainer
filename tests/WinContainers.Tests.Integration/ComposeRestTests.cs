@@ -745,6 +745,215 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         }
     }
 
+    [Fact]
+    public async Task ComposeTopLevelSecretsAndConfigs_ShouldStageReadOnlyAndRedactRestAndMcpSurfaces()
+    {
+        const string fileSecretSentinel = "http-file-secret-sentinel-237";
+        const string envSecretSentinel = "http-env-secret-sentinel-237";
+        const string inlineConfigSentinel = "http-inline-config-sentinel-237";
+        const string fileConfigSentinel = "http-file-config-sentinel-237";
+        const string secretTargetSentinel = "/run/secrets/http-target-sentinel-237";
+        const string configTargetSentinel = "/etc/http-target-sentinel-237";
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-secret-rest-tests", Guid.NewGuid().ToString("N"));
+        var projectDirectory = Path.Combine(tempDirectory, "source");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "db-password.txt"), fileSecretSentinel);
+        File.WriteAllText(Path.Combine(projectDirectory, "app-file.conf"), fileConfigSentinel);
+        var store = new ComposeProjectStore(Path.Combine(tempDirectory, "store"), new Base64Protector());
+        var driver = new ComposeRestDriver();
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+        var yaml = $$"""
+            name: secretrest
+            secrets:
+              db_password:
+                file: ./db-password.txt
+            configs:
+              inline_cfg:
+                content: {{inlineConfigSentinel}}
+              file_cfg:
+                file: ./app-file.conf
+            services:
+              web:
+                image: nginx:alpine
+                environment:
+                  API_TOKEN: {{envSecretSentinel}}
+                secrets:
+                  - source: db_password
+                    target: {{secretTargetSentinel}}
+                configs:
+                  - source: inline_cfg
+                    target: {{configTargetSentinel}}
+                  - source: file_cfg
+                    target: /etc/app-file.conf
+            """;
+        var sentinels = new[]
+        {
+            fileSecretSentinel,
+            envSecretSentinel,
+            inlineConfigSentinel,
+            fileConfigSentinel,
+            secretTargetSentinel,
+            configTargetSentinel
+        };
+
+        try
+        {
+            await WithHostAsync(driver, store, clock, async client =>
+            {
+                using var importResponse = await client.PostAsJsonAsync(
+                    "/api/compose/projects",
+                    new
+                    {
+                        yaml,
+                        sourcePath = Path.Combine(projectDirectory, "docker-compose.yml")
+                    });
+                importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+                var importBody = await importResponse.Content.ReadAsStringAsync();
+                foreach (var sentinel in sentinels)
+                    importBody.Should().NotContain(sentinel);
+                using var importDoc = JsonDocument.Parse(importBody);
+                var upToken = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+
+                using var upResponse = await client.PostAsJsonAsync(
+                    "/api/compose/projects/secretrest/up",
+                    new { reviewToken = upToken });
+                upResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+                var upBody = await upResponse.Content.ReadAsStringAsync();
+                foreach (var sentinel in sentinels)
+                    upBody.Should().NotContain(sentinel);
+
+                var run = driver.RunSpecs.Should().ContainSingle().Subject;
+                var secretMount = run.Volumes.Single(volume => volume.EndsWith($"{secretTargetSentinel}:ro", StringComparison.Ordinal));
+                var inlineMount = run.Volumes.Single(volume => volume.EndsWith($"{configTargetSentinel}:ro", StringComparison.Ordinal));
+                var fileConfigMount = run.Volumes.Single(volume => volume.EndsWith("/etc/app-file.conf:ro", StringComparison.Ordinal));
+                var secretSource = StagedSource(secretMount, secretTargetSentinel);
+                var inlineSource = StagedSource(inlineMount, configTargetSentinel);
+                var fileConfigSource = StagedSource(fileConfigMount, "/etc/app-file.conf");
+                File.ReadAllText(secretSource).Should().Be(fileSecretSentinel);
+                File.ReadAllText(inlineSource).Should().Be(inlineConfigSentinel);
+                File.ReadAllText(fileConfigSource).Should().Be(fileConfigSentinel);
+                (File.GetAttributes(secretSource) & FileAttributes.ReadOnly).Should().NotBe(0);
+
+                foreach (var path in new[]
+                         {
+                             "/api/compose/projects",
+                             "/api/compose/projects/secretrest",
+                             "/api/compose/projects/secretrest/status"
+                         })
+                {
+                    using var response = await client.GetAsync(path);
+                    response.StatusCode.Should().Be(HttpStatusCode.OK);
+                    var body = await response.Content.ReadAsStringAsync();
+                    foreach (var sentinel in sentinels)
+                        body.Should().NotContain(sentinel);
+                }
+
+                var storedText = File.ReadAllText(store.GetFilePath());
+                foreach (var sentinel in sentinels)
+                    storedText.Should().NotContain(sentinel);
+
+                var endpoint = client.BaseAddress!.ToString().TrimEnd('/');
+                using var mcpHttpClient = new HttpClient();
+                var transport = new HttpClientTransport(
+                    new HttpClientTransportOptions { Endpoint = new Uri($"{endpoint}/mcp") },
+                    mcpHttpClient,
+                    NullLoggerFactory.Instance,
+                    ownsHttpClient: false);
+                await using var mcpClient = await McpClient.CreateAsync(
+                    transport,
+                    new McpClientOptions
+                    {
+                        ProtocolVersion = "2025-11-25",
+                        ClientInfo = new Implementation { Name = "WinContainers.Tests", Version = "1.0" },
+                        Capabilities = new ClientCapabilities
+                        {
+                            Elicitation = new ElicitationCapability { Form = new FormElicitationCapability() }
+                        },
+                        Handlers = new McpClientHandlers
+                        {
+                            ElicitationHandler = (request, _) =>
+                            {
+                                var message = request?.Message ?? string.Empty;
+                                foreach (var sentinel in sentinels)
+                                    message.Should().NotContain(sentinel);
+                                return ValueTask.FromResult(new ElicitResult
+                                {
+                                    Action = "accept",
+                                    Content = new Dictionary<string, JsonElement>
+                                    {
+                                        ["Allow"] = JsonSerializer.SerializeToElement("allow")
+                                    }
+                                });
+                            }
+                        }
+                    },
+                    NullLoggerFactory.Instance);
+
+                var listCall = await mcpClient.CallToolAsync(
+                    "list_stacks",
+                    new Dictionary<string, object?>());
+                var listText = listCall.Content.OfType<TextContentBlock>().Single().Text;
+                foreach (var sentinel in sentinels)
+                    listText.Should().NotContain(sentinel);
+
+                var psCall = await mcpClient.CallToolAsync(
+                    "compose_ps",
+                    new Dictionary<string, object?> { ["projectName"] = "secretrest" });
+                var psText = psCall.Content.OfType<TextContentBlock>().Single().Text;
+                foreach (var sentinel in sentinels)
+                    psText.Should().NotContain(sentinel);
+
+                var restartCall = await mcpClient.CallToolAsync(
+                    "compose_restart",
+                    new Dictionary<string, object?> { ["projectName"] = "secretrest" });
+                restartCall.IsError.Should().NotBeTrue();
+                var restartText = restartCall.Content.OfType<TextContentBlock>().Single().Text;
+                foreach (var sentinel in sentinels)
+                    restartText.Should().NotContain(sentinel);
+                driver.RestartedContainers.Should().Contain("id-secretrest_web");
+
+                using var reviewResponse = await client.PostAsJsonAsync(
+                    "/api/compose/projects/secretrest/review",
+                    new { });
+                reviewResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+                var reviewBody = await reviewResponse.Content.ReadAsStringAsync();
+                foreach (var sentinel in sentinels)
+                    reviewBody.Should().NotContain(sentinel);
+                using var reviewDoc = JsonDocument.Parse(reviewBody);
+                var downToken = reviewDoc.RootElement.GetProperty("reviewToken").GetString();
+
+                using var downResponse = await client.PostAsJsonAsync(
+                    "/api/compose/projects/secretrest/down",
+                    new { reviewToken = downToken });
+                var downBody = await downResponse.Content.ReadAsStringAsync();
+                downResponse.StatusCode.Should().Be(HttpStatusCode.OK, downBody);
+                foreach (var sentinel in sentinels)
+                    downBody.Should().NotContain(sentinel);
+                Directory.Exists(Path.Combine(store.StorageDirectory, "compose-staging", "secretrest")).Should().BeFalse();
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(tempDirectory))
+            {
+                foreach (var file in Directory.EnumerateFiles(tempDirectory, "*", SearchOption.AllDirectories))
+                {
+                    var attributes = File.GetAttributes(file);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+                }
+                Directory.Delete(tempDirectory, recursive: true);
+            }
+        }
+
+        static string StagedSource(string volume, string target)
+        {
+            var suffix = $":{target}:ro";
+            volume.Should().EndWith(suffix);
+            return volume[..^suffix.Length];
+        }
+    }
+
     private static async Task WithHostAsync(
         ComposeRestDriver driver,
         ComposeProjectStore store,

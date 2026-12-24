@@ -31,12 +31,6 @@ public static class ComposeFileParser
         "^[A-Za-z]:[\\\\/]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly HashSet<string> BlockedServiceSettings = new(StringComparer.Ordinal)
-    {
-        "secrets",
-        "configs"
-    };
-
     private static readonly HashSet<string> AllowedHealthcheckConditions = new(StringComparer.Ordinal)
     {
         "service_started",
@@ -202,6 +196,8 @@ public static class ComposeFileParser
         ValidateTopLevel(merged, diagnostics);
         var networks = ParseTopLevelNetworks(merged.GetValueOrDefault("networks"), diagnostics);
         var volumes = ParseTopLevelVolumes(merged.GetValueOrDefault("volumes"), diagnostics);
+        var secrets = ParseTopLevelSecrets(merged.GetValueOrDefault("secrets"), diagnostics, context);
+        var configs = ParseTopLevelConfigs(merged.GetValueOrDefault("configs"), diagnostics, context);
 
         var services = new SortedDictionary<string, ComposeServiceConfig>(StringComparer.Ordinal);
         foreach (var pair in servicesMapping)
@@ -213,7 +209,13 @@ public static class ComposeFileParser
             if (pair.Value is not Dictionary<string, object?> serviceMapping)
                 throw new ComposeParseException($"Service '{serviceName}' must be a mapping.");
 
-            services[serviceName] = ParseService(serviceName, serviceMapping, diagnostics, context);
+            services[serviceName] = ParseService(
+                serviceName,
+                serviceMapping,
+                diagnostics,
+                context,
+                secrets,
+                configs);
         }
 
         var desired = new ComposeDesiredConfiguration
@@ -223,6 +225,8 @@ public static class ComposeFileParser
             Services = new Dictionary<string, ComposeServiceConfig>(services, StringComparer.Ordinal),
             Networks = networks,
             Volumes = volumes,
+            Secrets = secrets,
+            Configs = configs,
             ReviewRows = diagnostics
         };
 
@@ -251,11 +255,6 @@ public static class ComposeFileParser
                 case "secrets":
                 case "configs":
                     ValidateTopLevelDefinitions(key, pair.Value);
-                    diagnostics.Add(new ComposeReviewRow(
-                        string.Empty,
-                        key,
-                        ComposeReviewOutcome.Blocked,
-                        $"Top-level '{key}' definitions are not supported yet."));
                     break;
                 default:
                     diagnostics.Add(new ComposeReviewRow(
@@ -349,6 +348,322 @@ public static class ComposeFileParser
         return volumes;
     }
 
+    private static Dictionary<string, ComposeSecretConfig> ParseTopLevelSecrets(
+        object? node,
+        List<ComposeReviewRow> diagnostics,
+        ParseContext context)
+    {
+        var secrets = new Dictionary<string, ComposeSecretConfig>(StringComparer.Ordinal);
+        if (node is null || (node is string empty && string.IsNullOrWhiteSpace(empty)))
+            return secrets;
+        if (node is not Dictionary<string, object?> mapping)
+            throw new ComposeParseException("Top-level 'secrets' must be a mapping.");
+
+        var blocked = 0;
+        foreach (var pair in mapping)
+        {
+            var value = ParseValueBackedDefinition(
+                "secret",
+                pair.Key,
+                pair.Value,
+                context,
+                diagnostics,
+                allowContent: false);
+            if (value is not null)
+                secrets[pair.Key] = new ComposeSecretConfig { Name = pair.Key, Value = value };
+            else
+                blocked++;
+        }
+
+        var names = string.Join(", ", secrets.Keys.OrderBy(name => name, StringComparer.Ordinal));
+        var message = names.Length > 0
+            ? $"{secrets.Count} top-level secret definition(s) are available for read-only staging: {names}."
+            : "0 top-level secret definition(s) are available for read-only staging.";
+        if (blocked > 0)
+            message += $" {blocked} top-level secret definition(s) are blocked.";
+        diagnostics.Add(new ComposeReviewRow(
+            string.Empty,
+            "secrets",
+            blocked > 0 ? ComposeReviewOutcome.Blocked : ComposeReviewOutcome.Supported,
+            message));
+        return secrets;
+    }
+
+    private static Dictionary<string, ComposeConfigConfig> ParseTopLevelConfigs(
+        object? node,
+        List<ComposeReviewRow> diagnostics,
+        ParseContext context)
+    {
+        var configs = new Dictionary<string, ComposeConfigConfig>(StringComparer.Ordinal);
+        if (node is null || (node is string empty && string.IsNullOrWhiteSpace(empty)))
+            return configs;
+        if (node is not Dictionary<string, object?> mapping)
+            throw new ComposeParseException("Top-level 'configs' must be a mapping.");
+
+        var blocked = 0;
+        foreach (var pair in mapping)
+        {
+            var value = ParseValueBackedDefinition(
+                "config",
+                pair.Key,
+                pair.Value,
+                context,
+                diagnostics,
+                allowContent: true);
+            if (value is not null)
+                configs[pair.Key] = new ComposeConfigConfig { Name = pair.Key, Content = value };
+            else
+                blocked++;
+        }
+
+        var names = string.Join(", ", configs.Keys.OrderBy(name => name, StringComparer.Ordinal));
+        var message = names.Length > 0
+            ? $"{configs.Count} top-level config definition(s) are available for read-only staging: {names}."
+            : "0 top-level config definition(s) are available for read-only staging.";
+        if (blocked > 0)
+            message += $" {blocked} top-level config definition(s) are blocked.";
+        diagnostics.Add(new ComposeReviewRow(
+            string.Empty,
+            "configs",
+            blocked > 0 ? ComposeReviewOutcome.Blocked : ComposeReviewOutcome.Supported,
+            message));
+        return configs;
+    }
+
+    private static string? ParseValueBackedDefinition(
+        string kind,
+        string name,
+        object? node,
+        ParseContext context,
+        List<ComposeReviewRow> diagnostics,
+        bool allowContent)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new ComposeParseException($"A top-level {kind} name cannot be empty.");
+
+        if (node is string)
+        {
+            diagnostics.Add(new ComposeReviewRow(
+                string.Empty,
+                $"{kind}s.{name}",
+                ComposeReviewOutcome.Blocked,
+                $"Top-level {kind} '{name}' must declare a file-backed value."));
+            return null;
+        }
+
+        if (node is not Dictionary<string, object?> mapping)
+            throw new ComposeParseException($"Top-level {kind} definition '{name}' must be a mapping.");
+
+        string? file = null;
+        string? content = null;
+        var blocked = false;
+        foreach (var pair in mapping)
+        {
+            switch (pair.Key)
+            {
+                case "file":
+                    file = RequireScalar(pair.Value, $"Top-level {kind} '{name}' file");
+                    break;
+                case "content" when allowContent:
+                    content = RequireScalar(pair.Value, $"Top-level {kind} '{name}' content");
+                    break;
+                case "environment":
+                    blocked = true;
+                    diagnostics.Add(new ComposeReviewRow(
+                        string.Empty,
+                        $"{kind}s.{name}.environment",
+                        ComposeReviewOutcome.Blocked,
+                        $"Environment-backed {kind}s are not supported; use a file-backed value."));
+                    break;
+                case "external":
+                    blocked = true;
+                    diagnostics.Add(new ComposeReviewRow(
+                        string.Empty,
+                        $"{kind}s.{name}.external",
+                        ComposeReviewOutcome.Blocked,
+                        $"External {kind}s are not supported; use a local file-backed value."));
+                    break;
+                case "content":
+                    blocked = true;
+                    diagnostics.Add(new ComposeReviewRow(
+                        string.Empty,
+                        $"{kind}s.{name}.content",
+                        ComposeReviewOutcome.Blocked,
+                        $"Inline content is supported only for top-level configs."));
+                    break;
+                default:
+                    blocked = true;
+                    diagnostics.Add(new ComposeReviewRow(
+                        string.Empty,
+                        $"{kind}s.{name}.{pair.Key}",
+                        ComposeReviewOutcome.Blocked,
+                        $"Top-level {kind} setting '{pair.Key}' is not supported."));
+                    break;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(file) && content is not null)
+        {
+            blocked = true;
+            diagnostics.Add(new ComposeReviewRow(
+                string.Empty,
+                $"{kind}s.{name}",
+                ComposeReviewOutcome.Blocked,
+                "A top-level value cannot declare both file and content."));
+        }
+
+        if (string.IsNullOrWhiteSpace(file) && content is null && !blocked)
+        {
+            blocked = true;
+            diagnostics.Add(new ComposeReviewRow(
+                string.Empty,
+                $"{kind}s.{name}",
+                ComposeReviewOutcome.Blocked,
+                $"Top-level {kind} must declare a local file{(allowContent ? " or inline content" : string.Empty)}."));
+        }
+
+        if (blocked)
+            return null;
+        if (content is not null)
+            return content;
+
+        try
+        {
+            var path = ResolveRelativePath(file!, context.ProjectDirectory);
+            if (!File.Exists(path))
+                throw new IOException();
+            return File.ReadAllText(path);
+        }
+        catch
+        {
+            // Do not include the source path or file contents in a parser diagnostic. Both can
+            // contain a user secret and all public diagnostics must remain value-free.
+            diagnostics.Add(new ComposeReviewRow(
+                string.Empty,
+                $"{kind}s.{name}.file",
+                ComposeReviewOutcome.Blocked,
+                $"Top-level {kind} '{name}' could not be read from its local file."));
+            return null;
+        }
+    }
+
+    private static void ParseSecretMounts(
+        string serviceName,
+        object? node,
+        List<ComposeSecretMount> mounts,
+        List<ComposeReviewRow> diagnostics,
+        IReadOnlyDictionary<string, ComposeSecretConfig> definitions)
+        => ParseMounts(
+            serviceName,
+            "secrets",
+            node,
+            mounts,
+            diagnostics,
+            definitions.Keys.ToHashSet(StringComparer.Ordinal),
+            static (source, target, mode) => new ComposeSecretMount { Source = source, Target = target, Mode = mode });
+
+    private static void ParseConfigMounts(
+        string serviceName,
+        object? node,
+        List<ComposeConfigMount> mounts,
+        List<ComposeReviewRow> diagnostics,
+        IReadOnlyDictionary<string, ComposeConfigConfig> definitions)
+        => ParseMounts(
+            serviceName,
+            "configs",
+            node,
+            mounts,
+            diagnostics,
+            definitions.Keys.ToHashSet(StringComparer.Ordinal),
+            static (source, target, mode) => new ComposeConfigMount { Source = source, Target = target, Mode = mode });
+
+    private static void ParseMounts<TMount>(
+        string serviceName,
+        string kind,
+        object? node,
+        List<TMount> mounts,
+        List<ComposeReviewRow> diagnostics,
+        IReadOnlySet<string> definitions,
+        Func<string, string, string?, TMount> create)
+    {
+        if (node is not List<object?> sequence)
+            throw new ComposeParseException($"Service '{serviceName}' {kind} must be a list.");
+
+        var hasBlocked = false;
+        var mountedSources = new List<string>();
+        foreach (var item in sequence)
+        {
+            string? source;
+            string? target = null;
+            string? mode = null;
+            var unsupported = false;
+            if (item is Dictionary<string, object?> mapping)
+            {
+                source = GetScalar(mapping, "source");
+                target = GetScalar(mapping, "target");
+                mode = GetScalar(mapping, "mode");
+                foreach (var key in mapping.Keys)
+                {
+                    if (key is "source" or "target" or "mode")
+                        continue;
+                    unsupported = true;
+                    hasBlocked = true;
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        kind,
+                        ComposeReviewOutcome.Blocked,
+                        $"Service {kind} setting '{key}' is not supported."));
+                }
+                if (!string.IsNullOrWhiteSpace(mode))
+                {
+                    unsupported = true;
+                    hasBlocked = true;
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        kind,
+                        ComposeReviewOutcome.Blocked,
+                        "Secret/config ownership and permission overrides are not supported; mounts are always read-only."));
+                }
+            }
+            else
+            {
+                source = RequireScalar(item, $"Service '{serviceName}' setting '{kind}'");
+            }
+
+            if (string.IsNullOrWhiteSpace(source) || !definitions.Contains(source))
+            {
+                hasBlocked = true;
+                diagnostics.Add(new ComposeReviewRow(
+                    serviceName,
+                    kind,
+                    ComposeReviewOutcome.Blocked,
+                    $"The service references an undefined or blocked top-level {kind.TrimEnd('s')} '{source ?? "(missing)"}'."));
+                continue;
+            }
+
+            target ??= kind == "secrets" ? $"/run/secrets/{source}" : $"/{source}";
+            if (string.IsNullOrWhiteSpace(target))
+                throw new ComposeParseException($"Service '{serviceName}' has an empty {kind} target.");
+            if (!unsupported)
+            {
+                mounts.Add(create(source, target, mode));
+                mountedSources.Add(source);
+            }
+        }
+
+        var names = string.Join(", ", mountedSources
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(name => name, StringComparer.Ordinal));
+        var message = names.Length > 0
+            ? $"{sequence.Count} {kind} mount(s) will be projected read-only: {names}."
+            : $"{sequence.Count} {kind} mount(s) will be projected read-only.";
+        diagnostics.Add(new ComposeReviewRow(
+            serviceName,
+            kind,
+            hasBlocked ? ComposeReviewOutcome.Blocked : ComposeReviewOutcome.Supported,
+            message));
+    }
+
     private static (bool External, string? RuntimeNameOverride) ParseResourceDeclaration(
         object? node,
         string scope,
@@ -421,7 +736,9 @@ public static class ComposeFileParser
         string serviceName,
         Dictionary<string, object?> mapping,
         List<ComposeReviewRow> diagnostics,
-        ParseContext context)
+        ParseContext context,
+        IReadOnlyDictionary<string, ComposeSecretConfig> secrets,
+        IReadOnlyDictionary<string, ComposeConfigConfig> configs)
     {
         string? image = null;
         string? containerName = null;
@@ -432,6 +749,8 @@ public static class ComposeFileParser
         var profiles = new List<string>();
         var envFiles = new List<string>();
         var envFileSpecs = new List<EnvFileSpec>();
+        var serviceSecrets = new List<ComposeSecretMount>();
+        var serviceConfigs = new List<ComposeConfigMount>();
         var dependsOn = new Dictionary<string, string>(StringComparer.Ordinal);
         var networks = new Dictionary<string, ComposeServiceNetwork>(StringComparer.Ordinal);
         ComposeHealthcheck? healthcheck = null;
@@ -485,6 +804,12 @@ public static class ComposeFileParser
                     envFileSpecs = ParseEnvFileSpecs(serviceName, pair.Value, diagnostics);
                     foreach (var spec in envFileSpecs)
                         envFiles.Add(spec.Path);
+                    break;
+                case "secrets":
+                    ParseSecretMounts(serviceName, pair.Value, serviceSecrets, diagnostics, secrets);
+                    break;
+                case "configs":
+                    ParseConfigMounts(serviceName, pair.Value, serviceConfigs, diagnostics, configs);
                     break;
                 case "depends_on":
                     dependsOn = ParseDependsOn(serviceName, pair.Value);
@@ -548,22 +873,11 @@ public static class ComposeFileParser
                     throw new ComposeParseException(
                         $"Service '{serviceName}' uses '{key}', which is not supported in this release.");
                 default:
-                    if (BlockedServiceSettings.Contains(key))
-                    {
-                        diagnostics.Add(new ComposeReviewRow(
-                            serviceName,
-                            key,
-                            ComposeReviewOutcome.Blocked,
-                            $"Service setting '{key}' is not supported yet."));
-                    }
-                    else
-                    {
-                        diagnostics.Add(new ComposeReviewRow(
-                            serviceName,
-                            key,
-                            ComposeReviewOutcome.Ignored,
-                            $"Service setting '{key}' is not supported yet and was ignored with a warning."));
-                    }
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        key,
+                        ComposeReviewOutcome.Ignored,
+                        $"Service setting '{key}' is not supported yet and was ignored with a warning."));
                     break;
             }
         }
@@ -613,6 +927,8 @@ public static class ComposeFileParser
             Environment = environment,
             Profiles = profiles,
             EnvFiles = envFiles,
+            Secrets = serviceSecrets,
+            Configs = serviceConfigs,
             DependsOn = dependsOn,
             Networks = networks,
             Healthcheck = healthcheck,

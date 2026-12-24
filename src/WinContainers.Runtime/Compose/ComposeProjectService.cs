@@ -16,12 +16,15 @@ public sealed class ComposeProjectService(
     IWslcDriver driver,
     TimeProvider timeProvider,
     IComposeWaitScheduler? waitScheduler = null,
-    ComposeDependencyWaitOptions? dependencyWaitOptions = null) : IComposeProjectService
+    ComposeDependencyWaitOptions? dependencyWaitOptions = null,
+    ComposeSecretConfigStager? staging = null) : IComposeProjectService
 {
     private readonly IComposeWaitScheduler _waitScheduler =
         waitScheduler ?? new TimeProviderComposeWaitScheduler(timeProvider);
     private readonly ComposeDependencyWaitOptions _dependencyWaitOptions =
         dependencyWaitOptions ?? new ComposeDependencyWaitOptions();
+    private readonly ComposeSecretConfigStager _staging =
+        staging ?? new ComposeSecretConfigStager(Path.Combine(store.StorageDirectory, ComposeSecretConfigStager.DefaultDirectoryName));
 
     public async Task<ComposeImportResult> ImportAsync(ComposeImportRequest request, CancellationToken ct = default)
     {
@@ -257,17 +260,38 @@ public sealed class ComposeProjectService(
 
         var containersOutput = await driver.GetContainersAsync(ct);
         if (IsRuntimeError(containersOutput))
-            return FailRuntime(projectName, desired, ComposeOperation.Remove, containersOutput, [], []);
+            return FailRuntime(
+                projectName,
+                desired,
+                ComposeOperation.Remove,
+                containersOutput,
+                [],
+                [],
+                retained: _staging.RetainedCandidates(projectName).ToList());
         var containers = WslcContainerParser.ParseContainers(containersOutput);
 
         var networksOutput = await driver.GetNetworksAsync(ct);
         if (IsRuntimeError(networksOutput))
-            return FailRuntime(projectName, desired, ComposeOperation.Remove, networksOutput, [], []);
+            return FailRuntime(
+                projectName,
+                desired,
+                ComposeOperation.Remove,
+                networksOutput,
+                [],
+                [],
+                retained: _staging.RetainedCandidates(projectName).ToList());
         var networks = WslcResourceParser.ParseNetworks(networksOutput);
 
         var volumesOutput = await driver.GetVolumesAsync(ct);
         if (IsRuntimeError(volumesOutput))
-            return FailRuntime(projectName, desired, ComposeOperation.Remove, volumesOutput, [], []);
+            return FailRuntime(
+                projectName,
+                desired,
+                ComposeOperation.Remove,
+                volumesOutput,
+                [],
+                [],
+                retained: _staging.RetainedCandidates(projectName).ToList());
         var volumes = WslcResourceParser.ParseVolumes(volumesOutput);
 
         var externalNetworks = ExternalNetworkNames(desired);
@@ -311,7 +335,14 @@ public sealed class ComposeProjectService(
                     "failed",
                     container.Id,
                     ComposeRedaction.Redact(removeResult, desired)));
-                return FailRuntime(projectName, desired, ComposeOperation.Remove, removeResult, [], serviceOutcomes);
+                return FailRuntime(
+                    projectName,
+                    desired,
+                    ComposeOperation.Remove,
+                    removeResult,
+                    [],
+                    serviceOutcomes,
+                    retained: _staging.RetainedCandidates(projectName).ToList());
             }
 
             removedServices.Add(serviceName);
@@ -332,6 +363,7 @@ public sealed class ComposeProjectService(
                     serviceOutcomes,
                     retained: ownedNetworks.Select(entry => $"network:{entry.Name}")
                         .Concat(ownedVolumes.Select(entry => $"volume:{entry.Name}"))
+                        .Concat(_staging.RetainedCandidates(projectName))
                         .ToList());
             }
         }
@@ -348,8 +380,25 @@ public sealed class ComposeProjectService(
                     removeResult,
                     [],
                     serviceOutcomes,
-                    retained: ownedVolumes.Select(entry => $"volume:{entry.Name}").ToList());
+                    retained: ownedVolumes.Select(entry => $"volume:{entry.Name}")
+                        .Concat(_staging.RetainedCandidates(projectName))
+                        .ToList());
             }
+        }
+
+        var stagingCandidates = _staging.Cleanup(projectName);
+        if (stagingCandidates.Count > 0)
+        {
+            return new ComposeApplyOutcome
+            {
+                ProjectName = projectName,
+                Operation = ComposeOperation.Remove,
+                Success = false,
+                FailureReason = "staging_cleanup_failed",
+                Message = "Project resources were removed, but secret/config staging candidates were retained.",
+                Services = serviceOutcomes,
+                RetainedResources = stagingCandidates
+            };
         }
 
         if (desired is not null)
@@ -485,6 +534,26 @@ public sealed class ComposeProjectService(
                     nameConflict.Message);
             }
             return PreflightRefusal(projectName, ComposeOperation.Up, plan);
+        }
+
+        ComposeStagingSession stagingSession;
+        try
+        {
+            stagingSession = _staging.Stage(desired, ct);
+            if (stagingSession.Files.Count > 0)
+                createdResources.Add($"staging:{desired.ProjectName}");
+        }
+        catch (ComposeStagingException ex)
+        {
+            return new ComposeApplyOutcome
+            {
+                ProjectName = projectName,
+                Operation = ComposeOperation.Up,
+                Success = false,
+                FailureReason = "staging_failed",
+                Message = ex.Message,
+                RetainedResources = ex.RetainedCandidates
+            };
         }
 
         // Whole-graph preflight passed. Ensure every image needed by create/recreate is
@@ -643,6 +712,7 @@ public sealed class ComposeProjectService(
                     if (!string.IsNullOrWhiteSpace(entry.ContainerId))
                         containerIds[service.Name] = entry.ContainerId;
                     snapshots[service.Name] = BuildSnapshot(
+                        desired,
                         service,
                         entry.ContainerId,
                         existing?.Name ?? entry.ContainerName,
@@ -685,6 +755,7 @@ public sealed class ComposeProjectService(
                     serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "started", "running", entry.ContainerId));
                     containerIds[service.Name] = entry.ContainerId;
                     snapshots[service.Name] = BuildSnapshot(
+                        desired,
                         service,
                         entry.ContainerId,
                         entry.ContainerName,
@@ -727,7 +798,7 @@ public sealed class ComposeProjectService(
                             serviceOutcomes);
                     }
 
-                    var recreateSpec = BuildRunSpec(desired, service);
+                    var recreateSpec = BuildRunSpec(desired, service, stagingSession);
                     var recreateResult = await driver.RunContainerAsync(recreateSpec, ct);
                     if (IsRuntimeError(recreateResult))
                     {
@@ -764,6 +835,7 @@ public sealed class ComposeProjectService(
                         containerIds[service.Name] = recreatedId;
                     createdResources.Add($"container:{recreateSpec.Name}");
                     snapshots[service.Name] = BuildSnapshot(
+                        desired,
                         service,
                         recreatedId,
                         recreateSpec.Name,
@@ -791,7 +863,7 @@ public sealed class ComposeProjectService(
                             serviceOutcomes);
                     }
 
-                    var spec = BuildRunSpec(desired, service);
+                    var spec = BuildRunSpec(desired, service, stagingSession);
                     var runResult = await driver.RunContainerAsync(spec, ct);
                     if (IsRuntimeError(runResult))
                     {
@@ -828,6 +900,7 @@ public sealed class ComposeProjectService(
                         containerIds[service.Name] = containerId;
                     createdResources.Add($"container:{spec.Name}");
                     snapshots[service.Name] = BuildSnapshot(
+                        desired,
                         service,
                         containerId,
                         spec.Name,
@@ -855,6 +928,8 @@ public sealed class ComposeProjectService(
             AppliedAt = now
         };
         store.Save(project with { Applied = applied, UpdatedAt = now });
+
+        createdResources.Remove($"staging:{desired.ProjectName}");
 
         return new ComposeApplyOutcome
         {
@@ -898,7 +973,14 @@ public sealed class ComposeProjectService(
         var serviceOutcomes = new List<ComposeServiceOutcome>();
         var containersOutput = await driver.GetContainersAsync(ct);
         if (IsRuntimeError(containersOutput))
-            return FailRuntime(projectName, desired, ComposeOperation.Down, containersOutput, [], serviceOutcomes);
+            return FailRuntime(
+                projectName,
+                desired,
+                ComposeOperation.Down,
+                containersOutput,
+                [],
+                serviceOutcomes,
+                retained: _staging.RetainedCandidates(projectName).ToList());
         var containers = WslcContainerParser.ParseContainers(containersOutput);
 
         ComposeReconciliationPlan? plan = null;
@@ -944,7 +1026,14 @@ public sealed class ComposeProjectService(
                     "failed",
                     entry.ContainerId,
                     ComposeRedaction.Redact(removeResult, desired)));
-                return FailRuntime(projectName, desired, ComposeOperation.Down, removeResult, [], serviceOutcomes);
+                return FailRuntime(
+                    projectName,
+                    desired,
+                    ComposeOperation.Down,
+                    removeResult,
+                    [],
+                    serviceOutcomes,
+                    retained: _staging.RetainedCandidates(projectName).ToList());
             }
 
             removedByService.Add(entry.Service);
@@ -959,7 +1048,14 @@ public sealed class ComposeProjectService(
 
         var networksOutput = await driver.GetNetworksAsync(ct);
         if (IsRuntimeError(networksOutput))
-            return FailRuntime(projectName, desired, ComposeOperation.Down, networksOutput, [], serviceOutcomes);
+            return FailRuntime(
+                projectName,
+                desired,
+                ComposeOperation.Down,
+                networksOutput,
+                [],
+                serviceOutcomes,
+                retained: _staging.RetainedCandidates(projectName).ToList());
         var existingNetworks = WslcResourceParser.ParseNetworks(networksOutput)
             .Select(network => network.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -994,13 +1090,36 @@ public sealed class ComposeProjectService(
                 continue;
             var removeResult = await driver.RemoveNetworkAsync(networkName, ct);
             if (IsRuntimeError(removeResult))
-                return FailRuntime(projectName, desired, ComposeOperation.Down, removeResult, [], serviceOutcomes);
+                return FailRuntime(
+                    projectName,
+                    desired,
+                    ComposeOperation.Down,
+                    removeResult,
+                    [],
+                    serviceOutcomes,
+                    retained: _staging.RetainedCandidates(projectName).ToList());
             removedNetworks.Add(networkName);
         }
 
         var preservedVolumes = (project?.Applied?.CreatedVolumes ?? [])
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+        var stagingCandidates = _staging.Cleanup(projectName);
+        if (stagingCandidates.Count > 0)
+        {
+            return new ComposeApplyOutcome
+            {
+                ProjectName = projectName,
+                Operation = ComposeOperation.Down,
+                Success = false,
+                FailureReason = "staging_cleanup_failed",
+                Message = "Project containers and networks were removed, but secret/config staging candidates were retained.",
+                Services = serviceOutcomes,
+                RetainedResources = preservedVolumes.Select(volume => $"volume:{volume}")
+                    .Concat(stagingCandidates)
+                    .ToList()
+            };
+        }
         var remainingNetworks = (project?.Applied?.CreatedNetworks ?? [])
             .Where(network => !removedNetworks.Contains(network))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -1582,6 +1701,7 @@ public sealed class ComposeProjectService(
         };
 
     private static ComposeAppliedServiceSnapshot BuildSnapshot(
+        ComposeDesiredConfiguration desired,
         ComposeServiceConfig service,
         string? containerId,
         string? containerName,
@@ -1604,7 +1724,7 @@ public sealed class ComposeProjectService(
             containerName,
             now)
         {
-            Fingerprint = ComposeConfigurationHasher.ComputeService(service),
+            Fingerprint = ComposeConfigurationHasher.ComputeService(service, desired),
             ImageIdentity = identity
         };
     }
@@ -1678,7 +1798,8 @@ public sealed class ComposeProjectService(
 
     private static ContainerRunSpec BuildRunSpec(
         ComposeDesiredConfiguration desired,
-        ComposeServiceConfig service)
+        ComposeServiceConfig service,
+        ComposeStagingSession staging)
     {
         var volumes = service.Volumes.Where(volume => !volume.IsTmpfs).Select(volume =>
         {
@@ -1699,6 +1820,19 @@ public sealed class ComposeProjectService(
             .Concat(service.Volumes.Where(volume => volume.IsTmpfs).Select(volume =>
                 string.IsNullOrWhiteSpace(volume.Mode) ? volume.Target : $"{volume.Target}:{volume.Mode}"))
             .ToList();
+        foreach (var mount in service.Secrets)
+        {
+            if (!staging.Files.TryGetValue(ComposeSecretConfigStager.FileKey("secret", mount.Source), out var staged))
+                throw new ComposeStagingException("A Compose secret/config staging projection is incomplete.");
+            volumes.Add($"{staged.Path}:{mount.Target}:ro");
+        }
+
+        foreach (var mount in service.Configs)
+        {
+            if (!staging.Files.TryGetValue(ComposeSecretConfigStager.FileKey("config", mount.Source), out var staged))
+                throw new ComposeStagingException("A Compose secret/config staging projection is incomplete.");
+            volumes.Add($"{staged.Path}:{mount.Target}:ro");
+        }
         var labels = new Dictionary<string, string>(service.Labels, StringComparer.Ordinal);
         foreach (var ownershipLabel in ComposeLabels.ForContainer(desired.ProjectName, service.Name, desired.ConfigHash))
             labels[ownershipLabel.Key] = ownershipLabel.Value;
