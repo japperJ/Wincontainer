@@ -30,12 +30,12 @@ public partial class App : Application
 
         UnhandledException += OnUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
-            WriteCrashLog($"AppDomain.UnhandledException: {args.ExceptionObject}");
+            WriteDiagnosticLog($"AppDomain.UnhandledException: {args.ExceptionObject}");
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-            WriteCrashLog("ProcessExit (application exiting)");
+            WriteDiagnosticLog("ProcessExit (application exiting)");
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
-            WriteCrashLog($"UnobservedTaskException: {args.Exception}");
+            WriteDiagnosticLog($"UnobservedTaskException: {args.Exception}");
             args.SetObserved();
         };
 
@@ -306,7 +306,7 @@ public partial class App : Application
         try
         {
             System.Diagnostics.Debug.WriteLine($"UnhandledException: {e.Exception}");
-            WriteCrashLog($"UnhandledException: {e.Exception}");
+            WriteDiagnosticLog($"UnhandledException: {e.Exception}");
             OutputService.Instance?.Write($"UnhandledException: {e.Exception}", WinContainers_App.Services.LogLevel.Error);
         }
         catch (Exception logEx)
@@ -316,7 +316,7 @@ public partial class App : Application
         e.Handled = true;
     }
 
-    private static void WriteCrashLog(string message)
+    internal static void WriteDiagnosticLog(string message)
     {
         try
         {

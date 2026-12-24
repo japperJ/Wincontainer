@@ -94,9 +94,9 @@ public sealed partial class StacksControl : UserControl
         }
         catch (Exception ex)
         {
-            ViewModelLocator.OutputService.Write(
-                $"[Compose] {operation} for '{project.ProjectName}' failed in the UI: {ex.Message}",
-                WinContainers_App.Services.LogLevel.Warning);
+            var message = $"[Compose] {operation} for '{project.ProjectName}' failed in the UI: {ex.Message}";
+            ViewModelLocator.OutputService.Write(message, WinContainers_App.Services.LogLevel.Warning);
+            App.WriteDiagnosticLog(message);
         }
     }
 

@@ -50,7 +50,7 @@ public sealed class StacksViewModel : ViewModelBase
             return;
         }
 
-        _output.Write(
+        Log(
             $"[Compose] Importing Compose Project from {(sourcePath is null ? "pasted YAML" : sourcePath)}...",
             ServiceLogLevel.Info);
         await RunAsync(async () =>
@@ -80,7 +80,7 @@ public sealed class StacksViewModel : ViewModelBase
             ImportProjectName = string.Empty;
             _editingProjectName = null;
             Message = $"Imported {result.Project.ProjectName}. Review the plan before applying it.";
-            _output.Write(
+            Log(
                 $"[Compose] Imported Compose Project '{result.Project.ProjectName}' " +
                 $"({result.Project.Services.Count} service(s), {result.Review.Rows.Count} review row(s)).",
                 ServiceLogLevel.Info);
@@ -90,7 +90,7 @@ public sealed class StacksViewModel : ViewModelBase
     public async Task<ComposeReview?> ReviewAsync(StackProjectViewModel project, ComposeOperation operation)
     {
         ComposeReview? review = null;
-        _output.Write(
+        Log(
             $"[Compose] Reviewing {operation} for Compose Project '{project.ProjectName}'...",
             ServiceLogLevel.Info);
         await RunAsync(async () =>
@@ -102,7 +102,7 @@ public sealed class StacksViewModel : ViewModelBase
             if (review is null)
             {
                 Message = $"Compose Project '{project.ProjectName}' was not found.";
-                _output.Write(
+                Log(
                     $"[Compose] Compose Project '{project.ProjectName}' was not found.",
                     ServiceLogLevel.Warning);
                 return;
@@ -114,21 +114,21 @@ public sealed class StacksViewModel : ViewModelBase
                 Message = IsCleanupOperation(operation)
                     ? "Review includes blocked rows; cleanup can still proceed from ownership labels."
                     : "Review blocked: resolve the listed issues before applying.";
-                _output.Write(
+                Log(
                     $"[Compose] Review {operation} for '{project.ProjectName}' has blocked rows: {Message}",
                     ServiceLogLevel.Warning);
             }
             else if (review.Plan?.CanApply == false)
             {
                 Message = "Review preflight failed: resolve the listed issues before applying.";
-                _output.Write(
+                Log(
                     $"[Compose] Review {operation} for '{project.ProjectName}' failed preflight: {Message}",
                     ServiceLogLevel.Warning);
             }
             else
             {
                 Message = "Review is ready. Click Apply in the review dialog to approve it.";
-                _output.Write(
+                Log(
                     $"[Compose] Review {operation} for '{project.ProjectName}' is ready " +
                     $"({review.Plan?.Entries.Count ?? 0} plan entry(ies)).",
                     ServiceLogLevel.Info);
@@ -156,7 +156,7 @@ public sealed class StacksViewModel : ViewModelBase
         }
 
         ComposeApplyOutcome? outcome = null;
-        _output.Write(
+        Log(
             $"[Compose] Applying reviewed {operation} for Compose Project '{project.ProjectName}'...",
             ServiceLogLevel.Info);
         await RunAsync(async () =>
@@ -172,7 +172,7 @@ public sealed class StacksViewModel : ViewModelBase
                 : outcome.Message ?? "The reviewed plan was refused as stale or blocked.";
             var detail = string.Join(", ", outcome.Services.Select(service =>
                 $"{service.Service}: {service.Action} ({service.Status})"));
-            _output.Write(
+            Log(
                 outcome.Success
                     ? $"[Compose] {operation} completed for '{project.ProjectName}'" +
                       (detail.Length > 0 ? $": {detail}" : ".") +
@@ -200,6 +200,12 @@ public sealed class StacksViewModel : ViewModelBase
     private static bool IsCleanupOperation(ComposeOperation operation) =>
         operation is ComposeOperation.Stop or ComposeOperation.Down or ComposeOperation.Remove;
 
+    private void Log(string message, ServiceLogLevel level = ServiceLogLevel.Info)
+    {
+        Log(message, level);
+        App.WriteDiagnosticLog(message);
+    }
+
     private async Task RunAsync(Func<Task> action)
     {
         IsLoading = true;
@@ -210,7 +216,7 @@ public sealed class StacksViewModel : ViewModelBase
         catch (Exception ex)
         {
             Message = ex.Message;
-            _output.Write($"[Compose] Compose Project operation failed: {ex.Message}", ServiceLogLevel.Warning);
+            Log($"[Compose] Compose Project operation failed: {ex.Message}", ServiceLogLevel.Warning);
         }
         finally
         {
