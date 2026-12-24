@@ -257,6 +257,12 @@ public sealed record ComposeAppliedServiceSnapshot(
     /// Runtime image identity (digest or image ID) observed when this service was applied.
     /// </summary>
     public string? ImageIdentity { get; init; }
+
+    /// <summary>
+    /// True when the container was created but post-start configuration (secondary networks,
+    /// extra hosts) did not finish. A retry must reconcile the container instead of keeping it.
+    /// </summary>
+    public bool ConfigurationPending { get; init; }
 }
 
 public sealed record ComposeAppliedSnapshot
@@ -365,9 +371,6 @@ public sealed record ComposeImportRequest(string Yaml, string? Name = null, stri
 {
     /// <summary>Full ordered file graph (first entry is the base Compose file).</summary>
     public IReadOnlyList<string> Files { get; init; } = [];
-
-    /// <summary>Alias for <see cref="Files"/>.</summary>
-    public IReadOnlyList<string> ComposeFiles { get; init; } = [];
 
     /// <summary>Additional override files merged after the base YAML/file.</summary>
     public IReadOnlyList<string> MergeFiles { get; init; } = [];

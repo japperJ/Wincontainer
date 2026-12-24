@@ -117,6 +117,36 @@ public sealed class ComposeSecretConfigStager
             : [];
     }
 
+    /// <summary>
+    /// Deletes staging sessions for a project that do not match the current configuration hash.
+    /// Reports a retained candidate honestly when any stale session could not be removed.
+    /// </summary>
+    public IReadOnlyList<string> CleanupStaleSessions(string projectName, string currentConfigHash)
+    {
+        var projectDirectory = SafeChildDirectory(projectName);
+        if (!Directory.Exists(projectDirectory))
+            return [];
+
+        var currentDirectoryName = SafeDisplayName(currentConfigHash);
+        try
+        {
+            foreach (var session in Directory.EnumerateDirectories(projectDirectory).ToList())
+            {
+                if (string.Equals(Path.GetFileName(session), currentDirectoryName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                DeleteDirectoryTree(session);
+            }
+
+            if (!Directory.EnumerateFileSystemEntries(projectDirectory).Any())
+                Directory.Delete(projectDirectory, recursive: false);
+            return [];
+        }
+        catch
+        {
+            return [$"staging:{SafeDisplayName(projectName)}"];
+        }
+    }
+
     /// <summary>Deletes all staging candidates for a project and reports failures honestly.</summary>
     public IReadOnlyList<string> Cleanup(string projectName)
     {

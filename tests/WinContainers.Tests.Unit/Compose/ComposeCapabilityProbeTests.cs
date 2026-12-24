@@ -219,6 +219,43 @@ public sealed class ComposeCapabilityProbeTests
     }
 
     [Fact]
+    public void Parse_ProbesHealthDnsSubFlagsIndividually()
+    {
+        const string help = """
+            Usage: wslc run [options] <image>
+            Options:
+              --health-cmd           Command to run to check health
+              --health-interval      Time between running the check
+              --health-timeout       Maximum time to allow one check to run
+              --health-retries       Consecutive failures needed to report unhealthy
+              --health-start-period  Start period for the container to initialize
+              --no-healthcheck       Disable any container-specified HEALTHCHECK
+              --dns                  Set custom DNS servers
+              --dns-search           Set custom DNS search domains
+              --dns-option           Set DNS options
+            """;
+
+        var capabilities = WslcCapabilityProbe.Parse(
+            "wslc 3.0.5.0",
+            help,
+            null,
+            null,
+            null,
+            null,
+            null);
+
+        capabilities.Supports(WslcCapabilityNames.Healthcheck).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.HealthcheckInterval).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.HealthcheckTimeout).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.HealthcheckRetries).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.HealthcheckStartPeriod).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.HealthcheckDisable).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.Dns).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.DnsSearch).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.DnsOptions).Should().BeTrue();
+    }
+
+    [Fact]
     public void ProbeCapabilitiesAsync_ShouldBeExposedOnDriverContract()
     {
         var method = typeof(IWslcDriver).GetMethod(

@@ -52,6 +52,8 @@ public interface IComposeReviewStore
         string? inventoryFingerprint = null,
         string? imageFingerprint = null,
         IReadOnlyList<string>? profiles = null);
+
+    void Discard(string reviewToken);
 }
 
 /// <summary>
@@ -154,6 +156,16 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
                 return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.ImageDrift, null);
 
             return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.Consumed, review);
+        }
+    }
+
+    public void Discard(string reviewToken)
+    {
+        if (string.IsNullOrWhiteSpace(reviewToken))
+            return;
+        lock (_gate)
+        {
+            _reviews.Remove(reviewToken);
         }
     }
 

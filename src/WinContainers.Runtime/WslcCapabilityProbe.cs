@@ -38,8 +38,15 @@ public static class WslcCapabilityProbe
             AddIfFlag(supported, runHelp, "--name", WslcCapabilityNames.ContainerName);
             AddIfFlag(supported, runHelp, "--restart", WslcCapabilityNames.RestartPolicy);
             AddIfFlag(supported, runHelp, "--health-cmd", WslcCapabilityNames.Healthcheck);
+            AddIfFlag(supported, runHelp, "--health-interval", WslcCapabilityNames.HealthcheckInterval);
+            AddIfFlag(supported, runHelp, "--health-timeout", WslcCapabilityNames.HealthcheckTimeout);
+            AddIfFlag(supported, runHelp, "--health-retries", WslcCapabilityNames.HealthcheckRetries);
+            AddIfFlag(supported, runHelp, "--health-start-period", WslcCapabilityNames.HealthcheckStartPeriod);
+            AddIfFlag(supported, runHelp, "--no-healthcheck", WslcCapabilityNames.HealthcheckDisable);
             AddIfFlag(supported, runHelp, "--tmpfs", WslcCapabilityNames.Tmpfs);
             AddIfFlag(supported, runHelp, "--dns", WslcCapabilityNames.Dns);
+            AddIfFlag(supported, runHelp, "--dns-search", WslcCapabilityNames.DnsSearch);
+            AddIfFlag(supported, runHelp, "--dns-option", WslcCapabilityNames.DnsOptions);
             AddIfFlag(supported, runHelp, "--network-alias", WslcCapabilityNames.NetworkAlias);
             AddIfFlag(supported, runHelp, "--add-host", WslcCapabilityNames.ExtraHosts);
             if (HasFlag(runHelp, "--cpus") && HasFlag(runHelp, "--memory"))

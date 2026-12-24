@@ -31,8 +31,7 @@ public interface IWslcServiceClient
     Task<string> ExecContainerAsync(string id, string command, bool useShell = false, string? shell = null);
 
     Task<IReadOnlyList<ComposeProjectStatus>> ListComposeProjectsAsync();
-    Task<ComposeProjectStatus?> GetComposeProjectStatusAsync(string projectName);
-    Task<ComposeReview?> ReviewComposeProjectAsync(string projectName, IReadOnlyList<string>? profiles = null);
+    Task<ComposeReview?> ReviewComposeProjectAsync(string projectName, IReadOnlyList<string>? profiles = null, ComposeOperation operation = ComposeOperation.Up);
     Task<ComposeImportResult> ImportComposeProjectAsync(string yaml, string? projectName = null, string? sourcePath = null);
     Task<ComposeImportResult> UpdateComposeProjectAsync(string projectName, string yaml, string? sourcePath = null);
     Task<ComposeApplyOutcome> ApplyComposeOperationAsync(

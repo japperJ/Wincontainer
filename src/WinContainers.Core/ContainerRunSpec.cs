@@ -23,8 +23,6 @@ public sealed record ContainerRunSpec
     public string? CpuLimit { get; init; }
     public string? MemoryLimit { get; init; }
     public int? PidsLimit { get; init; }
-    public IReadOnlyDictionary<string, string> ExtraHosts { get; init; } =
-        new Dictionary<string, string>(StringComparer.Ordinal);
     public string? Entrypoint { get; init; }
     public string? Command { get; init; }
     public ContainerHealthcheckSpec? Healthcheck { get; init; }

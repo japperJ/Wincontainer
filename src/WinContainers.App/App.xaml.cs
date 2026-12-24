@@ -231,7 +231,15 @@ public partial class App : Application
                     ServiceEndpointResolver.SetToken(settings.ApiToken);
                 }
 
-                ServiceHost.Build([], OutputService.Instance, templateCatalogOptions: CreateTemplateCatalogOptions(settings, OutputService.Instance)).Run();
+                ServiceHost.Build(
+                    [],
+                    OutputService.Instance,
+                    driverOverride: Services.GetRequiredService<IWslcDriver>(),
+                    templateCatalogOptions: CreateTemplateCatalogOptions(settings, OutputService.Instance),
+                    composeProjectStore: Services.GetRequiredService<ComposeProjectStore>(),
+                    timeProvider: Services.GetRequiredService<TimeProvider>(),
+                    composeReviewStore: Services.GetRequiredService<IComposeReviewStore>(),
+                    composeProjectService: Services.GetRequiredService<IComposeProjectService>()).Run();
             }
             catch (Exception ex)
             {

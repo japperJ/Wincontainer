@@ -1838,15 +1838,27 @@ public class RuntimeContractTests
         var dashboard = File.ReadAllText(Path.Combine(root, "Pages/DashboardPage.xaml"));
         var stacks = File.ReadAllText(Path.Combine(root, "Pages/StacksControl.xaml"));
         var codeBehind = File.ReadAllText(Path.Combine(root, "Pages/StacksControl.xaml.cs"));
+        var viewModel = File.ReadAllText(Path.Combine(root, "ViewModels/StacksViewModel.cs"));
 
         navigation.Should().Contain("Content=\"Stacks\" Tag=\"Stacks\"");
         navigation.Should().NotContain("Content=\"Compose\" Tag=\"Compose\"");
         dashboard.Should().Contain("<local:StacksControl");
         stacks.Should().Contain("Import YAML");
         stacks.Should().Contain("Up").And.Contain("Restart").And.Contain("Stop").And.Contain("Down").And.Contain("Remove");
-        codeBehind.Should().Contain("ReviewAsync");
-        codeBehind.Should().Contain("ReviewToken");
+        stacks.Should().Contain("Profiles");
+        stacks.Should().NotContain("{Binding");
+        viewModel.Should().Contain("ReviewToken");
+        viewModel.Should().Contain("CanApplyReview");
         codeBehind.Should().Contain("ReviewAndApplyAsync");
+        codeBehind.Should().NotContain("review.HasBlockers");
+        codeBehind.Should().NotContain("project.ReviewToken");
+        File.Exists(Path.Combine(root, "Pages/ComposeControl.xaml")).Should().BeFalse();
+        var clientSource = File.ReadAllText(Path.Combine(root, "Services/WslcServiceClient.cs"));
+        clientSource.Should().Contain("reviewToken");
+        clientSource.Should().NotContain("effectiveToken");
+        var appSource = File.ReadAllText(Path.Combine(root, "App.xaml.cs"));
+        appSource.Should().Contain("composeProjectService: Services.GetRequiredService<IComposeProjectService>()");
+        appSource.Should().Contain("composeReviewStore: Services.GetRequiredService<IComposeReviewStore>()");
     }
 
     [Fact]

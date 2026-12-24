@@ -55,7 +55,23 @@ public sealed class StacksViewModel : ViewModelBase
             var result = _editingProjectName is null
                 ? await _serviceClient.ImportComposeProjectAsync(yaml, EmptyToNull(ImportProjectName), sourcePath)
                 : await _serviceClient.UpdateComposeProjectAsync(_editingProjectName, yaml, sourcePath);
-            UpdateProject(result.Project.ProjectName, result.Review);
+            var statuses = await _serviceClient.ListComposeProjectsAsync();
+            UpdateProjects(statuses);
+            var project = Projects.FirstOrDefault(candidate =>
+                string.Equals(candidate.ProjectName, result.Project.ProjectName, StringComparison.OrdinalIgnoreCase));
+            if (project is null)
+            {
+                project = new StackProjectViewModel(new ComposeProjectStatus(
+                    result.Project.ProjectName,
+                    result.Project.ConfigHash,
+                    result.Project.Services.Select(service => new ComposeServiceStatus(service, "not applied")).ToList())
+                {
+                    SourcePath = result.Project.SourcePath
+                });
+                Projects.Add(project);
+            }
+
+            project.SetReview(result.Review);
             ImportYaml = string.Empty;
             ImportFilePath = string.Empty;
             ImportProjectName = string.Empty;
@@ -64,12 +80,15 @@ public sealed class StacksViewModel : ViewModelBase
         });
     }
 
-    public async Task<ComposeReview?> ReviewAsync(StackProjectViewModel project)
+    public async Task<ComposeReview?> ReviewAsync(StackProjectViewModel project, ComposeOperation operation)
     {
         ComposeReview? review = null;
         await RunAsync(async () =>
         {
-            review = await _serviceClient.ReviewComposeProjectAsync(project.ProjectName);
+            review = await _serviceClient.ReviewComposeProjectAsync(
+                project.ProjectName,
+                project.SelectedProfiles(),
+                operation);
             if (review is null)
             {
                 Message = $"Compose Project '{project.ProjectName}' was not found.";
@@ -77,23 +96,37 @@ public sealed class StacksViewModel : ViewModelBase
             }
 
             project.SetReview(review);
-            Message = review.HasBlockers || review.Plan?.CanApply == false
-                ? "Review blocked: resolve the listed issues before applying."
-                : "Review is ready. Click Apply in the review dialog to approve it.";
+            if (review.HasBlockers)
+            {
+                Message = IsCleanupOperation(operation)
+                    ? "Review includes blocked rows; cleanup can still proceed from ownership labels."
+                    : "Review blocked: resolve the listed issues before applying.";
+            }
+            else if (review.Plan?.CanApply == false)
+            {
+                Message = "Review preflight failed: resolve the listed issues before applying.";
+            }
+            else
+            {
+                Message = "Review is ready. Click Apply in the review dialog to approve it.";
+            }
         });
         return review;
     }
 
-    public async Task<ComposeApplyOutcome?> ApplyReviewedAsync(StackProjectViewModel project, ComposeOperation operation)
+    public bool CanApplyReview(StackProjectViewModel project, ComposeOperation operation)
     {
         var review = project.Review;
         if (review is null || string.IsNullOrWhiteSpace(project.ReviewToken))
-        {
-            Message = "This operation has no reviewed plan. Review it again before applying.";
-            return null;
-        }
+            return false;
+        if (review.Plan?.CanApply == false)
+            return false;
+        return !review.HasBlockers || IsCleanupOperation(operation);
+    }
 
-        if (review.HasBlockers || review.Plan?.CanApply == false)
+    public async Task<ComposeApplyOutcome?> ApplyReviewedAsync(StackProjectViewModel project, ComposeOperation operation)
+    {
+        if (!CanApplyReview(project, operation))
         {
             Message = "The reviewed plan is blocked and cannot be applied.";
             return null;
@@ -105,7 +138,8 @@ public sealed class StacksViewModel : ViewModelBase
             outcome = await _serviceClient.ApplyComposeOperationAsync(
                 project.ProjectName,
                 operation,
-                project.ReviewToken!);
+                project.ReviewToken!,
+                project.SelectedProfiles());
             project.ClearReview();
             Message = outcome.Success
                 ? $"{operation} completed for {project.ProjectName}."
@@ -114,16 +148,6 @@ public sealed class StacksViewModel : ViewModelBase
         });
         return outcome;
     }
-
-    public async Task<ComposeApplyOutcome?> StopAsync(StackProjectViewModel project)
-        => await RunOutcomeAsync(
-            () => _serviceClient.StopComposeProjectAsync(project.ProjectName),
-            $"Stop completed for {project.ProjectName}.");
-
-    public async Task<ComposeApplyOutcome?> RemoveAsync(StackProjectViewModel project)
-        => await RunOutcomeAsync(
-            () => _serviceClient.RemoveComposeProjectAsync(project.ProjectName),
-            $"Removed {project.ProjectName}.");
 
     public void BeginEdit(StackProjectViewModel project)
     {
@@ -135,19 +159,8 @@ public sealed class StacksViewModel : ViewModelBase
             : $"Edit the source file and import it again: {project.SourcePath}";
     }
 
-    private async Task<ComposeApplyOutcome?> RunOutcomeAsync(
-        Func<Task<ComposeApplyOutcome>> operation,
-        string successMessage)
-    {
-        ComposeApplyOutcome? outcome = null;
-        await RunAsync(async () =>
-        {
-            outcome = await operation();
-            Message = outcome.Success ? successMessage : outcome.Message ?? "The Stack operation was refused.";
-            await RefreshAsync();
-        });
-        return outcome;
-    }
+    private static bool IsCleanupOperation(ComposeOperation operation) =>
+        operation is ComposeOperation.Stop or ComposeOperation.Down or ComposeOperation.Remove;
 
     private async Task RunAsync(Func<Task> action)
     {
@@ -159,7 +172,7 @@ public sealed class StacksViewModel : ViewModelBase
         catch (Exception ex)
         {
             Message = ex.Message;
-            _output.Write($"Stacks operation failed: {ex.Message}", ServiceLogLevel.Warning);
+            _output.Write($"Compose Project operation failed: {ex.Message}", ServiceLogLevel.Warning);
         }
         finally
         {
@@ -184,23 +197,6 @@ public sealed class StacksViewModel : ViewModelBase
         {
             Projects.Add(new StackProjectViewModel(status));
         }
-    }
-
-    private void UpdateProject(string projectName, ComposeReview review)
-    {
-        var existing = Projects.FirstOrDefault(project =>
-            string.Equals(project.ProjectName, projectName, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
-        {
-            existing.SetReview(review);
-            return;
-        }
-
-        Projects.Add(new StackProjectViewModel(new ComposeProjectStatus(
-            projectName,
-            review.ConfigHash,
-            review.Services.Select(service => new ComposeServiceStatus(service.Service, "not applied")).ToList())));
-        Projects[^1].SetReview(review);
     }
 
     private static string? EmptyToNull(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

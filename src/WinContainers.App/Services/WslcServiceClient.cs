@@ -292,7 +292,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         using var request = CreateRequest(HttpMethod.Get, "/api/compose/projects");
         var (json, success, status) = await SendAndReadBodyAsync(request);
         if (!success)
-            throw CreateApiException(json, status, "Unable to list Stacks.");
+            throw CreateApiException(json, status, "Unable to list Compose Projects.");
 
         try
         {
@@ -303,35 +303,25 @@ public sealed class WslcServiceClient : IWslcServiceClient
         }
         catch (JsonException ex)
         {
-            throw new HttpRequestException("The Stacks response was invalid.", ex);
+            throw new HttpRequestException("The Compose Project list response was invalid.", ex);
         }
     }
 
-    public async Task<ComposeProjectStatus?> GetComposeProjectStatusAsync(string projectName)
-    {
-        using var request = CreateRequest(HttpMethod.Get, $"/api/compose/projects/{Escape(projectName)}/status");
-        var (json, success, status) = await SendAndReadBodyAsync(request);
-        if (!success)
-        {
-            if (status == HttpStatusCode.NotFound)
-                return null;
-            throw CreateApiException(json, status, "Unable to load the Stack.");
-        }
-        return Deserialize<ComposeProjectStatus>(json, "The Stack status response was invalid.");
-    }
-
-    public async Task<ComposeReview?> ReviewComposeProjectAsync(string projectName, IReadOnlyList<string>? profiles = null)
+    public async Task<ComposeReview?> ReviewComposeProjectAsync(
+        string projectName,
+        IReadOnlyList<string>? profiles = null,
+        ComposeOperation operation = ComposeOperation.Up)
     {
         using var request = CreateRequest(HttpMethod.Post, $"/api/compose/projects/{Escape(projectName)}/review");
-        request.Content = JsonContent.Create(new { profiles = profiles ?? [] });
+        request.Content = JsonContent.Create(new { profiles = profiles ?? [], operation = operation.ToString() });
         var (json, success, status) = await SendAndReadBodyAsync(request);
         if (!success)
         {
             if (status == HttpStatusCode.NotFound)
                 return null;
-            throw CreateApiException(json, status, "Unable to review the Stack.");
+            throw CreateApiException(json, status, "Unable to review the Compose Project.");
         }
-        return Deserialize<ComposeReview>(json, "The Stack review response was invalid.");
+        return Deserialize<ComposeReview>(json, "The Compose Project review response was invalid.");
     }
 
     public async Task<ComposeImportResult> ImportComposeProjectAsync(string yaml, string? projectName = null, string? sourcePath = null)
@@ -348,7 +338,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
     public async Task<ComposeImportResult> UpdateComposeProjectAsync(string projectName, string yaml, string? sourcePath = null)
     {
         using var request = CreateRequest(HttpMethod.Put, $"/api/compose/projects/{Escape(projectName)}");
-        request.Content = JsonContent.Create(new { yaml, name = projectName, projectName, sourcePath });
+        request.Content = JsonContent.Create(new { yaml, name = projectName, sourcePath });
         var (json, success, status) = await SendAndReadBodyAsync(request);
         if (!success)
             throw CreateApiException(json, status, "Unable to update the Compose Project.");
@@ -367,26 +357,28 @@ public sealed class WslcServiceClient : IWslcServiceClient
             ComposeOperation.Up => "up",
             ComposeOperation.Down => "down",
             ComposeOperation.Restart => "restart",
+            ComposeOperation.Stop => "stop",
+            ComposeOperation.Remove => "remove",
             _ => throw new ArgumentException("Only reviewed lifecycle operations can be applied here.", nameof(operation))
         };
         using var request = CreateRequest(HttpMethod.Post, $"/api/compose/projects/{Escape(projectName)}/{route}");
-        request.Content = JsonContent.Create(new { effectiveToken = reviewToken, profiles = profiles ?? [] });
+        request.Content = JsonContent.Create(new { reviewToken, profiles = profiles ?? [] });
         var (json, success, status) = await SendAndReadBodyAsync(request);
-        return ReadComposeOutcome(json, success, status, "Unable to apply the reviewed Stack operation.");
+        return ReadComposeOutcome(json, success, status, "Unable to apply the reviewed Compose Project operation.");
     }
 
     public async Task<ComposeApplyOutcome> StopComposeProjectAsync(string projectName)
     {
         using var request = CreateRequest(HttpMethod.Post, $"/api/compose/projects/{Escape(projectName)}/stop");
         var (json, success, status) = await SendAndReadBodyAsync(request);
-        return ReadComposeOutcome(json, success, status, "Unable to stop the Stack.");
+        return ReadComposeOutcome(json, success, status, "Unable to stop the Compose Project.");
     }
 
     public async Task<ComposeApplyOutcome> RemoveComposeProjectAsync(string projectName)
     {
         using var request = CreateRequest(HttpMethod.Post, $"/api/compose/projects/{Escape(projectName)}/remove");
         var (json, success, status) = await SendAndReadBodyAsync(request);
-        return ReadComposeOutcome(json, success, status, "Unable to remove the Stack.");
+        return ReadComposeOutcome(json, success, status, "Unable to remove the Compose Project.");
     }
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string path)

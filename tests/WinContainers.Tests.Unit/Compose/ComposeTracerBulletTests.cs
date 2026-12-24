@@ -1075,6 +1075,8 @@ public sealed class ComposeTracerBulletTests : IDisposable
         var secondStaged = StagedSource(harness.Driver.RunSpecs[1].Volumes.Single(), "/run/secrets/api_key");
         secondStaged.Should().NotBe(firstStaged);
         File.ReadAllText(secondStaged).Should().Be(secondValue);
+        File.Exists(firstStaged).Should().BeFalse();
+        Directory.Exists(Path.GetDirectoryName(firstStaged)!).Should().BeFalse();
 
         var downReview = await harness.Service.ReviewAsync("rotation");
         var down = await harness.Service.ApplyAsync("rotation", ComposeOperation.Down, downReview!.ReviewToken);

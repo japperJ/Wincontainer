@@ -11,10 +11,17 @@ public static class WslcCapabilityNames
     public const string ContainerName = "container_name";
     public const string RestartPolicy = "restart_policy";
     public const string Healthcheck = "healthcheck";
+    public const string HealthcheckInterval = "healthcheck_interval";
+    public const string HealthcheckTimeout = "healthcheck_timeout";
+    public const string HealthcheckRetries = "healthcheck_retries";
+    public const string HealthcheckStartPeriod = "healthcheck_start_period";
+    public const string HealthcheckDisable = "healthcheck_disable";
     public const string StopSignal = "stop_signal";
     public const string StopTimeout = "stop_timeout";
     public const string Tmpfs = "tmpfs";
     public const string Dns = "dns";
+    public const string DnsSearch = "dns_search";
+    public const string DnsOptions = "dns_options";
     public const string ResourceLimits = "resource_limits";
     public const string PidsLimit = "pids_limit";
     public const string NetworkAlias = "network_alias";
@@ -37,10 +44,17 @@ public static class WslcCapabilityNames
         ContainerName,
         RestartPolicy,
         Healthcheck,
+        HealthcheckInterval,
+        HealthcheckTimeout,
+        HealthcheckRetries,
+        HealthcheckStartPeriod,
+        HealthcheckDisable,
         StopSignal,
         StopTimeout,
         Tmpfs,
         Dns,
+        DnsSearch,
+        DnsOptions,
         ResourceLimits,
         PidsLimit,
         NetworkAlias,

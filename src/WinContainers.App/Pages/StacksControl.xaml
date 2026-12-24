@@ -31,15 +31,15 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Header="Paste Compose YAML" Text="{Binding ImportYaml, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Import Compose YAML" />
-                <TextBox Grid.Row="1" Grid.Column="0" Header="Compose file path (optional)" Text="{Binding ImportFilePath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Compose file path" />
-                <TextBox Grid.Row="1" Grid.Column="1" Header="Project name (optional)" Text="{Binding ImportProjectName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Compose project name" />
+                <TextBox Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Header="Paste Compose YAML" Text="{x:Bind _viewModel.ImportYaml, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Import Compose YAML" />
+                <TextBox Grid.Row="1" Grid.Column="0" Header="Compose file path (optional)" Text="{x:Bind _viewModel.ImportFilePath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Compose file path" />
+                <TextBox Grid.Row="1" Grid.Column="1" Header="Project name (optional)" Text="{x:Bind _viewModel.ImportProjectName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Compose project name" />
                 <Button Grid.Row="1" Grid.Column="2" Content="Import YAML" VerticalAlignment="Bottom" Click="ImportYaml_Click" AutomationProperties.Name="Import YAML" />
-                <TextBlock Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" Text="{Binding Message}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" Text="{x:Bind _viewModel.Message, Mode=OneWay}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </Grid>
         </Border>
 
-        <ListView Grid.Row="2" x:Name="ProjectsList" ItemsSource="{Binding Projects}" SelectionMode="None" AutomationProperties.Name="Saved Compose Projects">
+        <ListView Grid.Row="2" x:Name="ProjectsList" ItemsSource="{x:Bind _viewModel.Projects, Mode=OneWay}" SelectionMode="None" AutomationProperties.Name="Saved Compose Projects">
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="models:StackProjectViewModel">
                     <Border Margin="0,0,0,12" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
@@ -69,12 +69,13 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                            <TextBox Header="Profiles (comma-separated, optional)" Text="{x:Bind Profiles, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Compose profiles" />
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button Content="Up" Click="Up_Click" AutomationProperties.Name="Review and apply Up" />
                                 <Button Content="Restart" Click="Restart_Click" AutomationProperties.Name="Review and apply Restart" />
-                                <Button Content="Stop" Click="Stop_Click" AutomationProperties.Name="Stop Stack" />
+                                <Button Content="Stop" Click="Stop_Click" AutomationProperties.Name="Review and apply Stop Compose Project" />
                                 <Button Content="Down" Click="Down_Click" AutomationProperties.Name="Review and apply Down" />
-                                <Button Content="Remove" Click="Remove_Click" AutomationProperties.Name="Remove Stack" />
+                                <Button Content="Remove" Click="Remove_Click" AutomationProperties.Name="Review and apply Remove Compose Project" />
                             </StackPanel>
                         </StackPanel>
                     </Border>

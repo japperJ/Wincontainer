@@ -30,7 +30,9 @@ public static class ServiceHost
         ContainerConfigFileStore? containerConfigStore = null,
         IContainerLogStreamer? logStreamerOverride = null,
         ComposeProjectStore? composeProjectStore = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IComposeReviewStore? composeReviewStore = null,
+        IComposeProjectService? composeProjectService = null)
     {
         var builder = WebApplication.CreateBuilder(args);
         var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
@@ -135,9 +137,15 @@ public static class ServiceHost
         builder.Services.AddSingleton(composeProjectStore ?? new ComposeProjectStore(
             ComposeProjectStore.DefaultStorageDirectory,
             new DpapiContainerConfigProtector()));
-        builder.Services.AddSingleton<IComposeReviewStore>(provider =>
-            new ComposeReviewStore(provider.GetRequiredService<TimeProvider>()));
-        builder.Services.AddSingleton<IComposeProjectService, ComposeProjectService>();
+        if (composeReviewStore is not null)
+            builder.Services.AddSingleton(composeReviewStore);
+        else
+            builder.Services.AddSingleton<IComposeReviewStore>(provider =>
+                new ComposeReviewStore(provider.GetRequiredService<TimeProvider>()));
+        if (composeProjectService is not null)
+            builder.Services.AddSingleton(composeProjectService);
+        else
+            builder.Services.AddSingleton<IComposeProjectService, ComposeProjectService>();
 
         builder.Services.Configure<FormOptions>(o =>
         {
@@ -448,9 +456,7 @@ public static class ServiceHost
             IComposeProjectService compose,
             CancellationToken ct) =>
         {
-            var files = request.Files is { Count: > 0 }
-                ? request.Files
-                : request.ComposeFiles ?? [];
+            var files = request.Files ?? [];
             if (string.IsNullOrWhiteSpace(request.Yaml)
                 && string.IsNullOrWhiteSpace(request.SourcePath)
                 && files.Count == 0)
@@ -463,7 +469,7 @@ public static class ServiceHost
                 var result = await compose.ImportAsync(
                     new ComposeImportRequest(
                         request.Yaml ?? string.Empty,
-                        string.IsNullOrWhiteSpace(request.Name) ? request.ProjectName : request.Name,
+                        request.Name,
                         request.SourcePath)
                     {
                         Files = files,
@@ -485,9 +491,7 @@ public static class ServiceHost
             IComposeProjectService compose,
             CancellationToken ct) =>
         {
-            var files = request.Files is { Count: > 0 }
-                ? request.Files
-                : request.ComposeFiles ?? [];
+            var files = request.Files ?? [];
             if (string.IsNullOrWhiteSpace(request.Yaml)
                 && string.IsNullOrWhiteSpace(request.SourcePath)
                 && files.Count == 0)
@@ -521,27 +525,9 @@ public static class ServiceHost
             return Results.Ok(new { projects });
         });
 
-        app.MapGet("/api/compose/projects/{name}", async (
-            string name,
-            IComposeProjectService compose,
-            CancellationToken ct) =>
-        {
-            var status = await compose.GetStatusAsync(name, ct);
-            return status is null
-                ? Results.NotFound(new { error = "Compose Project was not found." })
-                : Results.Ok(status);
-        });
+        app.MapGet("/api/compose/projects/{name}", GetComposeProjectStatusAsync);
 
-        app.MapGet("/api/compose/projects/{name}/status", async (
-            string name,
-            IComposeProjectService compose,
-            CancellationToken ct) =>
-        {
-            var status = await compose.GetStatusAsync(name, ct);
-            return status is null
-                ? Results.NotFound(new { error = "Compose Project was not found." })
-                : Results.Ok(status);
-        });
+        app.MapGet("/api/compose/projects/{name}/status", GetComposeProjectStatusAsync);
 
         app.MapPost("/api/compose/projects/{name}/review", async (
             string name,
@@ -550,12 +536,14 @@ public static class ServiceHost
             CancellationToken ct) =>
         {
             IReadOnlyList<string>? bodyProfiles = null;
+            string? bodyOperation = null;
             if (httpRequest.HasJsonContentType())
             {
                 try
                 {
                     var body = await httpRequest.ReadFromJsonAsync<ComposeProfilesRequest>(ct);
                     bodyProfiles = body?.Profiles;
+                    bodyOperation = body?.Operation;
                 }
                 catch (JsonException)
                 {
@@ -563,8 +551,19 @@ public static class ServiceHost
                 }
             }
 
+            var operation = ComposeOperation.Up;
+            var requestedOperation = httpRequest.Query["operation"].FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(requestedOperation))
+                requestedOperation = bodyOperation;
+            if (!string.IsNullOrWhiteSpace(requestedOperation)
+                && (!Enum.TryParse<ComposeOperation>(requestedOperation, ignoreCase: true, out operation)
+                    || !Enum.IsDefined(operation)))
+            {
+                return Results.BadRequest(new { error = "The requested Compose lifecycle operation is not valid." });
+            }
+
             var profiles = ReadComposeProfiles(httpRequest, bodyProfiles);
-            var review = await compose.ReviewAsync(name, profiles, ct);
+            var review = await compose.ReviewAsync(name, operation, profiles, ct);
             return review is null
                 ? Results.NotFound(new { error = "Compose Project was not found." })
                 : Results.Ok(review);
@@ -578,7 +577,7 @@ public static class ServiceHost
             CancellationToken ct) =>
         {
             var profiles = ReadComposeProfiles(httpRequest, request.Profiles);
-            var outcome = await compose.ApplyAsync(name, ComposeOperation.Up, request.EffectiveToken, profiles, ct);
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Up, request.ReviewToken, profiles, ct);
             return ComposeOutcomeResult(outcome);
         });
 
@@ -590,44 +589,39 @@ public static class ServiceHost
             CancellationToken ct) =>
         {
             var profiles = ReadComposeProfiles(httpRequest, request.Profiles);
-            var outcome = await compose.ApplyAsync(name, ComposeOperation.Down, request.EffectiveToken, profiles, ct);
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Down, request.ReviewToken, profiles, ct);
             return ComposeOutcomeResult(outcome);
         });
 
         app.MapPost("/api/compose/projects/{name}/stop", async (
             string name,
+            HttpRequest httpRequest,
             IComposeProjectService compose,
             CancellationToken ct) =>
         {
-            var outcome = await compose.StopAsync(name, ct);
+            var (body, parseError) = await ReadOptionalComposeApplyAsync(httpRequest, ct);
+            if (parseError is not null)
+                return parseError;
+            var profiles = ReadComposeProfiles(httpRequest, body?.Profiles);
+            var outcome = string.IsNullOrWhiteSpace(body?.ReviewToken)
+                ? await compose.StopAsync(name, ct)
+                : await compose.ApplyAsync(name, ComposeOperation.Stop, body.ReviewToken, profiles, ct);
             return ComposeOutcomeResult(outcome);
         });
 
-        app.MapPost("/api/compose/projects/{name}/remove", async (
-            string name,
-            IComposeProjectService compose,
-            CancellationToken ct) =>
-        {
-            var outcome = await compose.RemoveAsync(name, ct);
-            return ComposeOutcomeResult(outcome);
-        });
+        app.MapPost("/api/compose/projects/{name}/remove", RemoveComposeProjectAsync);
 
-        app.MapDelete("/api/compose/projects/{name}", async (
-            string name,
-            IComposeProjectService compose,
-            CancellationToken ct) =>
-        {
-            var outcome = await compose.RemoveAsync(name, ct);
-            return ComposeOutcomeResult(outcome);
-        });
+        app.MapDelete("/api/compose/projects/{name}", RemoveComposeProjectAsync);
 
         app.MapPost("/api/compose/projects/{name}/restart", async (
             string name,
+            HttpRequest httpRequest,
             ComposeApplyRequest request,
             IComposeProjectService compose,
             CancellationToken ct) =>
         {
-            var outcome = await compose.ApplyAsync(name, ComposeOperation.Restart, request.EffectiveToken, ct);
+            var profiles = ReadComposeProfiles(httpRequest, request.Profiles);
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Restart, request.ReviewToken, profiles, ct);
             return ComposeOutcomeResult(outcome);
         });
 
@@ -820,6 +814,50 @@ public static class ServiceHost
         return app;
     }
 
+    private static async Task<IResult> GetComposeProjectStatusAsync(
+        string name,
+        IComposeProjectService compose,
+        CancellationToken ct)
+    {
+        var status = await compose.GetStatusAsync(name, ct);
+        return status is null
+            ? Results.NotFound(new { error = "Compose Project was not found." })
+            : Results.Ok(status);
+    }
+
+    private static async Task<IResult> RemoveComposeProjectAsync(
+        string name,
+        HttpRequest httpRequest,
+        IComposeProjectService compose,
+        CancellationToken ct)
+    {
+        var (body, parseError) = await ReadOptionalComposeApplyAsync(httpRequest, ct);
+        if (parseError is not null)
+            return parseError;
+        var profiles = ReadComposeProfiles(httpRequest, body?.Profiles);
+        var outcome = string.IsNullOrWhiteSpace(body?.ReviewToken)
+            ? await compose.RemoveAsync(name, ct)
+            : await compose.ApplyAsync(name, ComposeOperation.Remove, body.ReviewToken, profiles, ct);
+        return ComposeOutcomeResult(outcome);
+    }
+
+    private static async Task<(ComposeApplyRequest? Body, IResult? Error)> ReadOptionalComposeApplyAsync(
+        HttpRequest request,
+        CancellationToken ct)
+    {
+        if (!request.HasJsonContentType())
+            return (null, null);
+        try
+        {
+            var body = await request.ReadFromJsonAsync<ComposeApplyRequest>(ct);
+            return (body, null);
+        }
+        catch (JsonException)
+        {
+            return (null, Results.BadRequest(new { error = "The Compose apply request body is invalid." }));
+        }
+    }
+
     private static IReadOnlyList<string> ReadComposeProfiles(
         HttpRequest request,
         IReadOnlyList<string>? bodyProfiles)
@@ -848,11 +886,22 @@ public static class ServiceHost
             return Results.Ok(outcome);
         if (string.Equals(outcome.FailureReason, "project_not_found", StringComparison.Ordinal))
             return Results.NotFound(outcome);
-        if (outcome.FailureReason is "invalid_token" or "token_expired" or "token_project_mismatch" or "config_drift" or "inventory_drift" or "image_drift" or "blocked_configuration" or "container_name_conflict")
+        if (outcome.FailureReason is "invalid_token"
+            or "token_expired"
+            or "token_project_mismatch"
+            or "config_drift"
+            or "inventory_drift"
+            or "image_drift"
+            or "blocked_configuration"
+            or "container_name_conflict"
+            or ComposeReconciliationPlanner.PortConflictCode
+            or "preflight_failed"
+            or ComposeReconciliationPlanner.InstanceLimitExceededCode
+            or "not_applied")
+        {
             return Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
-        if (outcome.FailureReason is "blocked_configuration" or "preflight_failed"
-            or ComposeReconciliationPlanner.InstanceLimitExceededCode)
-            return Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
+        }
+
         return Results.Json(outcome, statusCode: StatusCodes.Status500InternalServerError);
     }
 
@@ -1165,16 +1214,10 @@ public sealed record ComposeImportRequestDto(
     string? Yaml,
     string? Name = null,
     string? SourcePath = null,
-    string? ProjectName = null,
     IReadOnlyList<string>? Files = null,
-    IReadOnlyList<string>? ComposeFiles = null,
     IReadOnlyList<string>? MergeFiles = null,
     IReadOnlyDictionary<string, string?>? Environment = null);
 public sealed record ComposeApplyRequest(
     string? ReviewToken,
-    string? Token = null,
-    IReadOnlyList<string>? Profiles = null)
-{
-    public string? EffectiveToken => string.IsNullOrWhiteSpace(ReviewToken) ? Token : ReviewToken;
-}
-public sealed record ComposeProfilesRequest(IReadOnlyList<string>? Profiles = null);
+    IReadOnlyList<string>? Profiles = null);
+public sealed record ComposeProfilesRequest(IReadOnlyList<string>? Profiles = null, string? Operation = null);

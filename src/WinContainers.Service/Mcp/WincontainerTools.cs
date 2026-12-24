@@ -235,25 +235,6 @@ public class WincontainerTools
         string ProjectName,
         IReadOnlyList<ComposeMcpServiceStatus> Services);
 
-    private sealed record ComposeMcpReviewService(
-        string Service,
-        string Image,
-        string? ContainerName,
-        IReadOnlyList<string> Ports,
-        IReadOnlyList<string> EnvironmentVariables,
-        int VolumeCount);
-
-    private sealed record ComposeMcpReviewRow(
-        string Service,
-        string Setting,
-        ComposeReviewOutcome Outcome);
-
-    private sealed record ComposeMcpApprovalReview(
-        string ProjectName,
-        string Operation,
-        IReadOnlyList<ComposeMcpReviewService> Services,
-        IReadOnlyList<ComposeMcpReviewRow> Rows);
-
     private sealed record ComposeMcpServiceOutcome(
         string Service,
         string Action,
@@ -265,48 +246,46 @@ public class WincontainerTools
         ComposeOperation Operation,
         bool Success,
         string? FailureReason,
+        string? Message,
         IReadOnlyList<ComposeMcpServiceOutcome> Services,
         IReadOnlyList<string> CreatedResources,
         IReadOnlyList<string> RetainedResources);
 
+    private static ComposeMcpProjectStatus ProjectComposeStatus(ComposeProjectStatus status) =>
+        new(
+            status.ProjectName,
+            status.Services.Select(service => new ComposeMcpServiceStatus(
+                service.Service,
+                service.State,
+                service.ContainerId,
+                service.ContainerName)).ToList());
+
     private static string SerializeComposeStatus(ComposeProjectStatus status) =>
-        JsonSerializer.Serialize(
-            new ComposeMcpProjectStatus(
-                status.ProjectName,
-                status.Services.Select(service => new ComposeMcpServiceStatus(
-                    service.Service,
-                    service.State,
-                    service.ContainerId,
-                    service.ContainerName)).ToList()),
-            JsonOptions);
+        JsonSerializer.Serialize(ProjectComposeStatus(status), JsonOptions);
 
     private static string SerializeComposeStatuses(IReadOnlyList<ComposeProjectStatus> statuses) =>
-        JsonSerializer.Serialize(
-            statuses.Select(status => new ComposeMcpProjectStatus(
-                status.ProjectName,
-                status.Services.Select(service => new ComposeMcpServiceStatus(
-                    service.Service,
-                    service.State,
-                    service.ContainerId,
-                    service.ContainerName)).ToList())).ToList(),
-            JsonOptions);
+        JsonSerializer.Serialize(statuses.Select(ProjectComposeStatus).ToList(), JsonOptions);
 
     private static string SerializeComposeApprovalReview(ComposeReview review, ComposeOperation operation) =>
         JsonSerializer.Serialize(
-            new ComposeMcpApprovalReview(
-                review.ProjectName,
-                operation.ToString(),
-                review.Services.Select(service => new ComposeMcpReviewService(
-                    service.Service,
-                    service.Image,
-                    service.ContainerName,
-                    service.Ports,
-                    service.EnvironmentVariables,
-                    service.VolumeCount)).ToList(),
-                review.Rows.Select(row => new ComposeMcpReviewRow(
+            new
+            {
+                projectName = review.ProjectName,
+                configHash = review.ConfigHash,
+                operation = operation.ToString(),
+                profiles = review.Profiles,
+                services = review.Services,
+                rows = review.Rows.Select(row => new
+                {
                     row.Service,
                     row.Setting,
-                    row.Outcome)).ToList()),
+                    row.Outcome,
+                    row.Message
+                }),
+                engine = review.Engine,
+                inventory = review.Inventory,
+                plan = review.Plan
+            },
             JsonOptions);
 
     private static string SerializeComposeOutcome(ComposeApplyOutcome outcome) =>
@@ -316,6 +295,7 @@ public class WincontainerTools
                 outcome.Operation,
                 outcome.Success,
                 outcome.FailureReason,
+                outcome.Message,
                 outcome.Services.Select(service => new ComposeMcpServiceOutcome(
                     service.Service,
                     service.Action,
@@ -336,7 +316,7 @@ public class WincontainerTools
     {
         RequireNonEmpty(projectName, "Compose Project name");
         var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
-        var review = await compose.ReviewAsync(projectName, selectedProfiles, ct);
+        var review = await compose.ReviewAsync(projectName, operation, selectedProfiles, ct);
         if (review is null)
         {
             return Wrap(
@@ -351,7 +331,7 @@ public class WincontainerTools
         // review token can reach the shared facade.
         var approval = await RequestHumanApprovalAsync(
             toolName,
-            $"Approve this redacted Compose Compatibility Review:\n{SerializeComposeApprovalReview(review, operation)}",
+            $"Approve {toolName} for this redacted Compose Compatibility Review:\n{SerializeComposeApprovalReview(review, operation)}",
             server,
             ct,
             alwaysElicit: true);
@@ -359,9 +339,7 @@ public class WincontainerTools
             return approval.Response!;
 
         ct.ThrowIfCancellationRequested();
-        var outcome = operation == ComposeOperation.Restart
-            ? await compose.ApplyAsync(projectName, operation, review.ReviewToken, ct)
-            : await compose.ApplyAsync(projectName, operation, review.ReviewToken, selectedProfiles, ct);
+        var outcome = await compose.ApplyAsync(projectName, operation, review.ReviewToken, selectedProfiles, ct);
         return Wrap(
             toolName,
             outcome.Success,
