@@ -406,6 +406,8 @@ public class RuntimeContractTests
         methods.Should().Contain(nameof(IWslcDriver.GetContainersAsync));
         methods.Should().Contain(nameof(IWslcDriver.StartContainerAsync));
         methods.Should().Contain(nameof(IWslcDriver.StopContainerAsync));
+        methods.Should().Contain(nameof(IWslcDriver.RestartContainerAsync));
+        methods.Should().Contain(nameof(IWslcDriver.GetImageIdentityAsync));
         methods.Should().Contain(nameof(IWslcDriver.RemoveContainerAsync));
         methods.Should().Contain(nameof(IWslcDriver.GetImagesAsync));
         methods.Should().Contain(nameof(IWslcDriver.PullImageAsync));
@@ -2659,6 +2661,7 @@ public class RuntimeContractTests
         public Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default) => Task.FromResult(string.Empty);
         public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
@@ -2668,6 +2671,8 @@ public class RuntimeContractTests
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => throw _cancellation;
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            Task.FromResult(new ImageIdentityEvidence(image));
         public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult(string.Empty);

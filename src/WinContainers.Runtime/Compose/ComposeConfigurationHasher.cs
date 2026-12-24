@@ -44,6 +44,40 @@ public static class ComposeConfigurationHasher
                 })
         };
 
+        return Hash(canonical);
+    }
+
+    /// <summary>
+    /// Produces the normalized per-service configuration fingerprint stored in the Applied
+    /// Snapshot. Only the changed service differs, so unrelated services are kept on <c>up</c>.
+    /// </summary>
+    public static string ComputeService(ComposeServiceConfig service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+
+        var canonical = new
+        {
+            name = service.Name,
+            image = service.Image,
+            containerName = service.ContainerName,
+            ports = service.Ports,
+            volumes = service.Volumes.Select(volume => new
+            {
+                source = volume.Source,
+                target = volume.Target,
+                mode = volume.Mode,
+                named = volume.IsNamedVolume
+            }),
+            environment = service.Environment
+                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry => new { name = entry.Key, value = entry.Value })
+        };
+
+        return Hash(canonical);
+    }
+
+    private static string Hash(object canonical)
+    {
         var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(canonical, JsonOptions));
         return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     }

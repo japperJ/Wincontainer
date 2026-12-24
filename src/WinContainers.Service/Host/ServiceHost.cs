@@ -528,6 +528,63 @@ public static class ServiceHost
             return ComposeOutcomeResult(outcome);
         });
 
+        app.MapPost("/api/compose/projects/{name}/restart", async (
+            string name,
+            ComposeApplyRequest request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Restart, request.EffectiveToken, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/stop", async (
+            string name,
+            ComposeApplyRequest request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Stop, request.EffectiveToken, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapGet("/api/compose/projects/{name}/plan", async (
+            string name,
+            string? operation,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var requested = string.IsNullOrWhiteSpace(operation) ? nameof(ComposeOperation.Up) : operation;
+            if (!Enum.TryParse<ComposeOperation>(requested, ignoreCase: true, out var parsed)
+                || !Enum.IsDefined(parsed))
+            {
+                return Results.BadRequest(new { error = "The requested Compose lifecycle operation is not valid." });
+            }
+
+            var plan = await compose.PlanAsync(name, parsed, ct);
+            return plan is null
+                ? Results.NotFound(new { error = "Compose Project was not found." })
+                : Results.Ok(plan);
+        });
+
+        app.MapGet("/api/compose/projects/{name}/plan/{operation}", async (
+            string name,
+            string operation,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            if (!Enum.TryParse<ComposeOperation>(operation, ignoreCase: true, out var parsed)
+                || !Enum.IsDefined(parsed))
+            {
+                return Results.BadRequest(new { error = "The requested Compose lifecycle operation is not valid." });
+            }
+
+            var plan = await compose.PlanAsync(name, parsed, ct);
+            return plan is null
+                ? Results.NotFound(new { error = "Compose Project was not found." })
+                : Results.Ok(plan);
+        });
+
         app.MapGet("/api/runtime/version", async (CancellationToken ct) =>
             Results.Ok(new { version = await driver.GetVersionAsync(ct) }));
 
@@ -687,6 +744,9 @@ public static class ServiceHost
         if (string.Equals(outcome.FailureReason, "project_not_found", StringComparison.Ordinal))
             return Results.NotFound(outcome);
         if (outcome.FailureReason is "invalid_token" or "token_expired" or "token_project_mismatch" or "config_drift")
+            return Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
+        if (outcome.FailureReason is "blocked_configuration" or "preflight_failed"
+            or ComposeReconciliationPlanner.InstanceLimitExceededCode)
             return Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
         return Results.Json(outcome, statusCode: StatusCodes.Status500InternalServerError);
     }

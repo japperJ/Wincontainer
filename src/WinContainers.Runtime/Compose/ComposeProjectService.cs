@@ -5,8 +5,8 @@ using WinContainers.Runtime.Models;
 namespace WinContainers.Runtime.Compose;
 
 /// <summary>
-/// Tracer-bullet Compose review/apply façade. Later tickets extend the planner and lifecycle
-/// behavior behind this same contract.
+/// Shared Compose review/apply façade. Review previews and every lifecycle operation classify
+/// through <see cref="ComposeReconciliationPlanner"/> using the same fresh evidence.
 /// </summary>
 public sealed class ComposeProjectService(
     ComposeProjectStore store,
@@ -14,7 +14,7 @@ public sealed class ComposeProjectService(
     IWslcDriver driver,
     TimeProvider timeProvider) : IComposeProjectService
 {
-    public Task<ComposeImportResult> ImportAsync(ComposeImportRequest request, CancellationToken ct = default)
+    public async Task<ComposeImportResult> ImportAsync(ComposeImportRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
@@ -32,20 +32,57 @@ public sealed class ComposeProjectService(
         };
         store.Save(project);
 
-        var review = CreateReview(project);
+        var review = await CreateReviewAsync(project, ct);
         var summary = new ComposeProjectSummary(
             desired.ProjectName,
             desired.SourcePath,
             desired.ConfigHash,
             desired.Services.Keys.OrderBy(name => name, StringComparer.Ordinal).ToList());
-        return Task.FromResult(new ComposeImportResult(summary, review));
+        return new ComposeImportResult(summary, review);
     }
 
-    public Task<ComposeReview?> ReviewAsync(string projectName, CancellationToken ct = default)
+    public async Task<ComposeReview?> ReviewAsync(string projectName, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var project = store.Get(projectName);
-        return Task.FromResult(project is null ? null : CreateReview(project));
+        if (project is null)
+            return null;
+        return await CreateReviewAsync(project, ct);
+    }
+
+    public async Task<ComposeReconciliationPlan?> PlanAsync(
+        string projectName,
+        ComposeOperation operation,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var project = store.Get(projectName);
+        if (project is null)
+            return null;
+
+        if (operation == ComposeOperation.Up)
+            return await BuildUpPlanAsync(project, ct);
+
+        var containersOutput = await driver.GetContainersAsync(ct);
+        if (IsRuntimeError(containersOutput))
+        {
+            return ComposeReconciliationPlanner.Build(new ComposePlanContext
+            {
+                Operation = operation,
+                Desired = project.Desired,
+                Applied = project.Applied,
+                InventoryError = containersOutput
+            });
+        }
+
+        var containers = WslcContainerParser.ParseContainers(containersOutput);
+        return ComposeReconciliationPlanner.Build(new ComposePlanContext
+        {
+            Operation = operation,
+            Desired = project.Desired,
+            Applied = project.Applied,
+            Containers = containers
+        });
     }
 
     public async Task<ComposeApplyOutcome> ApplyAsync(
@@ -59,6 +96,8 @@ public sealed class ComposeProjectService(
         {
             ComposeOperation.Up => await ApplyUpAsync(projectName, reviewToken, ct),
             ComposeOperation.Down => await ApplyDownAsync(projectName, reviewToken, ct),
+            ComposeOperation.Stop => await ApplyStopAsync(projectName, reviewToken, ct),
+            ComposeOperation.Restart => await ApplyRestartAsync(projectName, reviewToken, ct),
             _ => ComposeApplyOutcome.Refused(
                 projectName,
                 operation,
@@ -92,6 +131,375 @@ public sealed class ComposeProjectService(
             .ToList();
     }
 
+    private async Task<ComposeApplyOutcome> ApplyUpAsync(
+        string projectName,
+        string? reviewToken,
+        CancellationToken ct)
+    {
+        var project = store.Get(projectName);
+        if (project is null)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Up,
+                "project_not_found",
+                "Compose Project was not found.");
+        }
+
+        var desired = project.Desired;
+        var consumed = reviewStore.Consume(reviewToken ?? string.Empty, desired.ProjectName, desired.ConfigHash);
+        if (!consumed.IsConsumed)
+            return RefusalForConsumeStatus(projectName, ComposeOperation.Up, consumed.Status);
+
+        if (desired.ReviewRows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked))
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Up,
+                "blocked_configuration",
+                "The Compose Project has blocked settings and cannot be applied.");
+        }
+
+        if (desired.Services.Count > ComposeReconciliationPlanner.MaxPlanEntries)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Up,
+                ComposeReconciliationPlanner.InstanceLimitExceededCode,
+                $"The plan would contain {desired.Services.Count} service instances, exceeding the maximum of {ComposeReconciliationPlanner.MaxPlanEntries}.");
+        }
+
+        var createdResources = new List<string>();
+        var serviceOutcomes = new List<ComposeServiceOutcome>();
+
+        var networksOutput = await driver.GetNetworksAsync(ct);
+        if (IsRuntimeError(networksOutput))
+            return FailRuntime(project, ComposeOperation.Up, networksOutput, createdResources, serviceOutcomes);
+
+        var volumesOutput = await driver.GetVolumesAsync(ct);
+        if (IsRuntimeError(volumesOutput))
+            return FailRuntime(project, ComposeOperation.Up, volumesOutput, createdResources, serviceOutcomes);
+
+        var imagesOutput = await driver.GetImagesAsync(ct);
+        if (IsRuntimeError(imagesOutput))
+            return FailRuntime(project, ComposeOperation.Up, imagesOutput, createdResources, serviceOutcomes);
+        var images = WslcContainerParser.ParseImages(imagesOutput);
+
+        var containersOutput = await driver.GetContainersAsync(ct);
+        if (IsRuntimeError(containersOutput))
+            return FailRuntime(project, ComposeOperation.Up, containersOutput, createdResources, serviceOutcomes);
+        var containers = WslcContainerParser.ParseContainers(containersOutput);
+
+        var identities = await ResolveImageIdentitiesAsync(desired, ct);
+        var plan = ComposeReconciliationPlanner.Build(new ComposePlanContext
+        {
+            Operation = ComposeOperation.Up,
+            Desired = desired,
+            Applied = project.Applied,
+            Containers = containers,
+            ImageIdentities = identities
+        });
+        if (!plan.CanApply)
+        {
+            return PreflightRefusal(projectName, ComposeOperation.Up, plan);
+        }
+
+        // Whole-graph preflight passed. Ensure every image needed by create/recreate is
+        // available before any destructive step removes an existing container.
+        var ensuredImages = new HashSet<string>(StringComparer.Ordinal);
+        var orderedServices = desired.Services.Values
+            .OrderBy(service => service.Name, StringComparer.Ordinal)
+            .ToList();
+        foreach (var entry in plan.Entries.Where(entry => entry.Action is ComposeServiceAction.Create or ComposeServiceAction.Recreate))
+        {
+            var service = desired.Services[entry.Service];
+            if (!HasImage(images, service.Image) && ensuredImages.Add(service.Image))
+            {
+                var pullResult = await driver.PullImageAsync(service.Image, ct);
+                if (IsRuntimeError(pullResult))
+                {
+                    serviceOutcomes.Add(new ComposeServiceOutcome(
+                        service.Name,
+                        "pull",
+                        "failed",
+                        null,
+                        ComposeRedaction.Redact(pullResult, desired)));
+                    return FailRuntime(project, ComposeOperation.Up, pullResult, createdResources, serviceOutcomes);
+                }
+
+                var refreshed = await driver.GetImageIdentityAsync(service.Image, ct);
+                if (!refreshed.HasError)
+                    identities[service.Name] = refreshed;
+            }
+        }
+
+        var existingNetworks = WslcResourceParser.ParseNetworks(networksOutput)
+            .Select(network => network.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var networkName = ComposeResourceNaming.DefaultNetwork(desired.ProjectName);
+        var createdNetworkNames = new List<string>();
+        if (!existingNetworks.Contains(networkName))
+        {
+            var networkResult = await driver.CreateNetworkAsync(
+                networkName,
+                ComposeLabels.ForNetwork(desired.ProjectName),
+                ct);
+            if (IsRuntimeError(networkResult))
+                return FailRuntime(project, ComposeOperation.Up, networkResult, createdResources, serviceOutcomes);
+            createdResources.Add($"network:{networkName}");
+            createdNetworkNames.Add(networkName);
+        }
+
+        var existingVolumes = WslcResourceParser.ParseVolumes(volumesOutput)
+            .Select(volume => volume.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var namedVolumeSources = desired.Services.Values
+            .SelectMany(service => service.Volumes)
+            .Where(volume => volume.IsNamedVolume)
+            .Select(volume => volume.Source)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(source => source, StringComparer.Ordinal)
+            .ToList();
+        var createdVolumeNames = new List<string>();
+        foreach (var source in namedVolumeSources)
+        {
+            var volumeName = ComposeResourceNaming.Volume(desired.ProjectName, source);
+            if (existingVolumes.Contains(volumeName))
+                continue;
+
+            var volumeResult = await driver.CreateVolumeAsync(
+                volumeName,
+                ComposeLabels.ForVolume(desired.ProjectName),
+                ct);
+            if (IsRuntimeError(volumeResult))
+                return FailRuntime(project, ComposeOperation.Up, volumeResult, createdResources, serviceOutcomes);
+            createdResources.Add($"volume:{volumeName}");
+            createdVolumeNames.Add(volumeName);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var snapshots = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal);
+        foreach (var entry in plan.Entries)
+        {
+            if (entry.Action == ComposeServiceAction.Remove)
+            {
+                if (string.IsNullOrWhiteSpace(entry.ContainerId))
+                {
+                    serviceOutcomes.Add(new ComposeServiceOutcome(entry.Service, "remove", "missing"));
+                    continue;
+                }
+
+                var removeResult = await driver.RemoveContainerAsync(entry.ContainerId, force: true, ct);
+                if (IsRuntimeError(removeResult))
+                {
+                    serviceOutcomes.Add(new ComposeServiceOutcome(
+                        entry.Service,
+                        "remove",
+                        "failed",
+                        entry.ContainerId,
+                        ComposeRedaction.Redact(removeResult, desired)));
+                    return FailRuntime(project, ComposeOperation.Up, removeResult, createdResources, serviceOutcomes);
+                }
+
+                serviceOutcomes.Add(new ComposeServiceOutcome(entry.Service, "removed", "removed", entry.ContainerId));
+                continue;
+            }
+
+            var service = desired.Services[entry.Service];
+            var previousSnapshot = project.Applied?.Services.GetValueOrDefault(service.Name);
+            switch (entry.Action)
+            {
+                case ComposeServiceAction.Keep:
+                {
+                    var existing = containers.FirstOrDefault(container =>
+                        string.Equals(container.Id, entry.ContainerId, StringComparison.Ordinal));
+                    var state = existing is not null && WslcContainerParser.IsRunningStatus(existing.Status)
+                        ? "running"
+                        : "stopped";
+                    serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "kept", state, entry.ContainerId));
+                    snapshots[service.Name] = BuildSnapshot(
+                        service,
+                        entry.ContainerId,
+                        existing?.Name ?? entry.ContainerName,
+                        desired.ConfigHash,
+                        identities,
+                        previousSnapshot,
+                        now);
+                    break;
+                }
+                case ComposeServiceAction.Start:
+                {
+                    if (string.IsNullOrWhiteSpace(entry.ContainerId))
+                    {
+                        serviceOutcomes.Add(new ComposeServiceOutcome(
+                            service.Name,
+                            "start",
+                            "failed",
+                            null,
+                            "Service container is missing."));
+                        return FailRuntime(
+                            project,
+                            ComposeOperation.Up,
+                            "Service container is missing.",
+                            createdResources,
+                            serviceOutcomes);
+                    }
+
+                    var startResult = await driver.StartContainerAsync(entry.ContainerId, ct);
+                    if (IsRuntimeError(startResult))
+                    {
+                        serviceOutcomes.Add(new ComposeServiceOutcome(
+                            service.Name,
+                            "start",
+                            "failed",
+                            entry.ContainerId,
+                            ComposeRedaction.Redact(startResult, desired)));
+                        return FailRuntime(project, ComposeOperation.Up, startResult, createdResources, serviceOutcomes);
+                    }
+
+                    serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "started", "running", entry.ContainerId));
+                    snapshots[service.Name] = BuildSnapshot(
+                        service,
+                        entry.ContainerId,
+                        entry.ContainerName,
+                        desired.ConfigHash,
+                        identities,
+                        previousSnapshot,
+                        now);
+                    break;
+                }
+                case ComposeServiceAction.Recreate:
+                {
+                    if (!string.IsNullOrWhiteSpace(entry.ContainerId))
+                    {
+                        var removeResult = await driver.RemoveContainerAsync(entry.ContainerId, force: true, ct);
+                        if (IsRuntimeError(removeResult))
+                        {
+                            serviceOutcomes.Add(new ComposeServiceOutcome(
+                                service.Name,
+                                "recreate",
+                                "failed",
+                                entry.ContainerId,
+                                ComposeRedaction.Redact(removeResult, desired)));
+                            return FailRuntime(project, ComposeOperation.Up, removeResult, createdResources, serviceOutcomes);
+                        }
+                    }
+
+                    if (string.IsNullOrWhiteSpace(service.Image))
+                    {
+                        serviceOutcomes.Add(new ComposeServiceOutcome(
+                            service.Name,
+                            "recreate",
+                            "failed",
+                            null,
+                            "Service image is missing."));
+                        return FailRuntime(
+                            project,
+                            ComposeOperation.Up,
+                            "Service image is missing.",
+                            createdResources,
+                            serviceOutcomes);
+                    }
+
+                    var recreateSpec = BuildRunSpec(desired, service, networkName);
+                    var recreateResult = await driver.RunContainerAsync(recreateSpec, ct);
+                    if (IsRuntimeError(recreateResult))
+                    {
+                        serviceOutcomes.Add(new ComposeServiceOutcome(
+                            service.Name,
+                            "recreate",
+                            "failed",
+                            null,
+                            ComposeRedaction.Redact(recreateResult, desired)));
+                        return FailRuntime(project, ComposeOperation.Up, recreateResult, createdResources, serviceOutcomes);
+                    }
+
+                    var recreatedId = string.IsNullOrWhiteSpace(recreateResult) ? null : recreateResult.Trim();
+                    serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "recreated", "created", recreatedId));
+                    createdResources.Add($"container:{recreateSpec.Name}");
+                    snapshots[service.Name] = BuildSnapshot(
+                        service,
+                        recreatedId,
+                        recreateSpec.Name,
+                        desired.ConfigHash,
+                        identities,
+                        previousSnapshot,
+                        now);
+                    break;
+                }
+                case ComposeServiceAction.Create:
+                {
+                    if (string.IsNullOrWhiteSpace(service.Image))
+                    {
+                        serviceOutcomes.Add(new ComposeServiceOutcome(
+                            service.Name,
+                            "create",
+                            "failed",
+                            null,
+                            "Service image is missing."));
+                        return FailRuntime(
+                            project,
+                            ComposeOperation.Up,
+                            "Service image is missing.",
+                            createdResources,
+                            serviceOutcomes);
+                    }
+
+                    var spec = BuildRunSpec(desired, service, networkName);
+                    var runResult = await driver.RunContainerAsync(spec, ct);
+                    if (IsRuntimeError(runResult))
+                    {
+                        serviceOutcomes.Add(new ComposeServiceOutcome(
+                            service.Name,
+                            "create",
+                            "failed",
+                            null,
+                            ComposeRedaction.Redact(runResult, desired)));
+                        return FailRuntime(project, ComposeOperation.Up, runResult, createdResources, serviceOutcomes);
+                    }
+
+                    var containerId = string.IsNullOrWhiteSpace(runResult) ? null : runResult.Trim();
+                    serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "created", "created", containerId));
+                    createdResources.Add($"container:{spec.Name}");
+                    snapshots[service.Name] = BuildSnapshot(
+                        service,
+                        containerId,
+                        spec.Name,
+                        desired.ConfigHash,
+                        identities,
+                        previousSnapshot,
+                        now);
+                    break;
+                }
+            }
+        }
+
+        var applied = new ComposeAppliedSnapshot
+        {
+            ConfigHash = desired.ConfigHash,
+            Services = snapshots,
+            CreatedNetworks = (project.Applied?.CreatedNetworks ?? [])
+                .Concat(createdNetworkNames)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList(),
+            CreatedVolumes = (project.Applied?.CreatedVolumes ?? [])
+                .Concat(createdVolumeNames)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList(),
+            AppliedAt = now
+        };
+        store.Save(project with { Applied = applied, UpdatedAt = now });
+
+        return new ComposeApplyOutcome
+        {
+            ProjectName = desired.ProjectName,
+            Operation = ComposeOperation.Up,
+            Success = true,
+            Services = serviceOutcomes,
+            CreatedResources = createdResources
+        };
+    }
+
     private async Task<ComposeApplyOutcome> ApplyDownAsync(
         string projectName,
         string? reviewToken,
@@ -113,40 +521,46 @@ public sealed class ComposeProjectService(
             return RefusalForConsumeStatus(projectName, ComposeOperation.Down, consumed.Status);
 
         var serviceOutcomes = new List<ComposeServiceOutcome>();
-
         var containersOutput = await driver.GetContainersAsync(ct);
         if (IsRuntimeError(containersOutput))
             return FailRuntime(project, ComposeOperation.Down, containersOutput, [], serviceOutcomes);
         var containers = WslcContainerParser.ParseContainers(containersOutput);
 
-        var projectContainers = containers.Where(container =>
-            container.Labels is not null
-            && container.Labels.TryGetValue(ComposeLabels.Project, out var owner)
-            && string.Equals(owner, desired.ProjectName, StringComparison.Ordinal)).ToList();
-
-        var removedByService = new Dictionary<string, string?>(StringComparer.Ordinal);
-        foreach (var container in projectContainers)
+        var plan = ComposeReconciliationPlanner.Build(new ComposePlanContext
         {
-            var removeResult = await driver.RemoveContainerAsync(container.Id, force: true, ct);
+            Operation = ComposeOperation.Down,
+            Desired = desired,
+            Applied = project.Applied,
+            Containers = containers
+        });
+        if (!plan.CanApply)
+            return PreflightRefusal(projectName, ComposeOperation.Down, plan);
+
+        var removedByService = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in plan.Entries)
+        {
+            if (entry.Action != ComposeServiceAction.Remove || string.IsNullOrWhiteSpace(entry.ContainerId))
+                continue;
+
+            var removeResult = await driver.RemoveContainerAsync(entry.ContainerId, force: true, ct);
             if (IsRuntimeError(removeResult))
             {
                 serviceOutcomes.Add(new ComposeServiceOutcome(
-                    ResolveServiceName(container),
+                    entry.Service,
                     "remove",
                     "failed",
-                    container.Id,
+                    entry.ContainerId,
                     ComposeRedaction.Redact(removeResult, desired)));
                 return FailRuntime(project, ComposeOperation.Down, removeResult, [], serviceOutcomes);
             }
 
-            var serviceName = ResolveServiceName(container);
-            removedByService[serviceName] = container.Id;
-            serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "removed", "removed", container.Id));
+            removedByService.Add(entry.Service);
+            serviceOutcomes.Add(new ComposeServiceOutcome(entry.Service, "removed", "removed", entry.ContainerId));
         }
 
         foreach (var serviceName in desired.Services.Keys.OrderBy(name => name, StringComparer.Ordinal))
         {
-            if (!removedByService.ContainsKey(serviceName))
+            if (!removedByService.Contains(serviceName))
                 serviceOutcomes.Add(new ComposeServiceOutcome(serviceName, "remove", "missing"));
         }
 
@@ -199,6 +613,145 @@ public sealed class ComposeProjectService(
         };
     }
 
+    private async Task<ComposeApplyOutcome> ApplyStopAsync(
+        string projectName,
+        string? reviewToken,
+        CancellationToken ct)
+    {
+        var project = store.Get(projectName);
+        if (project is null)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Stop,
+                "project_not_found",
+                "Compose Project was not found.");
+        }
+
+        var desired = project.Desired;
+        var consumed = reviewStore.Consume(reviewToken ?? string.Empty, desired.ProjectName, desired.ConfigHash);
+        if (!consumed.IsConsumed)
+            return RefusalForConsumeStatus(projectName, ComposeOperation.Stop, consumed.Status);
+
+        var serviceOutcomes = new List<ComposeServiceOutcome>();
+        var containersOutput = await driver.GetContainersAsync(ct);
+        if (IsRuntimeError(containersOutput))
+            return FailRuntime(project, ComposeOperation.Stop, containersOutput, [], serviceOutcomes);
+        var containers = WslcContainerParser.ParseContainers(containersOutput);
+
+        var plan = ComposeReconciliationPlanner.Build(new ComposePlanContext
+        {
+            Operation = ComposeOperation.Stop,
+            Desired = desired,
+            Applied = project.Applied,
+            Containers = containers
+        });
+        if (!plan.CanApply)
+            return PreflightRefusal(projectName, ComposeOperation.Stop, plan);
+
+        foreach (var entry in plan.Entries)
+        {
+            if (entry.Action == ComposeServiceAction.Stop && !string.IsNullOrWhiteSpace(entry.ContainerId))
+            {
+                var stopResult = await driver.StopContainerAsync(entry.ContainerId, ct);
+                if (IsRuntimeError(stopResult))
+                {
+                    serviceOutcomes.Add(new ComposeServiceOutcome(
+                        entry.Service,
+                        "stop",
+                        "failed",
+                        entry.ContainerId,
+                        ComposeRedaction.Redact(stopResult, desired)));
+                    return FailRuntime(project, ComposeOperation.Stop, stopResult, [], serviceOutcomes);
+                }
+
+                serviceOutcomes.Add(new ComposeServiceOutcome(entry.Service, "stopped", "stopped", entry.ContainerId));
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(entry.ContainerId))
+                serviceOutcomes.Add(new ComposeServiceOutcome(entry.Service, "keep", "missing"));
+            else
+                serviceOutcomes.Add(new ComposeServiceOutcome(entry.Service, "kept", "stopped", entry.ContainerId));
+        }
+
+        return new ComposeApplyOutcome
+        {
+            ProjectName = desired.ProjectName,
+            Operation = ComposeOperation.Stop,
+            Success = true,
+            Services = serviceOutcomes
+        };
+    }
+
+    private async Task<ComposeApplyOutcome> ApplyRestartAsync(
+        string projectName,
+        string? reviewToken,
+        CancellationToken ct)
+    {
+        var project = store.Get(projectName);
+        if (project is null)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Restart,
+                "project_not_found",
+                "Compose Project was not found.");
+        }
+
+        var desired = project.Desired;
+        var consumed = reviewStore.Consume(reviewToken ?? string.Empty, desired.ProjectName, desired.ConfigHash);
+        if (!consumed.IsConsumed)
+            return RefusalForConsumeStatus(projectName, ComposeOperation.Restart, consumed.Status);
+
+        var serviceOutcomes = new List<ComposeServiceOutcome>();
+        var containersOutput = await driver.GetContainersAsync(ct);
+        if (IsRuntimeError(containersOutput))
+            return FailRuntime(project, ComposeOperation.Restart, containersOutput, [], serviceOutcomes);
+        var containers = WslcContainerParser.ParseContainers(containersOutput);
+
+        var plan = ComposeReconciliationPlanner.Build(new ComposePlanContext
+        {
+            Operation = ComposeOperation.Restart,
+            Desired = desired,
+            Applied = project.Applied,
+            Containers = containers
+        });
+        if (!plan.CanApply)
+            return PreflightRefusal(projectName, ComposeOperation.Restart, plan);
+
+        foreach (var entry in plan.Entries)
+        {
+            if (entry.Action != ComposeServiceAction.Restart || string.IsNullOrWhiteSpace(entry.ContainerId))
+            {
+                serviceOutcomes.Add(new ComposeServiceOutcome(entry.Service, "restart", "blocked", entry.ContainerId, entry.Reason));
+                continue;
+            }
+
+            var restartResult = await driver.RestartContainerAsync(entry.ContainerId, ct);
+            if (IsRuntimeError(restartResult))
+            {
+                serviceOutcomes.Add(new ComposeServiceOutcome(
+                    entry.Service,
+                    "restart",
+                    "failed",
+                    entry.ContainerId,
+                    ComposeRedaction.Redact(restartResult, desired)));
+                return FailRuntime(project, ComposeOperation.Restart, restartResult, [], serviceOutcomes);
+            }
+
+            serviceOutcomes.Add(new ComposeServiceOutcome(entry.Service, "restarted", "restarted", entry.ContainerId));
+        }
+
+        return new ComposeApplyOutcome
+        {
+            ProjectName = desired.ProjectName,
+            Operation = ComposeOperation.Restart,
+            Success = true,
+            Services = serviceOutcomes
+        };
+    }
+
     private async Task<IReadOnlyList<ContainerCardData>> ReadContainersAsync(CancellationToken ct)
     {
         var containersOutput = await driver.GetContainersAsync(ct);
@@ -246,220 +799,56 @@ public sealed class ComposeProjectService(
         return new ComposeProjectStatus(desired.ProjectName, desired.ConfigHash, services);
     }
 
-    private static string ResolveServiceName(ContainerCardData container)
+    private async Task<ComposeReconciliationPlan> BuildUpPlanAsync(ComposeProject project, CancellationToken ct)
     {
-        if (container.Labels is not null
-            && container.Labels.TryGetValue(ComposeLabels.Service, out var service)
-            && !string.IsNullOrWhiteSpace(service))
-        {
-            return service;
-        }
-
-        return container.Name.TrimStart('/');
-    }
-
-    private async Task<ComposeApplyOutcome> ApplyUpAsync(
-        string projectName,
-        string? reviewToken,
-        CancellationToken ct)
-    {
-        var project = store.Get(projectName);
-        if (project is null)
-        {
-            return ComposeApplyOutcome.Refused(
-                projectName,
-                ComposeOperation.Up,
-                "project_not_found",
-                "Compose Project was not found.");
-        }
-
         var desired = project.Desired;
-        var consumed = reviewStore.Consume(reviewToken ?? string.Empty, desired.ProjectName, desired.ConfigHash);
-        if (!consumed.IsConsumed)
-            return RefusalForConsumeStatus(projectName, ComposeOperation.Up, consumed.Status);
-
-        if (desired.ReviewRows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked))
+        if (desired.Services.Count > ComposeReconciliationPlanner.MaxPlanEntries)
         {
-            return ComposeApplyOutcome.Refused(
-                projectName,
-                ComposeOperation.Up,
-                "blocked_configuration",
-                "The Compose Project has blocked settings and cannot be applied.");
+            return ComposeReconciliationPlanner.Build(new ComposePlanContext
+            {
+                Operation = ComposeOperation.Up,
+                Desired = desired,
+                Applied = project.Applied
+            });
         }
-
-        var createdResources = new List<string>();
-        var serviceOutcomes = new List<ComposeServiceOutcome>();
-        var createdNetworkNames = new List<string>();
-        var createdVolumeNames = new List<string>();
-
-        var networksOutput = await driver.GetNetworksAsync(ct);
-        if (IsRuntimeError(networksOutput))
-            return FailRuntime(project, ComposeOperation.Up, networksOutput, createdResources, serviceOutcomes);
-
-        var existingNetworks = WslcResourceParser.ParseNetworks(networksOutput)
-            .Select(network => network.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var networkName = ComposeResourceNaming.DefaultNetwork(desired.ProjectName);
-        if (!existingNetworks.Contains(networkName))
-        {
-            var networkResult = await driver.CreateNetworkAsync(
-                networkName,
-                ComposeLabels.ForNetwork(desired.ProjectName),
-                ct);
-            if (IsRuntimeError(networkResult))
-                return FailRuntime(project, ComposeOperation.Up, networkResult, createdResources, serviceOutcomes);
-            createdResources.Add($"network:{networkName}");
-            createdNetworkNames.Add(networkName);
-        }
-
-        var volumesOutput = await driver.GetVolumesAsync(ct);
-        if (IsRuntimeError(volumesOutput))
-            return FailRuntime(project, ComposeOperation.Up, volumesOutput, createdResources, serviceOutcomes);
-
-        var existingVolumes = WslcResourceParser.ParseVolumes(volumesOutput)
-            .Select(volume => volume.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var namedVolumeSources = desired.Services.Values
-            .SelectMany(service => service.Volumes)
-            .Where(volume => volume.IsNamedVolume)
-            .Select(volume => volume.Source)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(source => source, StringComparer.Ordinal)
-            .ToList();
-
-        foreach (var source in namedVolumeSources)
-        {
-            var volumeName = ComposeResourceNaming.Volume(desired.ProjectName, source);
-            if (existingVolumes.Contains(volumeName))
-                continue;
-
-            var volumeResult = await driver.CreateVolumeAsync(
-                volumeName,
-                ComposeLabels.ForVolume(desired.ProjectName),
-                ct);
-            if (IsRuntimeError(volumeResult))
-                return FailRuntime(project, ComposeOperation.Up, volumeResult, createdResources, serviceOutcomes);
-            createdResources.Add($"volume:{volumeName}");
-            createdVolumeNames.Add(volumeName);
-        }
-
-        var imagesOutput = await driver.GetImagesAsync(ct);
-        if (IsRuntimeError(imagesOutput))
-            return FailRuntime(project, ComposeOperation.Up, imagesOutput, createdResources, serviceOutcomes);
-        var images = WslcContainerParser.ParseImages(imagesOutput);
 
         var containersOutput = await driver.GetContainersAsync(ct);
         if (IsRuntimeError(containersOutput))
-            return FailRuntime(project, ComposeOperation.Up, containersOutput, createdResources, serviceOutcomes);
-        var containers = WslcContainerParser.ParseContainers(containersOutput);
-
-        var now = timeProvider.GetUtcNow();
-        var snapshots = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal);
-
-        foreach (var pair in desired.Services.OrderBy(entry => entry.Key, StringComparer.Ordinal))
         {
-            var service = pair.Value;
-            var existing = containers.FirstOrDefault(container =>
-                container.Labels is not null
-                && container.Labels.TryGetValue(ComposeLabels.Project, out var owner)
-                && string.Equals(owner, desired.ProjectName, StringComparison.Ordinal)
-                && container.Labels.TryGetValue(ComposeLabels.Service, out var serviceLabel)
-                && string.Equals(serviceLabel, service.Name, StringComparison.Ordinal));
-
-            if (existing is not null)
+            return ComposeReconciliationPlanner.Build(new ComposePlanContext
             {
-                var state = WslcContainerParser.IsRunningStatus(existing.Status) ? "running" : "stopped";
-                serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "kept", state, existing.Id));
-                snapshots[service.Name] = new ComposeAppliedServiceSnapshot(
-                    service.Name,
-                    desired.ConfigHash,
-                    service.Image,
-                    existing.Id,
-                    existing.Name,
-                    now);
-                continue;
-            }
-
-            if (string.IsNullOrWhiteSpace(service.Image))
-            {
-                serviceOutcomes.Add(new ComposeServiceOutcome(
-                    service.Name,
-                    "create",
-                    "failed",
-                    null,
-                    "Service image is missing."));
-                return FailRuntime(
-                    project,
-                    ComposeOperation.Up,
-                    "Service image is missing.",
-                    createdResources,
-                    serviceOutcomes);
-            }
-
-            if (!HasImage(images, service.Image))
-            {
-                var pullResult = await driver.PullImageAsync(service.Image, ct);
-                if (IsRuntimeError(pullResult))
-                {
-                    serviceOutcomes.Add(new ComposeServiceOutcome(
-                        service.Name,
-                        "pull",
-                        "failed",
-                        null,
-                        ComposeRedaction.Redact(pullResult, desired)));
-                    return FailRuntime(project, ComposeOperation.Up, pullResult, createdResources, serviceOutcomes);
-                }
-            }
-
-            var spec = BuildRunSpec(desired, service, networkName);
-            var runResult = await driver.RunContainerAsync(spec, ct);
-            if (IsRuntimeError(runResult))
-            {
-                serviceOutcomes.Add(new ComposeServiceOutcome(
-                    service.Name,
-                    "create",
-                    "failed",
-                    null,
-                    ComposeRedaction.Redact(runResult, desired)));
-                return FailRuntime(project, ComposeOperation.Up, runResult, createdResources, serviceOutcomes);
-            }
-
-            var containerId = string.IsNullOrWhiteSpace(runResult) ? null : runResult.Trim();
-            serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "created", "created", containerId));
-            createdResources.Add($"container:{spec.Name}");
-            snapshots[service.Name] = new ComposeAppliedServiceSnapshot(
-                service.Name,
-                desired.ConfigHash,
-                service.Image,
-                containerId,
-                spec.Name,
-                now);
+                Operation = ComposeOperation.Up,
+                Desired = desired,
+                Applied = project.Applied,
+                InventoryError = containersOutput
+            });
         }
 
-        var applied = new ComposeAppliedSnapshot
+        var containers = WslcContainerParser.ParseContainers(containersOutput);
+        var identities = await ResolveImageIdentitiesAsync(desired, ct);
+        return ComposeReconciliationPlanner.Build(new ComposePlanContext
         {
-            ConfigHash = desired.ConfigHash,
-            Services = snapshots,
-            CreatedNetworks = (project.Applied?.CreatedNetworks ?? [])
-                .Concat(createdNetworkNames)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList(),
-            CreatedVolumes = (project.Applied?.CreatedVolumes ?? [])
-                .Concat(createdVolumeNames)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList(),
-            AppliedAt = now
-        };
-        store.Save(project with { Applied = applied, UpdatedAt = now });
-
-        return new ComposeApplyOutcome
-        {
-            ProjectName = desired.ProjectName,
             Operation = ComposeOperation.Up,
-            Success = true,
-            Services = serviceOutcomes,
-            CreatedResources = createdResources
-        };
+            Desired = desired,
+            Applied = project.Applied,
+            Containers = containers,
+            ImageIdentities = identities
+        });
+    }
+
+    private async Task<Dictionary<string, ImageIdentityEvidence>> ResolveImageIdentitiesAsync(
+        ComposeDesiredConfiguration desired,
+        CancellationToken ct)
+    {
+        var identities = new Dictionary<string, ImageIdentityEvidence>(StringComparer.Ordinal);
+        foreach (var service in desired.Services.Values.OrderBy(service => service.Name, StringComparer.Ordinal))
+        {
+            if (string.IsNullOrWhiteSpace(service.Image))
+                continue;
+            identities[service.Name] = await driver.GetImageIdentityAsync(service.Image, ct);
+        }
+
+        return identities;
     }
 
     private ComposeApplyOutcome FailRuntime(
@@ -478,6 +867,40 @@ public sealed class ComposeProjectService(
             CreatedResources = createdResources.ToList(),
             RetainedResources = createdResources.ToList()
         };
+
+    private static ComposeApplyOutcome PreflightRefusal(
+        string projectName,
+        ComposeOperation operation,
+        ComposeReconciliationPlan plan)
+    {
+        var firstIssue = plan.PreflightIssues.FirstOrDefault();
+        var code = firstIssue?.Code;
+        if (string.Equals(code, ComposeReconciliationPlanner.InstanceLimitExceededCode, StringComparison.Ordinal))
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                operation,
+                ComposeReconciliationPlanner.InstanceLimitExceededCode,
+                firstIssue!.Message);
+        }
+
+        if (string.Equals(code, ComposeReconciliationPlanner.BlockedConfigurationCode, StringComparison.Ordinal))
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                operation,
+                "blocked_configuration",
+                "The Compose Project has blocked settings and cannot be applied.");
+        }
+
+        return ComposeApplyOutcome.Refused(
+            projectName,
+            operation,
+            "preflight_failed",
+            firstIssue?.Message
+                ?? plan.Entries.FirstOrDefault(entry => entry.Action == ComposeServiceAction.Blocked)?.Reason
+                ?? "The Compose Project failed preflight validation.");
+    }
 
     private static ComposeApplyOutcome RefusalForConsumeStatus(
         string projectName,
@@ -505,6 +928,34 @@ public sealed class ComposeProjectService(
                 "invalid_token",
                 "The review token is invalid or has already been used.")
         };
+
+    private static ComposeAppliedServiceSnapshot BuildSnapshot(
+        ComposeServiceConfig service,
+        string? containerId,
+        string? containerName,
+        string projectConfigHash,
+        IReadOnlyDictionary<string, ImageIdentityEvidence> identities,
+        ComposeAppliedServiceSnapshot? previous,
+        DateTimeOffset now)
+    {
+        var identity = identities.TryGetValue(service.Name, out var evidence)
+            ? evidence.StableIdentity
+            : null;
+        if (string.IsNullOrEmpty(identity))
+            identity = previous?.ImageIdentity;
+
+        return new ComposeAppliedServiceSnapshot(
+            service.Name,
+            projectConfigHash,
+            service.Image,
+            containerId,
+            containerName,
+            now)
+        {
+            Fingerprint = ComposeConfigurationHasher.ComputeService(service),
+            ImageIdentity = identity
+        };
+    }
 
     private static ContainerRunSpec BuildRunSpec(
         ComposeDesiredConfiguration desired,
@@ -579,9 +1030,10 @@ public sealed class ComposeProjectService(
             || trimmed.StartsWith("Error response", StringComparison.Ordinal);
     }
 
-    private ComposeReview CreateReview(ComposeProject project)
+    private async Task<ComposeReview> CreateReviewAsync(ComposeProject project, CancellationToken ct)
     {
         var desired = project.Desired;
+        var plan = await BuildUpPlanAsync(project, ct);
         var rows = new List<ComposeReviewRow>();
         var services = new List<ComposeServiceSummary>();
 
@@ -647,6 +1099,25 @@ public sealed class ComposeProjectService(
         }
 
         rows.AddRange(desired.ReviewRows);
-        return reviewStore.Create(desired.ProjectName, desired.ConfigHash, rows, services);
+        foreach (var issue in plan.PreflightIssues)
+        {
+            if (string.Equals(issue.Code, ComposeReconciliationPlanner.BlockedConfigurationCode, StringComparison.Ordinal))
+                continue;
+            var setting = issue.Code switch
+            {
+                ComposeReconciliationPlanner.InstanceLimitExceededCode => "instances",
+                ComposeReconciliationPlanner.ContainerNameConflictCode => "container_name",
+                ComposeReconciliationPlanner.MissingImageCode => "image",
+                ComposeReconciliationPlanner.RuntimeErrorCode => "inventory",
+                _ => "preflight"
+            };
+            rows.Add(new ComposeReviewRow(
+                issue.Service,
+                setting,
+                ComposeReviewOutcome.Blocked,
+                issue.Message));
+        }
+
+        return reviewStore.Create(desired.ProjectName, desired.ConfigHash, rows, services, plan);
     }
 }

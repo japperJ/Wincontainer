@@ -221,6 +221,8 @@ public sealed class ComposeProjectStore
                     Image = entry.Value.Image,
                     ContainerId = entry.Value.ContainerId,
                     ContainerName = entry.Value.ContainerName,
+                    Fingerprint = entry.Value.Fingerprint,
+                    ImageIdentity = entry.Value.ImageIdentity,
                     AppliedAt = entry.Value.AppliedAt
                 }).ToList(),
             CreatedNetworks = applied.CreatedNetworks.ToList(),
@@ -288,7 +290,11 @@ public sealed class ComposeProjectStore
                     service.Image,
                     service.ContainerId,
                     service.ContainerName,
-                    service.AppliedAt);
+                    service.AppliedAt)
+                {
+                    Fingerprint = service.Fingerprint,
+                    ImageIdentity = service.ImageIdentity
+                };
             }
 
             applied = new ComposeAppliedSnapshot
@@ -411,6 +417,8 @@ public sealed class ComposeProjectStore
         public string Image { get; set; } = string.Empty;
         public string? ContainerId { get; set; }
         public string? ContainerName { get; set; }
+        public string? Fingerprint { get; set; }
+        public string? ImageIdentity { get; set; }
         public DateTimeOffset AppliedAt { get; set; }
     }
 }

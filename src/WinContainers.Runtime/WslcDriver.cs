@@ -42,6 +42,9 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     public Task<string> StopContainerAsync(string id, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.ContainerStop(id), DefaultTimeoutMs, ct);
 
+    public Task<string> RestartContainerAsync(string id, CancellationToken ct) =>
+        RunAndCaptureAsync(WslcCommands.ContainerRestart(id), DefaultTimeoutMs, ct);
+
     public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) =>
         Task.FromResult("Container rename is not supported by WSLC.");
 
@@ -118,6 +121,12 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
 
     public Task<string> InspectImageAsync(string id, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.ImageInspect(id), DefaultTimeoutMs, ct);
+
+    public async Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct)
+    {
+        var result = await RunAndCaptureAsync(WslcCommands.ImageInspect(image), DefaultTimeoutMs, ct);
+        return WslcImageIdentityParser.Parse(image, result);
+    }
 
     public Task<string> GetVolumesAsync(CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.VolumeLs(), DefaultTimeoutMs, ct);

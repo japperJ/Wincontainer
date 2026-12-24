@@ -151,6 +151,7 @@ public sealed class ContainerAccessServiceTests
             calls.Add($"stop:{id}");
             return Task.FromResult(FailingOperation == "stop" ? "wslc error (1): stop failed" : "ok");
         }
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
         {
@@ -164,6 +165,8 @@ public sealed class ContainerAccessServiceTests
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+        public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
         public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult("[]");
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult("ok");
