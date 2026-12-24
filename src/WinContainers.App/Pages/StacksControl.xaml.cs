@@ -71,24 +71,33 @@ public sealed partial class StacksControl : UserControl
     {
         if (sender is not Button { DataContext: StackProjectViewModel project } button)
             return;
-        using var guard = new ButtonGuard(button);
-        var review = await _viewModel.ReviewAsync(project, operation);
-        if (review is null)
-            return;
-
-        var canApply = _viewModel.CanApplyReview(project, operation);
-        var result = await new ContentDialog
+        try
         {
-            Title = $"Review {operation} for {project.ProjectName}",
-            Content = BuildReviewContent(review),
-            PrimaryButtonText = "Apply reviewed plan",
-            IsPrimaryButtonEnabled = canApply,
-            CloseButtonText = "Cancel",
-            DefaultButton = canApply ? ContentDialogButton.Primary : ContentDialogButton.Close,
-            XamlRoot = XamlRoot
-        }.ShowAsync();
-        if (result == ContentDialogResult.Primary)
-            await _viewModel.ApplyReviewedAsync(project, operation);
+            using var guard = new ButtonGuard(button);
+            var review = await _viewModel.ReviewAsync(project, operation);
+            if (review is null)
+                return;
+
+            var canApply = _viewModel.CanApplyReview(project, operation);
+            var result = await new ContentDialog
+            {
+                Title = $"Review {operation} for {project.ProjectName}",
+                Content = BuildReviewContent(review),
+                PrimaryButtonText = "Apply reviewed plan",
+                IsPrimaryButtonEnabled = canApply,
+                CloseButtonText = "Cancel",
+                DefaultButton = canApply ? ContentDialogButton.Primary : ContentDialogButton.Close,
+                XamlRoot = XamlRoot
+            }.ShowAsync();
+            if (result == ContentDialogResult.Primary)
+                await _viewModel.ApplyReviewedAsync(project, operation);
+        }
+        catch (Exception ex)
+        {
+            ViewModelLocator.OutputService.Write(
+                $"[Compose] {operation} for '{project.ProjectName}' failed in the UI: {ex.Message}",
+                WinContainers_App.Services.LogLevel.Warning);
+        }
     }
 
     private static object BuildReviewContent(ComposeReview review)
@@ -136,6 +145,10 @@ public sealed partial class StacksControl : UserControl
 
         public void Dispose()
         {
+            // A successful Remove can delete this card from the list before the handler exits.
+            // Leave detached controls alone so WinUI never updates an unloaded button.
+            if (_button.XamlRoot is null)
+                return;
             _button.Content = _content;
             _button.IsEnabled = true;
         }
