@@ -11,6 +11,7 @@ using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
 using WinContainers.Service.Host;
 using WinContainers.AI;
 
@@ -84,6 +85,13 @@ public partial class App : Application
         // AI assistant: the agent drives wslc.exe in-process through the same
         // IWslcDriver interface the MCP tools wrap.
         services.AddSingleton<IWslcDriver>(_ => new WslcDriver());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<ComposeProjectStore>(_ => new ComposeProjectStore(
+            ComposeProjectStore.DefaultStorageDirectory,
+            new DpapiContainerConfigProtector()));
+        services.AddSingleton<IComposeReviewStore>(sp =>
+            new ComposeReviewStore(sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<IComposeProjectService, ComposeProjectService>();
         services.AddSingleton<IChatClientFactory, OpenAiCompatibleChatClientFactory>();
         services.AddSingleton<ChatHistoryStore>();
         services.AddSingleton<AiChatService>();
