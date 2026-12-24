@@ -120,10 +120,12 @@ internal static class ComposeReviewPlanner
     public static ComposeReviewPlan Build(
         ComposeDesiredConfiguration desired,
         WslcCapabilities capabilities,
-        ComposeInventorySnapshot inventory)
+        ComposeInventorySnapshot inventory,
+        IReadOnlyCollection<string>? profiles = null)
     {
         var rows = new List<ComposeReviewRow>();
         var services = new List<ComposeServiceSummary>();
+        var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
 
         var engineEvidence = new ComposeEngineEvidence(
             string.IsNullOrWhiteSpace(capabilities.Version) ? "unknown" : capabilities.Version,
@@ -144,6 +146,16 @@ internal static class ComposeReviewPlanner
         foreach (var pair in desired.Services.OrderBy(entry => entry.Key, StringComparer.Ordinal))
         {
             var service = pair.Value;
+            if (!ComposeProfiles.IsServiceActive(service, selectedProfiles))
+            {
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    "profiles",
+                    ComposeReviewOutcome.Ignored,
+                    $"Service is inactive because none of its profiles are selected: {string.Join(", ", service.Profiles)}."));
+                continue;
+            }
+
             var environmentNames = service.Environment.Keys
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToList();
@@ -153,7 +165,19 @@ internal static class ComposeReviewPlanner
                 service.ContainerName,
                 service.Ports.ToList(),
                 environmentNames,
-                service.Volumes.Count));
+                service.Volumes.Count)
+            {
+                Profiles = service.Profiles.ToList()
+            });
+
+            if (service.Profiles.Count > 0)
+            {
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    "profiles",
+                    ComposeReviewOutcome.Supported,
+                    $"Service is active for the selected profiles: {string.Join(", ", service.Profiles)}."));
+            }
 
             AddImageRow(rows, desired, service, inventory);
             AddContainerNameRow(rows, desired, service, capabilities, inventory);
@@ -185,7 +209,9 @@ internal static class ComposeReviewPlanner
                 $"External volume '{volume.RuntimeName}' is referenced by its declared name and is never created or removed."));
         }
 
-        foreach (var diagnostic in desired.ReviewRows)
+        foreach (var diagnostic in desired.ReviewRows.Where(row =>
+                     string.IsNullOrEmpty(row.Service)
+                     || services.Any(service => string.Equals(service.Service, row.Service, StringComparison.Ordinal))))
         {
             rows.Add(diagnostic with
             {
@@ -485,7 +511,7 @@ internal static class ComposeReviewPlanner
     {
         var networkKeys = service.Networks.Count == 0
             ? [ComposeResourceNaming.DefaultNetworkKey]
-            : service.Networks.Distinct(StringComparer.Ordinal).ToList();
+            : service.Networks.Keys.OrderBy(key => key, StringComparer.Ordinal).ToList();
         foreach (var networkKey in networkKeys)
         {
             var hasConfig = desired.Networks.TryGetValue(networkKey, out var networkConfig);

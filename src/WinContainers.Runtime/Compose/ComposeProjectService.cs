@@ -23,7 +23,7 @@ public sealed class ComposeProjectService(
         ct.ThrowIfCancellationRequested();
 
         // Parse before any store or runtime mutation so invalid YAML cannot leave partial state.
-        var desired = ComposeFileParser.Parse(request.Yaml, request.Name, request.SourcePath);
+        var desired = ParseRequest(request);
         var now = timeProvider.GetUtcNow();
         var existing = store.Get(desired.ProjectName);
         var project = new ComposeProject
@@ -35,7 +35,7 @@ public sealed class ComposeProjectService(
         };
         store.Save(project);
 
-        var review = await CreateReviewAsync(project, ct);
+        var review = await CreateReviewAsync(project, Array.Empty<string>(), ct);
         var summary = new ComposeProjectSummary(
             desired.ProjectName,
             desired.SourcePath,
@@ -44,24 +44,70 @@ public sealed class ComposeProjectService(
         return new ComposeImportResult(summary, review);
     }
 
+    private static ComposeDesiredConfiguration ParseRequest(ComposeImportRequest request)
+    {
+        var options = new ComposeParseOptions
+        {
+            DefaultProjectName = request.Name,
+            SourcePath = string.IsNullOrWhiteSpace(request.SourcePath) ? null : request.SourcePath,
+            MergeFiles = request.MergeFiles,
+            Environment = request.Environment
+        };
+
+        var files = request.Files.Count > 0 ? request.Files : request.ComposeFiles;
+        if (files.Count > 0)
+            return ComposeFileParser.ParseFiles(files, options);
+
+        if (string.IsNullOrWhiteSpace(request.Yaml)
+            && !string.IsNullOrWhiteSpace(request.SourcePath)
+            && File.Exists(request.SourcePath))
+        {
+            return ComposeFileParser.ParseFile(request.SourcePath, options);
+        }
+
+        // Preserve the existing standalone-paste behavior and error message for empty YAML.
+        if (string.IsNullOrWhiteSpace(request.Yaml))
+            return ComposeFileParser.Parse(request.Yaml, options);
+
+        return ComposeFileParser.Parse(request.Yaml, options);
+    }
+
     public async Task<ComposeReview?> ReviewAsync(string projectName, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var project = store.Get(projectName);
-        return project is null ? null : await CreateReviewAsync(project, ct);
+        return project is null ? null : await CreateReviewAsync(project, Array.Empty<string>(), ct);
     }
+
+    public async Task<ComposeReview?> ReviewAsync(
+        string projectName,
+        IReadOnlyList<string> profiles,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var project = store.Get(projectName);
+        return project is null ? null : await CreateReviewAsync(project, profiles, ct);
+    }
+
+    public Task<ComposeApplyOutcome> ApplyAsync(
+        string projectName,
+        ComposeOperation operation,
+        string? reviewToken,
+        CancellationToken ct = default)
+        => ApplyAsync(projectName, operation, reviewToken, Array.Empty<string>(), ct);
 
     public async Task<ComposeApplyOutcome> ApplyAsync(
         string projectName,
         ComposeOperation operation,
         string? reviewToken,
+        IReadOnlyList<string> profiles,
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         return operation switch
         {
-            ComposeOperation.Up => await ApplyUpAsync(projectName, reviewToken, ct),
-            ComposeOperation.Down => await ApplyDownAsync(projectName, reviewToken, ct),
+            ComposeOperation.Up => await ApplyUpAsync(projectName, reviewToken, profiles, ct),
+            ComposeOperation.Down => await ApplyDownAsync(projectName, reviewToken, profiles, ct),
             ComposeOperation.Stop => await StopAsync(projectName, ct),
             ComposeOperation.Remove => await RemoveAsync(projectName, ct),
             _ => ComposeApplyOutcome.Refused(
@@ -293,6 +339,7 @@ public sealed class ComposeProjectService(
     private async Task<ComposeApplyOutcome> ApplyDownAsync(
         string projectName,
         string? reviewToken,
+        IReadOnlyList<string> profiles,
         CancellationToken ct)
     {
         var project = store.Get(projectName);
@@ -308,7 +355,8 @@ public sealed class ComposeProjectService(
                 desired!.ProjectName,
                 desired.ConfigHash,
                 inventory.InventoryFingerprint,
-                inventory.ImageFingerprint);
+                inventory.ImageFingerprint,
+                ComposeProfiles.NormalizeSelection(profiles));
             if (!consumed.IsConsumed)
                 return RefusalForConsumeStatus(projectName, ComposeOperation.Down, consumed.Status);
         }
@@ -475,6 +523,7 @@ public sealed class ComposeProjectService(
     private async Task<ComposeApplyOutcome> ApplyUpAsync(
         string projectName,
         string? reviewToken,
+        IReadOnlyList<string> profiles,
         CancellationToken ct)
     {
         var project = store.Get(projectName);
@@ -488,8 +537,18 @@ public sealed class ComposeProjectService(
         }
 
         var desired = project.Desired;
-        // blocked configurations must not consume or depend on a review token: they simply refuse.
-        if (desired.ReviewRows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked))
+        var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
+        var activeServices = desired.Services.Values
+            .Where(service => ComposeProfiles.IsServiceActive(service, selectedProfiles))
+            .OrderBy(service => service.Name, StringComparer.Ordinal)
+            .ToList();
+        var activeServiceNames = activeServices
+            .Select(service => service.Name)
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (desired.ReviewRows.Any(row =>
+                row.Outcome == ComposeReviewOutcome.Blocked
+                && (string.IsNullOrEmpty(row.Service) || activeServiceNames.Contains(row.Service))))
         {
             return ComposeApplyOutcome.Refused(
                 projectName,
@@ -505,14 +564,25 @@ public sealed class ComposeProjectService(
             desired.ProjectName,
             desired.ConfigHash,
             inventory.InventoryFingerprint,
-            inventory.ImageFingerprint);
+            inventory.ImageFingerprint,
+            selectedProfiles);
         if (!consumed.IsConsumed)
             return RefusalForConsumeStatus(projectName, ComposeOperation.Up, consumed.Status);
+
+        if (activeServices.Count == 0)
+        {
+            return new ComposeApplyOutcome
+            {
+                ProjectName = desired.ProjectName,
+                Operation = ComposeOperation.Up,
+                Success = true
+            };
+        }
 
         // Whole-graph preflight: any fixed container_name collision with an unowned container
         // blocks the apply before a single network, volume, or container is mutated.
         var containers = inventory.Containers;
-        var conflict = FindContainerNameConflict(desired, containers);
+        var conflict = FindContainerNameConflict(desired, containers, selectedProfiles);
         if (conflict is not null)
         {
             return ComposeApplyOutcome.Refused(
@@ -542,7 +612,7 @@ public sealed class ComposeProjectService(
             .Select(network => network.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var requiredNetworkKeys = desired.Services.Values
+        var requiredNetworkKeys = activeServices
             .Select(ServiceNetworkKey)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(key => key, StringComparer.Ordinal)
@@ -571,7 +641,7 @@ public sealed class ComposeProjectService(
         var existingVolumes = inventory.Volumes
             .Select(volume => volume.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var namedVolumeSources = desired.Services.Values
+        var namedVolumeSources = activeServices
             .SelectMany(service => service.Volumes)
             .Where(volume => volume.IsNamedVolume)
             .Select(volume => volume.Source)
@@ -605,9 +675,8 @@ public sealed class ComposeProjectService(
         var now = timeProvider.GetUtcNow();
         var snapshots = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal);
 
-        foreach (var pair in desired.Services.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+        foreach (var service in activeServices)
         {
-            var service = pair.Value;
             var existing = containers.FirstOrDefault(container =>
                 container.Labels is not null
                 && container.Labels.TryGetValue(ComposeLabels.Project, out var owner)
@@ -840,12 +909,16 @@ public sealed class ComposeProjectService(
             || trimmed.StartsWith("Error response", StringComparison.Ordinal);
     }
 
-    private async Task<ComposeReview> CreateReviewAsync(ComposeProject project, CancellationToken ct)
+    private async Task<ComposeReview> CreateReviewAsync(
+        ComposeProject project,
+        IReadOnlyList<string> profiles,
+        CancellationToken ct)
     {
         var desired = project.Desired;
         var capabilities = await ProbeCapabilitiesSafeAsync(ct);
         var inventory = await CollectInventoryAsync(ct);
-        var plan = ComposeReviewPlanner.Build(desired, capabilities, inventory);
+        var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
+        var plan = ComposeReviewPlanner.Build(desired, capabilities, inventory, selectedProfiles);
         return reviewStore.Create(new ComposeReviewCreateRequest(
             desired.ProjectName,
             desired.ConfigHash,
@@ -854,15 +927,15 @@ public sealed class ComposeProjectService(
             plan.Engine,
             plan.Inventory,
             inventory.InventoryFingerprint,
-            inventory.ImageFingerprint));
+            inventory.ImageFingerprint,
+            selectedProfiles));
     }
 
     private async Task<WslcCapabilities> ProbeCapabilitiesSafeAsync(CancellationToken ct)
     {
         try
         {
-            return await driver.ProbeCapabilitiesAsync(ct) ?? WslcCapabilities.Unavailable();
-        }
+            return await driver.ProbeCapabilitiesAsync(ct) ?? WslcCapabilities.Unavailable();        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
@@ -879,7 +952,6 @@ public sealed class ComposeProjectService(
         var volumesCall = await ReadInventoryTextAsync(token => driver.GetVolumesAsync(token), ct);
         var networksCall = await ReadInventoryTextAsync(token => driver.GetNetworksAsync(token), ct);
         var imagesCall = await ReadInventoryTextAsync(token => driver.GetImagesAsync(token), ct);
-
         var containers = containersCall.Available
             ? WslcContainerParser.ParseContainers(containersCall.Output)
             : [];
@@ -931,9 +1003,12 @@ public sealed class ComposeProjectService(
 
     private static IEnumerable<ComposeReviewRow> BuildPreflightRows(
         ComposeDesiredConfiguration desired,
-        IReadOnlyList<ContainerCardData> containers)
+        IReadOnlyList<ContainerCardData> containers,
+        IReadOnlyCollection<string>? profiles = null)
     {
+        var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
         var duplicateNames = desired.Services.Values
+            .Where(service => ComposeProfiles.IsServiceActive(service, selectedProfiles))
             .GroupBy(service => EffectiveContainerName(desired.ProjectName, service), StringComparer.Ordinal)
             .Where(group => group.Count() > 1)
             .Select(group => group.Key)
@@ -941,6 +1016,9 @@ public sealed class ComposeProjectService(
 
         foreach (var service in desired.Services.Values.OrderBy(service => service.Name, StringComparer.Ordinal))
         {
+            if (!ComposeProfiles.IsServiceActive(service, selectedProfiles))
+                continue;
+
             var containerName = EffectiveContainerName(desired.ProjectName, service);
             if (duplicateNames.Contains(containerName))
             {
@@ -982,9 +1060,10 @@ public sealed class ComposeProjectService(
 
     private static string? FindContainerNameConflict(
         ComposeDesiredConfiguration desired,
-        IReadOnlyList<ContainerCardData> containers)
+        IReadOnlyList<ContainerCardData> containers,
+        IReadOnlyCollection<string>? profiles = null)
     {
-        var row = BuildPreflightRows(desired, containers)
+        var row = BuildPreflightRows(desired, containers, profiles)
             .FirstOrDefault(candidate => candidate.Outcome == ComposeReviewOutcome.Blocked);
         return row?.Message;
     }
@@ -993,7 +1072,9 @@ public sealed class ComposeProjectService(
         service.ContainerName ?? ComposeResourceNaming.DefaultContainer(projectName, service.Name);
 
     private static string ServiceNetworkKey(ComposeServiceConfig service) =>
-        service.Networks.Count == 0 ? ComposeResourceNaming.DefaultNetworkKey : service.Networks[0];
+        service.Networks.Count == 0
+            ? ComposeResourceNaming.DefaultNetworkKey
+            : service.Networks.Keys.OrderBy(key => key, StringComparer.Ordinal).First();
 
     private static string ResolveServiceNetworkName(ComposeDesiredConfiguration desired, ComposeServiceConfig service) =>
         ResolveNetworkName(desired, ServiceNetworkKey(service));

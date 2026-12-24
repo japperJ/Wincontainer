@@ -29,7 +29,8 @@ public sealed record ComposeReviewCreateRequest(
     ComposeEngineEvidence? Engine = null,
     ComposeInventoryEvidence? Inventory = null,
     string InventoryFingerprint = "",
-    string ImageFingerprint = "");
+    string ImageFingerprint = "",
+    IReadOnlyList<string>? Profiles = null);
 
 public interface IComposeReviewStore
 {
@@ -40,7 +41,15 @@ public interface IComposeReviewStore
         string projectName,
         string configHash,
         string? inventoryFingerprint = null,
-        string? imageFingerprint = null);
+        string? imageFingerprint = null,
+        IReadOnlyList<string>? profiles = null);
+
+    ComposeReview Create(
+        string projectName,
+        string configHash,
+        IReadOnlyList<ComposeReviewRow> rows,
+        IReadOnlyList<ComposeServiceSummary> services,
+        IReadOnlyList<string>? profiles = null);
 }
 
 /// <summary>
@@ -68,6 +77,7 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
 
             var token = GenerateToken();
             var expiresAt = now + ReviewLifetime;
+            var normalizedProfiles = ComposeProfiles.NormalizeSelection(request.Profiles);
             var review = new ComposeReview(
                 request.ProjectName,
                 request.ConfigHash,
@@ -79,7 +89,8 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
                 Engine = request.Engine,
                 Inventory = request.Inventory,
                 InventoryFingerprint = request.InventoryFingerprint,
-                ImageFingerprint = request.ImageFingerprint
+                ImageFingerprint = request.ImageFingerprint,
+                Profiles = normalizedProfiles
             };
             _reviews[token] = review;
             return review;
@@ -90,15 +101,17 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
         string projectName,
         string configHash,
         IReadOnlyList<ComposeReviewRow> rows,
-        IReadOnlyList<ComposeServiceSummary> services) =>
-        Create(new ComposeReviewCreateRequest(projectName, configHash, rows, services));
+        IReadOnlyList<ComposeServiceSummary> services,
+        IReadOnlyList<string>? profiles = null) =>
+        Create(new ComposeReviewCreateRequest(projectName, configHash, rows, services, Profiles: profiles));
 
     public ComposeReviewConsumeResult Consume(
         string reviewToken,
         string projectName,
         string configHash,
         string? inventoryFingerprint = null,
-        string? imageFingerprint = null)
+        string? imageFingerprint = null,
+        IReadOnlyList<string>? profiles = null)
     {
         if (string.IsNullOrWhiteSpace(reviewToken))
             return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.NotFound, null);
@@ -115,8 +128,14 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
             if (!string.Equals(review.ProjectName, projectName, StringComparison.Ordinal))
                 return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.ProjectMismatch, null);
 
-            if (!string.Equals(review.ConfigHash, configHash, StringComparison.Ordinal))
+            if (!string.Equals(review.ConfigHash, configHash, StringComparison.Ordinal)
+                || !string.Equals(
+                    ComposeProfiles.SelectionKey(review.Profiles),
+                    ComposeProfiles.SelectionKey(profiles),
+                    StringComparison.Ordinal))
+            {
                 return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.ConfigDrift, null);
+            }
 
             if (inventoryFingerprint is not null
                 && !string.IsNullOrEmpty(review.InventoryFingerprint)

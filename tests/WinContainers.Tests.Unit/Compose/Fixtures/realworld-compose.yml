@@ -1,0 +1,59 @@
+name: realworld
+x-common: &common
+  restart: unless-stopped
+services:
+  web:
+    <<: *common
+    image: nginx:${TAG:-1.27}
+    container_name: realworld-web
+    ports:
+      - "8080:80"
+    volumes:
+      - web-data:/usr/share/nginx/html
+    environment:
+      GREETING: |
+        hello ${TAG:-1.27}
+      HASH: $$not-interpolated
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      frontend:
+        aliases:
+          - web
+          - app
+    healthcheck:
+      test: [CMD-SHELL, "curl -f http://localhost || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 2s
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: fixture-secret-do-not-leak
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      retries: 5
+  worker:
+    image: busybox
+    profiles: [jobs]
+    depends_on:
+      - db
+  builder:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: realworld-builder:latest
+    profiles: [dev]
+networks:
+  frontend:
+  backend:
+volumes:
+  web-data:
+  pg-data:
