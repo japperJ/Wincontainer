@@ -535,6 +535,37 @@ public sealed class ComposeReviewContractTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplyUp_AfterStop_AllowsRelativeStatusTextChangesButRejectsRealStateDrift()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+
+        harness.Driver.SetContainerStatus("id-demo-web", "Exited (0) 5 seconds ago");
+        var review = await harness.Service.ReviewAsync("demo", ComposeOperation.Up, Array.Empty<string>());
+        review.Should().NotBeNull();
+        review!.Plan!.Entries.Should().Contain(entry =>
+            entry.Service == "web" && entry.Action == ComposeServiceAction.Start);
+
+        harness.Driver.SetContainerStatus("id-demo-web", "Exited (0) 3 minutes ago");
+        harness.Driver.MutatingCalls.Clear();
+        var started = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, review.ReviewToken);
+
+        started.Success.Should().BeTrue(started.Message);
+        harness.Driver.MutatingCalls.Should().Contain("start id-demo-web");
+
+        var stoppedReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Stop, Array.Empty<string>());
+        harness.Driver.SetContainerStatus("id-demo-web", "Up 2 seconds");
+        var mutationsBefore = harness.Driver.MutatingCalls.Count;
+        var drifted = await harness.Service.ApplyAsync("demo", ComposeOperation.Stop, stoppedReview!.ReviewToken);
+
+        drifted.Success.Should().BeFalse();
+        drifted.FailureReason.Should().Be("inventory_drift");
+        harness.Driver.MutatingCalls.Should().HaveCount(mutationsBefore);
+    }
+
+    [Fact]
     public void ReviewStore_TokensAreProjectScopedSingleUseAndExpireAfterTenMinutes()
     {
         var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
@@ -851,7 +882,7 @@ public sealed class ComposeReviewContractTests : IDisposable
     {
         public required string Id { get; init; }
         public required string Name { get; init; }
-        public string Status { get; init; } = "Up 1 minute";
+        public string Status { get; set; } = "Up 1 minute";
         public IReadOnlyDictionary<string, string> Labels { get; init; } = new Dictionary<string, string>();
     }
 
@@ -879,6 +910,15 @@ public sealed class ComposeReviewContractTests : IDisposable
                 Name = name,
                 Labels = labels ?? new Dictionary<string, string>()
             });
+        }
+
+        public void SetContainerStatus(string idOrName, string status)
+        {
+            var container = _containers.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, idOrName, StringComparison.Ordinal)
+                || string.Equals(candidate.Name, idOrName, StringComparison.Ordinal));
+            container.Should().NotBeNull();
+            container!.Status = status;
         }
 
         public void AddVolume(string name) => _volumes.Add(name);

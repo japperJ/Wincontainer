@@ -78,7 +78,7 @@ internal static class ComposeReviewPlanner
                     id = container.Id,
                     name = container.Name,
                     image = container.Image,
-                    status = container.Status,
+                    status = NormalizeContainerStatus(container.Status),
                     labels = (container.Labels ?? new Dictionary<string, string>())
                         .OrderBy(pair => pair.Key, StringComparer.Ordinal)
                         .Select(pair => new { key = pair.Key, value = pair.Value })
@@ -763,6 +763,19 @@ internal static class ComposeReviewPlanner
     private static bool IsSupportedRestartPolicy(string policy) =>
         string.Equals(policy.Trim(), "no", StringComparison.OrdinalIgnoreCase)
         || string.Equals(policy.Trim(), "always", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeContainerStatus(string status)
+    {
+        if (string.IsNullOrWhiteSpace(status))
+            return "unknown";
+        if (WslcContainerParser.IsRunningStatus(status))
+            return "running";
+        if (WslcContainerParser.IsPausedStatus(status))
+            return "paused";
+        if (WslcContainerParser.IsExitedStatus(status))
+            return "exited";
+        return "other";
+    }
 
     private static string ComputeFingerprint<T>(T value)
     {
