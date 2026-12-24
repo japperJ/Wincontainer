@@ -1,0 +1,416 @@
+using System.Text;
+using System.Text.Json;
+using WinContainers.Core.Compose;
+
+namespace WinContainers.Runtime.Compose;
+
+/// <summary>
+/// Persists Compose Projects in a single local <c>compose-projects.json</c> document.
+/// Secret-bearing environment values are protected through <see cref="IContainerConfigProtector"/>
+/// before any file I/O; records that claim protection this process cannot satisfy fail closed.
+/// </summary>
+public sealed class ComposeProjectStore
+{
+    private const string FormatId = "wincontainers.compose-projects";
+    private const int CurrentVersion = 1;
+    private const string FileName = "compose-projects.json";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false
+    };
+
+    private readonly IContainerConfigProtector _protector;
+    private readonly Lock _gate = new();
+
+    public ComposeProjectStore(string storageDirectory, IContainerConfigProtector protector)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(storageDirectory);
+        _protector = protector ?? throw new ArgumentNullException(nameof(protector));
+        StorageDirectory = storageDirectory;
+    }
+
+    public static string DefaultStorageDirectory =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "WinContainers");
+
+    public string StorageDirectory { get; }
+
+    public string GetFilePath() => Path.Combine(StorageDirectory, FileName);
+
+    public void Save(ComposeProject project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+
+        var document = new ProjectDocument
+        {
+            Desired = ToDesiredDocument(project.Desired),
+            Applied = ToAppliedDocument(project.Applied),
+            CreatedAt = project.CreatedAt,
+            UpdatedAt = project.UpdatedAt
+        };
+
+        lock (_gate)
+        {
+            var store = ReadDocument() ?? new StoreDocument
+            {
+                Format = FormatId,
+                Version = CurrentVersion,
+                Protection = _protector.ProtectionScheme,
+                Projects = []
+            };
+
+            var projects = store.Projects ?? [];
+            var index = projects.FindIndex(existing =>
+                string.Equals(existing.Desired.ProjectName, project.Desired.ProjectName, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+                projects[index] = document;
+            else
+                projects.Add(document);
+            store.Projects = projects;
+
+            var json = JsonSerializer.Serialize(store, JsonOptions);
+            WriteAtomically(GetFilePath(), json);
+        }
+    }
+
+    public ComposeProject? Get(string projectName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName))
+            return null;
+
+        lock (_gate)
+        {
+            var store = ReadDocument();
+            if (store is null)
+                return null;
+
+            var projects = store.Projects ?? [];
+            var document = projects.FirstOrDefault(project =>
+                string.Equals(project.Desired.ProjectName, projectName, StringComparison.OrdinalIgnoreCase));
+            return document is null ? null : ToProject(document);
+        }
+    }
+
+    public IReadOnlyList<ComposeProject> List()
+    {
+        lock (_gate)
+        {
+            var store = ReadDocument();
+            if (store is null)
+                return [];
+            return (store.Projects ?? []).Select(ToProject).ToList();
+        }
+    }
+
+    public bool Delete(string projectName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName))
+            return false;
+
+        lock (_gate)
+        {
+            var store = ReadDocument();
+            if (store is null)
+                return false;
+
+            store.Projects ??= [];
+            var removed = store.Projects.RemoveAll(project =>
+                string.Equals(project.Desired.ProjectName, projectName, StringComparison.OrdinalIgnoreCase));
+            if (removed == 0)
+                return false;
+
+            var json = JsonSerializer.Serialize(store, JsonOptions);
+            WriteAtomically(GetFilePath(), json);
+            return true;
+        }
+    }
+
+    private StoreDocument? ReadDocument()
+    {
+        var path = GetFilePath();
+        if (!File.Exists(path))
+            return null;
+
+        try
+        {
+            var json = File.ReadAllText(path);
+            var document = JsonSerializer.Deserialize<StoreDocument>(json, JsonOptions);
+            if (document is null)
+                return null;
+
+            if (!string.Equals(document.Format, FormatId, StringComparison.Ordinal)
+                || document.Version != CurrentVersion
+                || !string.Equals(document.Protection, _protector.ProtectionScheme, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            document.Projects ??= [];
+            return document;
+        }
+        catch
+        {
+            // Fail closed: a corrupt or unusable store is never treated as empty for writes,
+            // but reads report no project instead of exposing unverified data.
+            return null;
+        }
+    }
+
+    private DesiredDocument ToDesiredDocument(ComposeDesiredConfiguration desired)
+    {
+        var services = new List<ServiceDocument>();
+        foreach (var pair in desired.Services.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+        {
+            var service = pair.Value;
+            string? protectedEnvironment = null;
+            if (service.Environment.Count > 0)
+            {
+                var serialized = JsonSerializer.Serialize(service.Environment, JsonOptions);
+                protectedEnvironment = _protector.Protect(serialized);
+            }
+
+            services.Add(new ServiceDocument
+            {
+                Name = service.Name,
+                Image = service.Image,
+                ContainerName = service.ContainerName,
+                Ports = service.Ports.ToList(),
+                Volumes = service.Volumes.Select(volume => new VolumeDocument
+                {
+                    Source = volume.Source,
+                    Target = volume.Target,
+                    Mode = volume.Mode,
+                    IsNamedVolume = volume.IsNamedVolume
+                }).ToList(),
+                ProtectedEnvironment = protectedEnvironment
+            });
+        }
+
+        return new DesiredDocument
+        {
+            ProjectName = desired.ProjectName,
+            SourcePath = desired.SourcePath,
+            ConfigHash = desired.ConfigHash,
+            Services = services,
+            ReviewRows = desired.ReviewRows.Select(row => new RowDocument
+            {
+                Service = row.Service,
+                Setting = row.Setting,
+                Outcome = row.Outcome,
+                Message = row.Message
+            }).ToList()
+        };
+    }
+
+    private static AppliedDocument? ToAppliedDocument(ComposeAppliedSnapshot? applied)
+    {
+        if (applied is null)
+            return null;
+
+        return new AppliedDocument
+        {
+            ConfigHash = applied.ConfigHash,
+            Services = applied.Services.OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry => new AppliedServiceDocument
+                {
+                    Service = entry.Value.Service,
+                    ConfigHash = entry.Value.ConfigHash,
+                    Image = entry.Value.Image,
+                    ContainerId = entry.Value.ContainerId,
+                    ContainerName = entry.Value.ContainerName,
+                    AppliedAt = entry.Value.AppliedAt
+                }).ToList(),
+            CreatedNetworks = applied.CreatedNetworks.ToList(),
+            CreatedVolumes = applied.CreatedVolumes.ToList(),
+            AppliedAt = applied.AppliedAt
+        };
+    }
+
+    private ComposeProject ToProject(ProjectDocument document)
+    {
+        var services = new Dictionary<string, ComposeServiceConfig>(StringComparer.Ordinal);
+        foreach (var service in document.Desired.Services ?? [])
+        {
+            Dictionary<string, string> environment;
+            if (string.IsNullOrEmpty(service.ProtectedEnvironment))
+            {
+                environment = new Dictionary<string, string>(StringComparer.Ordinal);
+            }
+            else
+            {
+                var plaintext = _protector.Unprotect(service.ProtectedEnvironment);
+                environment = JsonSerializer.Deserialize<Dictionary<string, string>>(plaintext, JsonOptions)
+                    ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            }
+
+            services[service.Name] = new ComposeServiceConfig
+            {
+                Name = service.Name,
+                Image = service.Image,
+                ContainerName = service.ContainerName,
+                Ports = service.Ports?.ToList() ?? [],
+                Volumes = service.Volumes?.Select(volume => new ComposeVolumeMount
+                {
+                    Source = volume.Source,
+                    Target = volume.Target,
+                    Mode = volume.Mode,
+                    IsNamedVolume = volume.IsNamedVolume
+                }).ToList() ?? [],
+                Environment = environment
+            };
+        }
+
+        var desired = new ComposeDesiredConfiguration
+        {
+            ProjectName = document.Desired.ProjectName,
+            SourcePath = document.Desired.SourcePath,
+            ConfigHash = document.Desired.ConfigHash,
+            Services = services,
+            ReviewRows = document.Desired.ReviewRows?.Select(row => new ComposeReviewRow(
+                row.Service,
+                row.Setting,
+                row.Outcome,
+                row.Message)).ToList() ?? []
+        };
+
+        ComposeAppliedSnapshot? applied = null;
+        if (document.Applied is { } appliedDocument)
+        {
+            var appliedServices = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal);
+            foreach (var service in appliedDocument.Services ?? [])
+            {
+                appliedServices[service.Service] = new ComposeAppliedServiceSnapshot(
+                    service.Service,
+                    service.ConfigHash,
+                    service.Image,
+                    service.ContainerId,
+                    service.ContainerName,
+                    service.AppliedAt);
+            }
+
+            applied = new ComposeAppliedSnapshot
+            {
+                ConfigHash = appliedDocument.ConfigHash,
+                Services = appliedServices,
+                CreatedNetworks = appliedDocument.CreatedNetworks?.ToList() ?? [],
+                CreatedVolumes = appliedDocument.CreatedVolumes?.ToList() ?? [],
+                AppliedAt = appliedDocument.AppliedAt
+            };
+        }
+
+        return new ComposeProject
+        {
+            Desired = desired,
+            Applied = applied,
+            CreatedAt = document.CreatedAt,
+            UpdatedAt = document.UpdatedAt
+        };
+    }
+
+    private void WriteAtomically(string path, string json)
+    {
+        Directory.CreateDirectory(StorageDirectory);
+        var tempPath = Path.Combine(
+            StorageDirectory,
+            $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(tempPath, path, overwrite: true);
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+            catch
+            {
+                // Best effort cleanup of the temporary file.
+            }
+
+            throw;
+        }
+    }
+
+    private sealed class StoreDocument
+    {
+        public string? Format { get; set; }
+        public int Version { get; set; }
+        public string? Protection { get; set; }
+        public List<ProjectDocument>? Projects { get; set; } = [];
+    }
+
+    private sealed class ProjectDocument
+    {
+        public DesiredDocument Desired { get; set; } = new();
+        public AppliedDocument? Applied { get; set; }
+        public DateTimeOffset CreatedAt { get; set; }
+        public DateTimeOffset UpdatedAt { get; set; }
+    }
+
+    private sealed class DesiredDocument
+    {
+        public string ProjectName { get; set; } = string.Empty;
+        public string? SourcePath { get; set; }
+        public string ConfigHash { get; set; } = string.Empty;
+        public List<ServiceDocument>? Services { get; set; } = [];
+        public List<RowDocument>? ReviewRows { get; set; } = [];
+    }
+
+    private sealed class ServiceDocument
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Image { get; set; } = string.Empty;
+        public string? ContainerName { get; set; }
+        public List<string>? Ports { get; set; } = [];
+        public List<VolumeDocument>? Volumes { get; set; } = [];
+        public string? ProtectedEnvironment { get; set; }
+    }
+
+    private sealed class VolumeDocument
+    {
+        public string Source { get; set; } = string.Empty;
+        public string Target { get; set; } = string.Empty;
+        public string? Mode { get; set; }
+        public bool IsNamedVolume { get; set; }
+    }
+
+    private sealed class RowDocument
+    {
+        public string Service { get; set; } = string.Empty;
+        public string Setting { get; set; } = string.Empty;
+        public ComposeReviewOutcome Outcome { get; set; }
+        public string Message { get; set; } = string.Empty;
+    }
+
+    private sealed class AppliedDocument
+    {
+        public string ConfigHash { get; set; } = string.Empty;
+        public List<AppliedServiceDocument>? Services { get; set; } = [];
+        public List<string>? CreatedNetworks { get; set; } = [];
+        public List<string>? CreatedVolumes { get; set; } = [];
+        public DateTimeOffset AppliedAt { get; set; }
+    }
+
+    private sealed class AppliedServiceDocument
+    {
+        public string Service { get; set; } = string.Empty;
+        public string ConfigHash { get; set; } = string.Empty;
+        public string Image { get; set; } = string.Empty;
+        public string? ContainerId { get; set; }
+        public string? ContainerName { get; set; }
+        public DateTimeOffset AppliedAt { get; set; }
+    }
+}

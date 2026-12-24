@@ -32,10 +32,12 @@ public sealed class RunContainerHealthProbeTests
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
         public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult("[]");
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult($"created {name}");
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult($"created {name}");
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => Task.FromResult($"removed {name}");
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult("{}");
         public Task<string> GetNetworksAsync(CancellationToken ct) => Task.FromResult("[]");
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"created {name}");
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult($"created {name}");
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult("[]");
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"removed {name}");
 
@@ -50,6 +52,9 @@ public sealed class RunContainerHealthProbeTests
             string? entrypoint = null,
             string? command = null)
             => Task.FromResult($"ran {image}");
+
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct)
+            => Task.FromResult($"ran {spec.Image}");
 
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default)
         {

@@ -9,9 +9,11 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HostFiltering;
 using ModelContextProtocol.Extensions.Skills;
 using WinContainers.Core;
+using WinContainers.Core.Compose;
 using WinContainers.Core.Models;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
 using WinContainers.Service.Templates;
 
 namespace WinContainers.Service.Host;
@@ -26,7 +28,9 @@ public static class ServiceHost
         IWslcDriver? driverOverride = null,
         TemplateCatalogOptions? templateCatalogOptions = null,
         ContainerConfigFileStore? containerConfigStore = null,
-        IContainerLogStreamer? logStreamerOverride = null)
+        IContainerLogStreamer? logStreamerOverride = null,
+        ComposeProjectStore? composeProjectStore = null,
+        TimeProvider? timeProvider = null)
     {
         var builder = WebApplication.CreateBuilder(args);
         var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
@@ -114,7 +118,7 @@ public static class ServiceHost
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
         builder.Services.AddWincontainerTemplateCatalog(templateCatalogOptions);
-        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(timeProvider ?? TimeProvider.System);
         builder.Services.AddSingleton<ITemplateInstallPreviewStore, TemplateInstallPreviewStore>();
         builder.Services.AddSingleton<ITemplateInstallConflictProbe, TemplateInstallConflictProbe>();
         builder.Services.AddSingleton<ITemplateReadinessProbe>(provider => new TemplateReadinessProbe(
@@ -128,6 +132,12 @@ public static class ServiceHost
         builder.Services.AddSingleton<ITemplateInstallProvenanceStore>(provider => new TemplateInstallProvenanceStore(
             provider.GetRequiredService<ContainerConfigFileStore>().StorageDirectory));
         builder.Services.AddSingleton<TemplateInstallationService>();
+        builder.Services.AddSingleton(composeProjectStore ?? new ComposeProjectStore(
+            ComposeProjectStore.DefaultStorageDirectory,
+            new DpapiContainerConfigProtector()));
+        builder.Services.AddSingleton<IComposeReviewStore>(provider =>
+            new ComposeReviewStore(provider.GetRequiredService<TimeProvider>()));
+        builder.Services.AddSingleton<IComposeProjectService, ComposeProjectService>();
 
         builder.Services.Configure<FormOptions>(o =>
         {
@@ -433,6 +443,91 @@ public static class ServiceHost
         app.MapDelete("/api/networks/{name}", async (string name, CancellationToken ct) =>
             Results.Ok(new { output = await driver.RemoveNetworkAsync(name, ct) }));
 
+        app.MapPost("/api/compose/projects", async (
+            ComposeImportRequestDto request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(request.Yaml))
+                return Results.BadRequest(new { error = "The Compose YAML is required." });
+
+            try
+            {
+                var result = await compose.ImportAsync(
+                    new ComposeImportRequest(
+                        request.Yaml,
+                        string.IsNullOrWhiteSpace(request.Name) ? request.ProjectName : request.Name,
+                        request.SourcePath),
+                    ct);
+                return Results.Ok(result);
+            }
+            catch (ComposeParseException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapGet("/api/compose/projects", async (
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var projects = await compose.ListStatusAsync(ct);
+            return Results.Ok(new { projects });
+        });
+
+        app.MapGet("/api/compose/projects/{name}", async (
+            string name,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var status = await compose.GetStatusAsync(name, ct);
+            return status is null
+                ? Results.NotFound(new { error = "Compose Project was not found." })
+                : Results.Ok(status);
+        });
+
+        app.MapGet("/api/compose/projects/{name}/status", async (
+            string name,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var status = await compose.GetStatusAsync(name, ct);
+            return status is null
+                ? Results.NotFound(new { error = "Compose Project was not found." })
+                : Results.Ok(status);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/review", async (
+            string name,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var review = await compose.ReviewAsync(name, ct);
+            return review is null
+                ? Results.NotFound(new { error = "Compose Project was not found." })
+                : Results.Ok(review);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/up", async (
+            string name,
+            ComposeApplyRequest request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Up, request.EffectiveToken, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/down", async (
+            string name,
+            ComposeApplyRequest request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Down, request.EffectiveToken, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
         app.MapGet("/api/runtime/version", async (CancellationToken ct) =>
             Results.Ok(new { version = await driver.GetVersionAsync(ct) }));
 
@@ -583,6 +678,17 @@ public static class ServiceHost
         app.MapMcp("/mcp");
 
         return app;
+    }
+
+    private static IResult ComposeOutcomeResult(ComposeApplyOutcome outcome)
+    {
+        if (outcome.Success)
+            return Results.Ok(outcome);
+        if (string.Equals(outcome.FailureReason, "project_not_found", StringComparison.Ordinal))
+            return Results.NotFound(outcome);
+        if (outcome.FailureReason is "invalid_token" or "token_expired" or "token_project_mismatch" or "config_drift")
+            return Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
+        return Results.Json(outcome, statusCode: StatusCodes.Status500InternalServerError);
     }
 
     private static bool IsLocalHostAddress(string address)
@@ -890,3 +996,12 @@ public sealed record ContainerAccessRequest(string ContainerId, bool AllowLocalN
 public sealed record CreateVolumeRequest(string Name);
 public sealed record CreateNetworkRequest(string Name);
 public sealed record ExecCommandRequest(string Command, bool UseShell = false, string? Shell = null);
+public sealed record ComposeImportRequestDto(
+    string? Yaml,
+    string? Name = null,
+    string? SourcePath = null,
+    string? ProjectName = null);
+public sealed record ComposeApplyRequest(string? ReviewToken, string? Token = null)
+{
+    public string? EffectiveToken => string.IsNullOrWhiteSpace(ReviewToken) ? Token : ReviewToken;
+}

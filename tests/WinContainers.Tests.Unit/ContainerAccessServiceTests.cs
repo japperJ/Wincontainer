@@ -166,12 +166,14 @@ public sealed class ContainerAccessServiceTests
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
         public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult("[]");
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult("ok");
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult("{}");
         public Task<string> GetNetworksAsync(CancellationToken ct) => Task.FromResult("[]");
 
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult("[]");
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => Task.FromResult("ok");
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => Task.FromResult("ok");
 
         public Task<string> RunContainerAsync(
@@ -196,6 +198,9 @@ public sealed class ContainerAccessServiceTests
                 network ?? "");
             return Task.FromResult(FailingOperation == "run" ? "wslc error (1): run failed" : "ok");
         }
+
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) =>
+            RunContainerAsync(spec.Image, spec.Name, spec.Ports, spec.Volumes, spec.Environment, ct, spec.Network, spec.Entrypoint, spec.Command);
 
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult("");
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult("");

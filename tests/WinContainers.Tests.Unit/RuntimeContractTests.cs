@@ -418,7 +418,38 @@ public class RuntimeContractTests
         methods.Should().Contain(nameof(IWslcDriver.CreateNetworkAsync));
         methods.Should().Contain(nameof(IWslcDriver.RemoveNetworkAsync));
         methods.Should().Contain(nameof(IWslcDriver.InspectNetworkAsync));
+        methods.Should().Contain(nameof(IWslcDriver.RunContainerAsync));
         methods.Should().Contain(nameof(IContainerLogStreamer.StartLogStreamAsync));
+    }
+
+    [Fact]
+    public void WslcDriver_ShouldExposeTypedComposeDriverMethods()
+    {
+        typeof(IWslcDriver).GetMethod(
+                nameof(IWslcDriver.CreateVolumeAsync),
+                [typeof(string), typeof(IReadOnlyDictionary<string, string>), typeof(CancellationToken)])
+            .Should().NotBeNull();
+        typeof(IWslcDriver).GetMethod(
+                nameof(IWslcDriver.CreateNetworkAsync),
+                [typeof(string), typeof(IReadOnlyDictionary<string, string>), typeof(CancellationToken)])
+            .Should().NotBeNull();
+        typeof(IWslcDriver).GetMethod(
+                nameof(IWslcDriver.RunContainerAsync),
+                [typeof(ContainerRunSpec), typeof(CancellationToken)])
+            .Should().NotBeNull();
+
+        typeof(WslcDriver).GetMethod(
+                nameof(WslcDriver.CreateVolumeAsync),
+                [typeof(string), typeof(IReadOnlyDictionary<string, string>), typeof(CancellationToken)])
+            .Should().NotBeNull();
+        typeof(WslcDriver).GetMethod(
+                nameof(WslcDriver.CreateNetworkAsync),
+                [typeof(string), typeof(IReadOnlyDictionary<string, string>), typeof(CancellationToken)])
+            .Should().NotBeNull();
+        typeof(WslcDriver).GetMethod(
+                nameof(WslcDriver.RunContainerAsync),
+                [typeof(ContainerRunSpec), typeof(CancellationToken)])
+            .Should().NotBeNull();
     }
 
     [Fact]
@@ -2639,13 +2670,16 @@ public class RuntimeContractTests
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> GetNetworksAsync(CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null) => Task.FromResult(string.Empty);
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult(string.Empty);
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult(string.Empty);
     }

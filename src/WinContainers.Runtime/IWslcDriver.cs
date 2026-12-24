@@ -1,3 +1,5 @@
+using WinContainers.Core;
+
 namespace WinContainers.Runtime;
 
 public interface IWslcDriver
@@ -18,13 +20,16 @@ public interface IWslcDriver
     Task<string> InspectImageAsync(string id, CancellationToken ct);
     Task<string> GetVolumesAsync(CancellationToken ct);
     Task<string> CreateVolumeAsync(string name, CancellationToken ct);
+    Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct);
     Task<string> RemoveVolumeAsync(string name, CancellationToken ct);
     Task<string> InspectVolumeAsync(string name, CancellationToken ct);
     Task<string> GetNetworksAsync(CancellationToken ct);
     Task<string> InspectNetworkAsync(string name, CancellationToken ct);
     Task<string> CreateNetworkAsync(string name, CancellationToken ct);
+    Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct);
     Task<string> RemoveNetworkAsync(string name, CancellationToken ct);
     Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null);
+    Task<string> RunContainerAsync(ContainerRunSpec spec, CancellationToken ct);
     Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default);
     Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default);
 }
