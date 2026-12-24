@@ -30,7 +30,6 @@ public static class ComposeFileParser
     {
         "build",
         "depends_on",
-        "networks",
         "healthcheck",
         "deploy",
         "secrets",
@@ -99,6 +98,8 @@ public static class ComposeFileParser
             throw new ComposeParseException("The Compose file 'services' section must be a non-empty mapping.");
 
         ValidateTopLevel(root, diagnostics);
+        var networks = ParseTopLevelNetworks(FindNode(root, "networks"), diagnostics);
+        var volumes = ParseTopLevelVolumes(FindNode(root, "volumes"), diagnostics);
 
         var services = new SortedDictionary<string, ComposeServiceConfig>(StringComparer.Ordinal);
         foreach (var pair in servicesMapping.Children)
@@ -118,6 +119,8 @@ public static class ComposeFileParser
             ProjectName = projectName,
             SourcePath = string.IsNullOrWhiteSpace(sourcePath) ? null : sourcePath,
             Services = new Dictionary<string, ComposeServiceConfig>(services, StringComparer.Ordinal),
+            Networks = networks,
+            Volumes = volumes,
             ReviewRows = diagnostics
         };
 
@@ -139,6 +142,7 @@ public static class ComposeFileParser
                 case "extends":
                     throw new ComposeParseException($"Top-level '{key}' is not supported.");
                 case "volumes":
+                case "networks":
                     break;
                 default:
                     diagnostics.Add(new ComposeReviewRow(
@@ -160,6 +164,7 @@ public static class ComposeFileParser
         string? containerName = null;
         var ports = new List<string>();
         var volumes = new List<ComposeVolumeMount>();
+        var networks = new List<string>();
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
         var hasBuild = false;
 
@@ -181,6 +186,9 @@ public static class ComposeFileParser
                     break;
                 case "volumes":
                     ParseVolumes(serviceName, pair.Value, volumes, diagnostics);
+                    break;
+                case "networks":
+                    ParseServiceNetworks(serviceName, pair.Value, networks, diagnostics);
                     break;
                 case "environment":
                     ParseEnvironment(serviceName, pair.Value, environment);
@@ -220,6 +228,15 @@ public static class ComposeFileParser
         if (string.IsNullOrWhiteSpace(image) && !hasBuild)
             throw new ComposeParseException($"Service '{serviceName}' must declare an 'image'.");
 
+        if (networks.Count > 1)
+        {
+            diagnostics.Add(new ComposeReviewRow(
+                serviceName,
+                "networks",
+                ComposeReviewOutcome.Blocked,
+                "Multiple networks per service are not supported yet."));
+        }
+
         return new ComposeServiceConfig
         {
             Name = serviceName,
@@ -227,8 +244,214 @@ public static class ComposeFileParser
             ContainerName = containerName,
             Ports = ports,
             Volumes = volumes,
+            Networks = networks,
             Environment = environment
         };
+    }
+
+    private static Dictionary<string, ComposeNetworkConfig> ParseTopLevelNetworks(
+        YamlNode? node,
+        List<ComposeReviewRow> diagnostics)
+    {
+        var networks = new Dictionary<string, ComposeNetworkConfig>(StringComparer.Ordinal);
+        if (node is null)
+            return networks;
+
+        if (node is not YamlMappingNode mapping)
+        {
+            if (IsEmptyScalar(node))
+                return networks;
+            throw new ComposeParseException("Top-level 'networks' must be a mapping.");
+        }
+
+        foreach (var pair in mapping.Children)
+        {
+            var name = ScalarKey(pair.Key, "network");
+            var (external, runtimeNameOverride) = ParseResourceDeclaration(
+                pair.Value,
+                $"networks.{name}",
+                diagnostics);
+            networks[name] = new ComposeNetworkConfig
+            {
+                Name = name,
+                External = external,
+                RuntimeNameOverride = external ? runtimeNameOverride : null
+            };
+        }
+
+        return networks;
+    }
+
+    private static Dictionary<string, ComposeVolumeConfig> ParseTopLevelVolumes(
+        YamlNode? node,
+        List<ComposeReviewRow> diagnostics)
+    {
+        var volumes = new Dictionary<string, ComposeVolumeConfig>(StringComparer.Ordinal);
+        if (node is null)
+            return volumes;
+
+        if (node is not YamlMappingNode mapping)
+        {
+            if (IsEmptyScalar(node))
+                return volumes;
+            throw new ComposeParseException("Top-level 'volumes' must be a mapping.");
+        }
+
+        foreach (var pair in mapping.Children)
+        {
+            var name = ScalarKey(pair.Key, "volume");
+            var (external, runtimeNameOverride) = ParseResourceDeclaration(
+                pair.Value,
+                $"volumes.{name}",
+                diagnostics);
+            volumes[name] = new ComposeVolumeConfig
+            {
+                Name = name,
+                External = external,
+                RuntimeNameOverride = external ? runtimeNameOverride : null
+            };
+        }
+
+        return volumes;
+    }
+
+    private static (bool External, string? RuntimeNameOverride) ParseResourceDeclaration(
+        YamlNode node,
+        string scope,
+        List<ComposeReviewRow> diagnostics)
+    {
+        if (IsEmptyScalar(node))
+            return (false, null);
+
+        if (node is not YamlMappingNode mapping)
+            throw new ComposeParseException($"Top-level resource '{scope}' must be a mapping.");
+
+        var external = false;
+        string? runtimeNameOverride = null;
+        foreach (var pair in mapping.Children)
+        {
+            var key = ScalarKey(pair.Key, scope);
+            switch (key)
+            {
+                case "external":
+                    if (pair.Value is YamlMappingNode externalMapping)
+                    {
+                        external = true;
+                        foreach (var externalPair in externalMapping.Children)
+                        {
+                            var externalKey = ScalarKey(externalPair.Key, scope);
+                            if (externalKey == "name")
+                            {
+                                runtimeNameOverride = ScalarValue(externalPair.Value, string.Empty, "name");
+                            }
+                            else
+                            {
+                                diagnostics.Add(new ComposeReviewRow(
+                                    string.Empty,
+                                    $"{scope}.external.{externalKey}",
+                                    ComposeReviewOutcome.Blocked,
+                                    $"Resource setting '{externalKey}' is not supported yet."));
+                            }
+                        }
+                    }
+                    else
+                    {
+                        external = ParseBoolean(pair.Value, scope, "external");
+                    }
+                    break;
+                case "name":
+                    runtimeNameOverride = ScalarValue(pair.Value, string.Empty, "name");
+                    if (string.IsNullOrWhiteSpace(runtimeNameOverride))
+                        throw new ComposeParseException($"Top-level resource '{scope}' has an empty name.");
+                    break;
+                default:
+                    diagnostics.Add(new ComposeReviewRow(
+                        string.Empty,
+                        $"{scope}.{key}",
+                        ComposeReviewOutcome.Blocked,
+                        $"Resource setting '{key}' is not supported yet."));
+                    break;
+            }
+        }
+
+        return (external, runtimeNameOverride);
+    }
+
+    private static bool ParseBoolean(YamlNode node, string scope, string setting)
+    {
+        if (node is not YamlScalarNode scalar || string.IsNullOrWhiteSpace(scalar.Value))
+            throw new ComposeParseException($"Top-level resource '{scope}' setting '{setting}' must be a boolean.");
+        if (bool.TryParse(scalar.Value, out var value))
+            return value;
+        throw new ComposeParseException($"Top-level resource '{scope}' setting '{setting}' must be a boolean.");
+    }
+
+    private static void ParseServiceNetworks(
+        string serviceName,
+        YamlNode node,
+        List<string> networks,
+        List<ComposeReviewRow> diagnostics)
+    {
+        if (node is YamlSequenceNode sequence)
+        {
+            foreach (var item in sequence.Children)
+            {
+                if (item is YamlMappingNode)
+                {
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        "networks",
+                        ComposeReviewOutcome.Blocked,
+                        "Long-form network syntax is not supported yet."));
+                    continue;
+                }
+
+                var value = ScalarValue(item, serviceName, "networks");
+                if (string.IsNullOrWhiteSpace(value))
+                    throw new ComposeParseException($"Service '{serviceName}' has an empty network entry.");
+                AddNetworkName(networks, value);
+            }
+            return;
+        }
+
+        if (node is YamlMappingNode mapping)
+        {
+            foreach (var pair in mapping.Children)
+            {
+                var networkName = ScalarKey(pair.Key, $"service '{serviceName}' networks");
+                AddNetworkName(networks, networkName);
+                if (!IsEmptyScalar(pair.Value))
+                {
+                    if (pair.Value is YamlMappingNode options && options.Children.Count == 0)
+                        continue;
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        "networks",
+                        ComposeReviewOutcome.Blocked,
+                        $"Network options for '{networkName}' are not supported yet."));
+                }
+            }
+            return;
+        }
+
+        throw new ComposeParseException($"Service '{serviceName}' networks must be a list or mapping.");
+    }
+
+    private static void AddNetworkName(List<string> networks, string name)
+    {
+        if (!networks.Contains(name, StringComparer.Ordinal))
+            networks.Add(name);
+    }
+
+    private static bool IsEmptyScalar(YamlNode node)
+    {
+        if (node is not YamlScalarNode scalar)
+            return false;
+        if (string.IsNullOrWhiteSpace(scalar.Value))
+            return true;
+        var value = scalar.Value.Trim();
+        return string.Equals(value, "null", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "~", StringComparison.Ordinal);
     }
 
     private static void ParsePorts(

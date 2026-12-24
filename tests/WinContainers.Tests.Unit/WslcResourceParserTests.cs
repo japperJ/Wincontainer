@@ -116,4 +116,57 @@ public class WslcResourceParserTests
 
         networks.Should().BeEmpty();
     }
+
+    [Fact]
+    public void ParseVolumes_ShouldParseRealStringLabels()
+    {
+        var output = """
+            [
+              {
+                "Driver": "guest",
+                "Labels": "wincontainer.compose.managed=true,wincontainer.compose.project=demo,wincontainer.compose.resource=volume,note=key=with=equals",
+                "Name": "demo_data",
+                "Scope": "local"
+              }
+            ]
+            """;
+
+        var volumes = WslcResourceParser.ParseVolumes(output);
+
+        var labels = volumes.Should().ContainSingle().Subject.Labels;
+        labels["wincontainer.compose.project"].Should().Be("demo");
+        labels["wincontainer.compose.managed"].Should().Be("true");
+        labels["wincontainer.compose.resource"].Should().Be("volume");
+        labels["note"].Should().Be("key=with=equals");
+    }
+
+    [Fact]
+    public void ParseNetworks_ShouldParseStringAndObjectLabels()
+    {
+        var output = """
+            [
+              {
+                "ID": "abc",
+                "Labels": "wincontainer.compose.managed=true,wincontainer.compose.project=demo,wincontainer.compose.resource=network",
+                "Name": "demo_default",
+                "Driver": "bridge",
+                "Scope": "local"
+              },
+              {
+                "ID": "def",
+                "Labels": { "wincontainer.compose.project": "other" },
+                "Name": "other_default",
+                "Driver": "bridge",
+                "Scope": "local"
+              }
+            ]
+            """;
+
+        var networks = WslcResourceParser.ParseNetworks(output);
+
+        networks.Should().HaveCount(2);
+        networks[0].Labels["wincontainer.compose.project"].Should().Be("demo");
+        networks[0].Labels["wincontainer.compose.resource"].Should().Be("network");
+        networks[1].Labels["wincontainer.compose.project"].Should().Be("other");
+    }
 }

@@ -197,6 +197,116 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             Directory.Delete(tempDirectory, recursive: true);
     }
 
+    [Fact]
+    public async Task ComposeStopAndRemoveEndpoints_ShouldUseOwnershipLabelsWithoutTokenAndRedactValues()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            using var importDoc = JsonDocument.Parse(await importResponse.Content.ReadAsStringAsync());
+            var upToken = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+            using var upResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = upToken });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            using var stopResponse = await client.PostAsync("/api/compose/projects/demo/stop", null);
+            stopResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var stopBody = await stopResponse.Content.ReadAsStringAsync();
+            stopBody.Should().NotContain(SecretValue);
+            stopBody.Should().NotContain("hello");
+            using var stopDoc = JsonDocument.Parse(stopBody);
+            stopDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(stopBody);
+            driver.StoppedContainers.Should().Contain("id-demo-web");
+
+            using var removeResponse = await client.PostAsync("/api/compose/projects/demo/remove", null);
+            removeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var removeBody = await removeResponse.Content.ReadAsStringAsync();
+            removeBody.Should().NotContain(SecretValue);
+            removeBody.Should().NotContain("/usr/share/nginx/html");
+            using var removeDoc = JsonDocument.Parse(removeBody);
+            removeDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(removeBody);
+            removeDoc.RootElement.GetProperty("operation").GetString().Should().Be("Remove");
+            driver.RemovedContainers.Should().Contain("id-demo-web");
+            driver.RemovedNetworks.Should().Equal("demo_default");
+            driver.RemovedVolumes.Should().Equal("demo_data");
+
+            using var statusResponse = await client.GetAsync("/api/compose/projects/demo");
+            statusResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+            using var reimportResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            reimportResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var deleteResponse = await client.DeleteAsync("/api/compose/projects/demo");
+            deleteResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var deleteDoc = JsonDocument.Parse(await deleteResponse.Content.ReadAsStringAsync());
+            deleteDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+            deleteDoc.RootElement.GetProperty("operation").GetString().Should().Be("Remove");
+            using var afterDeleteResponse = await client.GetAsync("/api/compose/projects/demo");
+            afterDeleteResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ComposeDownAndRemove_WhenConfigurationIsBlocked_ShouldStillSucceedWithoutReviewToken()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            using var importDoc = JsonDocument.Parse(await importResponse.Content.ReadAsStringAsync());
+            var upToken = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+            using var upResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = upToken });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            using var blockedImport = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml + "\n    build: ." });
+            blockedImport.StatusCode.Should().Be(HttpStatusCode.OK);
+            var blockedBody = await blockedImport.Content.ReadAsStringAsync();
+            blockedBody.Should().Contain("Blocked");
+
+            using var downResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/down",
+                new { });
+            downResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var downDoc = JsonDocument.Parse(await downResponse.Content.ReadAsStringAsync());
+            downDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue();
+            driver.RemovedContainers.Should().Contain("id-demo-web");
+            driver.RemovedNetworks.Should().Equal("demo_default");
+            driver.RemovedVolumes.Should().BeEmpty();
+            driver.RemainingVolumes.Should().Contain("demo_data");
+
+            using var removeResponse = await client.PostAsync("/api/compose/projects/demo/remove", null);
+            removeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            driver.RemovedVolumes.Should().Equal("demo_data");
+            using var statusResponse = await client.GetAsync("/api/compose/projects/demo");
+            statusResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
     private static async Task WithHostAsync(
         ComposeRestDriver driver,
         ComposeProjectStore store,
@@ -249,14 +359,15 @@ public sealed class ComposeRestTests : ServiceHostTestBase
     {
         public required string Id { get; init; }
         public required string Name { get; init; }
+        public string Status { get; set; } = "Up 1 minute";
         public IReadOnlyDictionary<string, string> Labels { get; init; } = new Dictionary<string, string>();
     }
 
     private sealed class ComposeRestDriver : IWslcDriver
     {
         private readonly List<FakeContainer> _containers = [];
-        private readonly HashSet<string> _networks = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _volumes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _networks = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _volumes = new(StringComparer.Ordinal);
 
         public List<string> AllCalls { get; } = [];
         public List<string> MutatingCalls { get; } = [];
@@ -266,7 +377,8 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         public List<string> RemovedContainers { get; } = [];
         public List<string> RemovedNetworks { get; } = [];
         public List<string> RemovedVolumes { get; } = [];
-        public IReadOnlyCollection<string> RemainingVolumes => _volumes;
+        public List<string> StoppedContainers { get; } = [];
+        public IReadOnlyCollection<string> RemainingVolumes => _volumes.Keys;
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("wslc 3.0.5.0");
@@ -278,14 +390,23 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             {
                 ID = container.Id,
                 Names = container.Name,
-                Status = "Up 1 minute",
+                Status = container.Status,
                 Labels = string.Join(",", container.Labels.Select(pair => $"{pair.Key}={pair.Value}"))
             }));
             return Task.FromResult(json);
         }
 
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult("ok");
-        public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult("ok");
+
+        public Task<string> StopContainerAsync(string id, CancellationToken ct)
+        {
+            MutatingCalls.Add($"stop {id}");
+            StoppedContainers.Add(id);
+            var container = _containers.FirstOrDefault(item => item.Id == id || item.Name == id);
+            if (container is not null)
+                container.Status = "Exited (0) 1 second ago";
+            return Task.FromResult("ok");
+        }
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult("ok");
 
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
@@ -307,7 +428,11 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         public Task<string> GetVolumesAsync(CancellationToken ct)
         {
             AllCalls.Add("volumes");
-            return Task.FromResult(JsonSerializer.Serialize(_volumes.Select(name => new { Name = name })));
+            return Task.FromResult(JsonSerializer.Serialize(_volumes.Select(pair => new
+            {
+                Name = pair.Key,
+                Labels = string.Join(",", pair.Value.Select(label => $"{label.Key}={label.Value}"))
+            })));
         }
 
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) =>
@@ -317,7 +442,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         {
             MutatingCalls.Add($"volume {name}");
             VolumeCreates.Add(new ResourceCreateCall(name, labels));
-            _volumes.Add(name);
+            _volumes[name] = labels;
             return Task.FromResult($"created {name}");
         }
 
@@ -334,7 +459,11 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         public Task<string> GetNetworksAsync(CancellationToken ct)
         {
             AllCalls.Add("networks");
-            return Task.FromResult(JsonSerializer.Serialize(_networks.Select(name => new { Name = name })));
+            return Task.FromResult(JsonSerializer.Serialize(_networks.Select(pair => new
+            {
+                Name = pair.Key,
+                Labels = string.Join(",", pair.Value.Select(label => $"{label.Key}={label.Value}"))
+            })));
         }
 
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult("[]");
@@ -346,7 +475,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         {
             MutatingCalls.Add($"network {name}");
             NetworkCreates.Add(new ResourceCreateCall(name, labels));
-            _networks.Add(name);
+            _networks[name] = labels;
             return Task.FromResult($"created {name}");
         }
 
