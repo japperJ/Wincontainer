@@ -7,8 +7,10 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using WinContainers.Core;
+using WinContainers.Core.Compose;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
 using WinContainers.Service.Templates;
 
 namespace WinContainers.Service.Mcp;
@@ -138,9 +140,10 @@ public class WincontainerTools
         string toolName,
         string displaySummary,
         McpServer server,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool alwaysElicit = false)
     {
-        if (!McpDestructiveConfirmationPolicy.Enabled)
+        if (!alwaysElicit && !McpDestructiveConfirmationPolicy.Enabled)
         {
             return (true, null);
         }
@@ -222,6 +225,198 @@ public class WincontainerTools
                 failure: new { reason = "elicitation_unavailable" }));
         }
     }
+    private sealed record ComposeMcpServiceStatus(
+        string Service,
+        string State,
+        string? ContainerId,
+        string? ContainerName);
+
+    private sealed record ComposeMcpProjectStatus(
+        string ProjectName,
+        IReadOnlyList<ComposeMcpServiceStatus> Services);
+
+    private sealed record ComposeMcpReviewService(
+        string Service,
+        string Image,
+        string? ContainerName,
+        IReadOnlyList<string> Ports,
+        IReadOnlyList<string> EnvironmentVariables,
+        int VolumeCount);
+
+    private sealed record ComposeMcpReviewRow(
+        string Service,
+        string Setting,
+        ComposeReviewOutcome Outcome);
+
+    private sealed record ComposeMcpApprovalReview(
+        string ProjectName,
+        string Operation,
+        IReadOnlyList<ComposeMcpReviewService> Services,
+        IReadOnlyList<ComposeMcpReviewRow> Rows);
+
+    private sealed record ComposeMcpServiceOutcome(
+        string Service,
+        string Action,
+        string Status,
+        string? ContainerId);
+
+    private sealed record ComposeMcpMutationOutcome(
+        string ProjectName,
+        ComposeOperation Operation,
+        bool Success,
+        string? FailureReason,
+        IReadOnlyList<ComposeMcpServiceOutcome> Services,
+        IReadOnlyList<string> CreatedResources,
+        IReadOnlyList<string> RetainedResources);
+
+    private static string SerializeComposeStatus(ComposeProjectStatus status) =>
+        JsonSerializer.Serialize(
+            new ComposeMcpProjectStatus(
+                status.ProjectName,
+                status.Services.Select(service => new ComposeMcpServiceStatus(
+                    service.Service,
+                    service.State,
+                    service.ContainerId,
+                    service.ContainerName)).ToList()),
+            JsonOptions);
+
+    private static string SerializeComposeStatuses(IReadOnlyList<ComposeProjectStatus> statuses) =>
+        JsonSerializer.Serialize(
+            statuses.Select(status => new ComposeMcpProjectStatus(
+                status.ProjectName,
+                status.Services.Select(service => new ComposeMcpServiceStatus(
+                    service.Service,
+                    service.State,
+                    service.ContainerId,
+                    service.ContainerName)).ToList())).ToList(),
+            JsonOptions);
+
+    private static string SerializeComposeApprovalReview(ComposeReview review, ComposeOperation operation) =>
+        JsonSerializer.Serialize(
+            new ComposeMcpApprovalReview(
+                review.ProjectName,
+                operation.ToString(),
+                review.Services.Select(service => new ComposeMcpReviewService(
+                    service.Service,
+                    service.Image,
+                    service.ContainerName,
+                    service.Ports,
+                    service.EnvironmentVariables,
+                    service.VolumeCount)).ToList(),
+                review.Rows.Select(row => new ComposeMcpReviewRow(
+                    row.Service,
+                    row.Setting,
+                    row.Outcome)).ToList()),
+            JsonOptions);
+
+    private static string SerializeComposeOutcome(ComposeApplyOutcome outcome) =>
+        JsonSerializer.Serialize(
+            new ComposeMcpMutationOutcome(
+                outcome.ProjectName,
+                outcome.Operation,
+                outcome.Success,
+                outcome.FailureReason,
+                outcome.Services.Select(service => new ComposeMcpServiceOutcome(
+                    service.Service,
+                    service.Action,
+                    service.Status,
+                    service.ContainerId)).ToList(),
+                outcome.CreatedResources,
+                outcome.RetainedResources),
+            JsonOptions);
+
+    private static async Task<string> ApplyComposeMutationAsync(
+        string toolName,
+        string projectName,
+        ComposeOperation operation,
+        IReadOnlyList<string>? profiles,
+        IComposeProjectService compose,
+        McpServer server,
+        CancellationToken ct)
+    {
+        RequireNonEmpty(projectName, "Compose Project name");
+        var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
+        var review = await compose.ReviewAsync(projectName, selectedProfiles, ct);
+        if (review is null)
+        {
+            return Wrap(
+                toolName,
+                false,
+                "Compose Project was not found.",
+                failure: new { reason = "project_not_found" });
+        }
+
+        // Compose mutation approval is intentionally independent of the general destructive
+        // confirmation switch. The human must approve this exact, value-free review before a
+        // review token can reach the shared facade.
+        var approval = await RequestHumanApprovalAsync(
+            toolName,
+            $"Approve this redacted Compose Compatibility Review:\n{SerializeComposeApprovalReview(review, operation)}",
+            server,
+            ct,
+            alwaysElicit: true);
+        if (!approval.Allowed)
+            return approval.Response!;
+
+        ct.ThrowIfCancellationRequested();
+        var outcome = operation == ComposeOperation.Restart
+            ? await compose.ApplyAsync(projectName, operation, review.ReviewToken, ct)
+            : await compose.ApplyAsync(projectName, operation, review.ReviewToken, selectedProfiles, ct);
+        return Wrap(
+            toolName,
+            outcome.Success,
+            SerializeComposeOutcome(outcome),
+            failure: outcome.Success ? null : new { reason = outcome.FailureReason ?? "compose_operation_failed" });
+    }
+
+    [McpServerTool, Description("List saved Compose Projects and redacted service status. Read-only; no approval or Compose file input is accepted.")]
+    public static async Task<string> ListStacks(
+        IComposeProjectService compose,
+        CancellationToken ct)
+    {
+        var statuses = await compose.ListStatusAsync(ct);
+        return Wrap("list_stacks", true, SerializeComposeStatuses(statuses));
+    }
+
+    [McpServerTool, Description("Show redacted status for one saved Compose Project. Read-only; no approval or Compose file input is accepted.")]
+    public static async Task<string> ComposePs(
+        [Description("Saved Compose Project name")] string projectName,
+        IComposeProjectService compose,
+        CancellationToken ct)
+    {
+        RequireNonEmpty(projectName, "Compose Project name");
+        var status = await compose.GetStatusAsync(projectName, ct);
+        return status is null
+            ? Wrap("compose_ps", false, "Compose Project was not found.", failure: new { reason = "project_not_found" })
+            : Wrap("compose_ps", true, SerializeComposeStatus(status));
+    }
+
+    [McpServerTool, Description("Bring up a saved Compose Project through its redacted Compatibility Review. Requires explicit Allow/Deny approval; inline YAML and paths are not accepted.")]
+    public static Task<string> ComposeUp(
+        [Description("Saved Compose Project name")] string projectName,
+        [Description("Optional Compose profiles to activate")] IReadOnlyList<string>? profiles = null,
+        IComposeProjectService compose = null!,
+        McpServer server = null!,
+        CancellationToken ct = default) =>
+        ApplyComposeMutationAsync("compose_up", projectName, ComposeOperation.Up, profiles, compose, server, ct);
+
+    [McpServerTool, Description("Tear down containers and networks for a saved Compose Project through its redacted Compatibility Review. Requires explicit Allow/Deny approval; inline YAML and paths are not accepted.")]
+    public static Task<string> ComposeDown(
+        [Description("Saved Compose Project name")] string projectName,
+        [Description("Optional Compose profiles to activate")] IReadOnlyList<string>? profiles = null,
+        IComposeProjectService compose = null!,
+        McpServer server = null!,
+        CancellationToken ct = default) =>
+        ApplyComposeMutationAsync("compose_down", projectName, ComposeOperation.Down, profiles, compose, server, ct);
+
+    [McpServerTool, Description("Restart the applied configuration of a saved Compose Project through its redacted Compatibility Review. Requires explicit Allow/Deny approval; inline YAML and paths are not accepted.")]
+    public static Task<string> ComposeRestart(
+        [Description("Saved Compose Project name")] string projectName,
+        IComposeProjectService compose,
+        McpServer server,
+        CancellationToken ct) =>
+        ApplyComposeMutationAsync("compose_restart", projectName, ComposeOperation.Restart, null, compose, server, ct);
+
     // ── Container lifecycle ──────────────────────────────────────────
 
     [McpServerTool, Description("List all containers managed by the runtime. Returns JSON output from wslc.")]

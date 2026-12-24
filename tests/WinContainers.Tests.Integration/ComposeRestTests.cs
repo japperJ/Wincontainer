@@ -1,13 +1,18 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol.Client;
 using WinContainers.Core;
 using WinContainers.Core.Compose;
+using ModelContextProtocol.Protocol;
 using WinContainers.Runtime;
 using WinContainers.Runtime.Compose;
 using WinContainers.Service.Host;
+using WinContainers.Service.Mcp;
 
 namespace WinContainers.Tests.Integration;
 
@@ -206,6 +211,229 @@ public sealed class ComposeRestTests : ServiceHostTestBase
 
         if (Directory.Exists(tempDirectory))
             Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task McpComposeTools_ShouldRegisterReadOnlyToolsAndFailClosedBeforeMutation()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-mcp-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+        var originalPolicy = McpDestructiveConfirmationPolicy.Enabled;
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
+        McpDestructiveConfirmationPolicy.SetEnabled(false);
+
+        var app = ServiceHost.Build([], null, driver, composeProjectStore: store, timeProvider: clock);
+        try
+        {
+            await app.StartAsync();
+            using var httpClient = new HttpClient { BaseAddress = CreateLoopbackUri(app.Urls.First()) };
+            httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+            await InitializeMcpAsync(httpClient);
+
+            using var toolsResponse = await httpClient.PostAsync("/mcp", CreateMcpToolsListRequest());
+            var toolsBody = await toolsResponse.Content.ReadAsStringAsync();
+            toolsBody.Should().Contain("list_stacks");
+            toolsBody.Should().Contain("compose_ps");
+            toolsBody.Should().Contain("compose_up");
+            toolsBody.Should().Contain("compose_down");
+            toolsBody.Should().Contain("compose_restart");
+
+            using var importResponse = await httpClient.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            using var listResponse = await httpClient.PostAsync(
+                "/mcp",
+                CreateMcpToolCallRequest("list_stacks", new { }));
+            var listText = ExtractMcpText(await listResponse.Content.ReadAsStringAsync());
+            listText.Should().Contain("demo");
+            listText.Should().Contain("web");
+            listText.Should().NotContain(SecretValue);
+            listText.Should().NotContain("/usr/share/nginx/html");
+
+            using var psResponse = await httpClient.PostAsync(
+                "/mcp",
+                CreateMcpToolCallRequest("compose_ps", new { projectName = "demo" }));
+            var psText = ExtractMcpText(await psResponse.Content.ReadAsStringAsync());
+            psText.Should().Contain("web");
+            psText.Should().NotContain(SecretValue);
+
+            using var upResponse = await httpClient.PostAsync(
+                "/mcp",
+                CreateMcpToolCallRequest("compose_up", new { projectName = "demo" }));
+            var upText = ExtractMcpText(await upResponse.Content.ReadAsStringAsync());
+            upText.Should().Contain("elicitation_unsupported");
+            upText.Should().NotContain(SecretValue);
+            driver.MutatingCalls.Should().BeEmpty();
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+            McpDestructiveConfirmationPolicy.SetEnabled(originalPolicy);
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task McpComposeMutation_ShouldUseApprovedReviewTokenForRestart()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-mcp-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+        var originalPolicy = McpDestructiveConfirmationPolicy.Enabled;
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
+        McpDestructiveConfirmationPolicy.SetEnabled(true);
+
+        var app = ServiceHost.Build([], null, driver, composeProjectStore: store, timeProvider: clock);
+        try
+        {
+            await app.StartAsync();
+            var endpoint = CreateLoopbackUri(app.Urls.First()).ToString().TrimEnd('/');
+            using var setupClient = new HttpClient { BaseAddress = new Uri(endpoint) };
+            using var importResponse = await setupClient.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var importDoc = JsonDocument.Parse(await importResponse.Content.ReadAsStringAsync());
+            var upToken = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+            using var upResponse = await setupClient.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = upToken });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            using var mcpHttpClient = new HttpClient();
+            var transport = new HttpClientTransport(
+                new HttpClientTransportOptions { Endpoint = new Uri($"{endpoint}/mcp") },
+                mcpHttpClient,
+                NullLoggerFactory.Instance,
+                ownsHttpClient: false);
+            await using var client = await McpClient.CreateAsync(
+                transport,
+                new McpClientOptions
+                {
+                    ProtocolVersion = "2025-11-25",
+                    ClientInfo = new Implementation { Name = "WinContainers.Tests", Version = "1.0" },
+                    Capabilities = new ClientCapabilities
+                    {
+                        Elicitation = new ElicitationCapability { Form = new FormElicitationCapability() }
+                    },
+                    Handlers = new McpClientHandlers
+                    {
+                        ElicitationHandler = (request, _) =>
+                        {
+                            (request?.Message ?? string.Empty).Should().NotContain(SecretValue);
+                            (request?.Message ?? string.Empty).Should().NotContain("hello");
+                            (request?.Message ?? string.Empty).Should().NotContain("/usr/share/nginx/html");
+                            return ValueTask.FromResult(new ElicitResult
+                            {
+                                Action = "accept",
+                                Content = new Dictionary<string, JsonElement>
+                                {
+                                    ["Allow"] = JsonSerializer.SerializeToElement("allow")
+                                }
+                            });
+                        }
+                    }
+                },
+                NullLoggerFactory.Instance);
+
+            var result = await client.CallToolAsync(
+                "compose_restart",
+                new Dictionary<string, object?> { ["projectName"] = "demo" });
+            result.IsError.Should().NotBeTrue();
+            driver.RestartedContainers.Should().ContainSingle().Which.Should().Be("id-demo-web");
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+            McpDestructiveConfirmationPolicy.SetEnabled(originalPolicy);
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task McpComposeMutation_ShouldNotApplyWhenHumanDeniesReview()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-mcp-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+        var originalPolicy = McpDestructiveConfirmationPolicy.Enabled;
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
+        McpDestructiveConfirmationPolicy.SetEnabled(true);
+
+        var app = ServiceHost.Build([], null, driver, composeProjectStore: store, timeProvider: clock);
+        try
+        {
+            await app.StartAsync();
+            var endpoint = CreateLoopbackUri(app.Urls.First()).ToString().TrimEnd('/');
+            using var setupClient = new HttpClient { BaseAddress = new Uri(endpoint) };
+            using var importResponse = await setupClient.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            using var mcpHttpClient = new HttpClient();
+            var transport = new HttpClientTransport(
+                new HttpClientTransportOptions { Endpoint = new Uri($"{endpoint}/mcp") },
+                mcpHttpClient,
+                NullLoggerFactory.Instance,
+                ownsHttpClient: false);
+            await using var client = await McpClient.CreateAsync(
+                transport,
+                new McpClientOptions
+                {
+                    ProtocolVersion = "2025-11-25",
+                    ClientInfo = new Implementation { Name = "WinContainers.Tests", Version = "1.0" },
+                    Capabilities = new ClientCapabilities
+                    {
+                        Elicitation = new ElicitationCapability { Form = new FormElicitationCapability() }
+                    },
+                    Handlers = new McpClientHandlers
+                    {
+                        ElicitationHandler = (_, _) => ValueTask.FromResult(new ElicitResult
+                        {
+                            Action = "decline"
+                        })
+                    }
+                },
+                NullLoggerFactory.Instance);
+
+            var result = await client.CallToolAsync(
+                "compose_up",
+                new Dictionary<string, object?> { ["projectName"] = "demo" });
+            result.IsError.Should().NotBeTrue();
+            driver.MutatingCalls.Should().BeEmpty();
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+            McpDestructiveConfirmationPolicy.SetEnabled(originalPolicy);
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, recursive: true);
+        }
     }
 
     [Fact]
