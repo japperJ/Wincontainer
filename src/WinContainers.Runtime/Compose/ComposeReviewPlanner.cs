@@ -637,11 +637,19 @@ internal static class ComposeReviewPlanner
         }
 
         if (service.Restart is not null)
-            rows.Add(new ComposeReviewRow(service.Name, "restart",
-                capabilities.Supports(WslcCapabilityNames.RestartPolicy) ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
-                capabilities.Supports(WslcCapabilityNames.RestartPolicy)
+        {
+            var restartCapability = capabilities.Supports(WslcCapabilityNames.RestartPolicy);
+            var restartPolicySupported = IsSupportedRestartPolicy(service.Restart);
+            var outcome = restartCapability && restartPolicySupported
+                ? ComposeReviewOutcome.Supported
+                : ComposeReviewOutcome.Blocked;
+            var message = !restartCapability
+                ? "The installed engine does not support native restart policies."
+                : restartPolicySupported
                     ? "The native restart policy will be applied."
-                    : "The installed engine does not support native restart policies."));
+                    : $"Restart policy '{service.Restart}' is not supported by the installed engine; supported values are 'no' and 'always'.";
+            rows.Add(new ComposeReviewRow(service.Name, "restart", outcome, message));
+        }
 
         if (service.StopSignal is not null)
             rows.Add(new ComposeReviewRow(service.Name, "stop_signal",
@@ -751,6 +759,10 @@ internal static class ComposeReviewPlanner
 
     private static bool HasImage(IReadOnlyList<ImageEntryData> images, string image) =>
         ComposeSharedHelpers.HasImage(images, image);
+
+    private static bool IsSupportedRestartPolicy(string policy) =>
+        string.Equals(policy.Trim(), "no", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(policy.Trim(), "always", StringComparison.OrdinalIgnoreCase);
 
     private static string ComputeFingerprint<T>(T value)
     {

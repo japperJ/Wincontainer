@@ -107,7 +107,7 @@ public sealed class ComposeLifecycleTests : IDisposable
                   gateway.local: 172.18.0.1
                 labels:
                   com.example.role: api
-                restart: unless-stopped
+                restart: always
                 stop_grace_period: 1500ms
                 stop_signal: SIGINT
                 deploy:
@@ -155,7 +155,7 @@ public sealed class ComposeLifecycleTests : IDisposable
         spec.DnsSearch.Should().Equal("example.test");
         spec.DnsOptions.Should().Equal("ndots:2");
         spec.Labels.Should().Contain(new KeyValuePair<string, string>("com.example.role", "api"));
-        spec.RestartPolicy.Should().Be("unless-stopped");
+        spec.RestartPolicy.Should().Be("always");
         spec.StopSignal.Should().Be("SIGINT");
         spec.StopTimeoutSeconds.Should().Be(2);
         spec.CpuLimit.Should().Be("0.50");

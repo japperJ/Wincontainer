@@ -137,6 +137,38 @@ public sealed class ComposeReviewContractTests : IDisposable
     }
 
     [Fact]
+    public async Task Import_UnsupportedRestartPolicy_IsBlockedBeforeApply()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: restart-demo
+            services:
+              web:
+                image: nginx:alpine
+                container_name: restart-demo-web
+                restart: unless-stopped
+            """;
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        var row = result.Review.Rows.Should().ContainSingle(candidate =>
+            candidate.Service == "web"
+            && candidate.Setting == "restart"
+            && candidate.Outcome == ComposeReviewOutcome.Blocked).Subject;
+        row.Message.Should().Contain("unless-stopped");
+        result.Review.CanApply.Should().BeFalse();
+
+        var outcome = await harness.Service.ApplyAsync(
+            "restart-demo",
+            ComposeOperation.Up,
+            result.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Import_MissingRequiredEngineCapability_BlocksSettingWithoutRaisingWslFloor()
     {
         var harness = new Harness(_directory);
