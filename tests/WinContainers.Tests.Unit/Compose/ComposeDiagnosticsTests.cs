@@ -74,28 +74,26 @@ public sealed class ComposeDiagnosticsTests
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "logging"
             && row.Outcome == ComposeReviewOutcome.Ignored);
-        desired.ReviewRows.Should().Contain(row =>
-            row.Service == "web" && row.Setting == "restart"
-            && row.Outcome == ComposeReviewOutcome.Blocked);
-        desired.ReviewRows.Should().Contain(row =>
-            row.Service == "web" && row.Setting == "deploy"
-            && row.Outcome == ComposeReviewOutcome.Blocked);
+         desired.ReviewRows.Should().Contain(row =>
+             row.Service == "web" && row.Setting == "deploy"
+             && row.Outcome == ComposeReviewOutcome.Ignored);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build"
             && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "depends_on"
             && row.Outcome == ComposeReviewOutcome.Supported);
-        desired.ReviewRows.Should().Contain(row =>
-            row.Service == "web" && row.Setting == "networks"
-            && row.Outcome == ComposeReviewOutcome.Blocked);
+         desired.ReviewRows.Should().Contain(row =>
+             row.Service == "web" && row.Setting == "networks"
+             && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "healthcheck"
             && row.Outcome == ComposeReviewOutcome.Supported);
 
         var rowsJson = System.Text.Json.JsonSerializer.Serialize(desired.ReviewRows);
         rowsJson.Should().NotContain(SecretValue);
-        desired.Services["web"].HasBuild.Should().BeTrue();
+         desired.Services["web"].HasBuild.Should().BeTrue();
+         desired.Services["web"].Restart.Should().Be("always");
         desired.Services["web"].DependsOn["db"].Should().Be("service_healthy");
         desired.Services["web"].Networks["backend"].Aliases.Should().Equal("web");
         desired.Services["web"].Healthcheck!.Interval.Should().Be("10s");

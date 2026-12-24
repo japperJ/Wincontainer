@@ -183,8 +183,26 @@ public sealed class ComposeProjectStore
                     Source = volume.Source,
                     Target = volume.Target,
                     Mode = volume.Mode,
-                    IsNamedVolume = volume.IsNamedVolume
+                    IsNamedVolume = volume.IsNamedVolume,
+                    IsTmpfs = volume.IsTmpfs
                 }).ToList(),
+                Tmpfs = service.Tmpfs.ToList(),
+                Dns = service.Dns.ToList(),
+                DnsSearch = service.DnsSearch.ToList(),
+                DnsOptions = service.DnsOptions.ToList(),
+                ExtraHosts = service.ExtraHosts.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
+                Labels = service.Labels.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
+                Restart = service.Restart,
+                StopGracePeriod = service.StopGracePeriod,
+                StopSignal = service.StopSignal,
+                DeployResources = service.DeployResources is { } resources
+                    ? new DeployResourcesDocument
+                    {
+                        Cpus = resources.Cpus,
+                        Memory = resources.Memory,
+                        PidsLimit = resources.PidsLimit
+                    }
+                    : null,
                 Profiles = service.Profiles.ToList(),
                 EnvFiles = service.EnvFiles.ToList(),
                 DependsOn = service.DependsOn
@@ -330,8 +348,30 @@ public sealed class ComposeProjectStore
                     Source = volume.Source,
                     Target = volume.Target,
                     Mode = volume.Mode,
-                    IsNamedVolume = volume.IsNamedVolume
+                    IsNamedVolume = volume.IsNamedVolume,
+                    IsTmpfs = volume.IsTmpfs
                 }).ToList() ?? [],
+                Tmpfs = service.Tmpfs?.ToList() ?? [],
+                Dns = service.Dns?.ToList() ?? [],
+                DnsSearch = service.DnsSearch?.ToList() ?? [],
+                DnsOptions = service.DnsOptions?.ToList() ?? [],
+                ExtraHosts = service.ExtraHosts is null
+                    ? new Dictionary<string, string>(StringComparer.Ordinal)
+                    : new Dictionary<string, string>(service.ExtraHosts, StringComparer.Ordinal),
+                Labels = service.Labels is null
+                    ? new Dictionary<string, string>(StringComparer.Ordinal)
+                    : new Dictionary<string, string>(service.Labels, StringComparer.Ordinal),
+                Restart = service.Restart,
+                StopGracePeriod = service.StopGracePeriod,
+                StopSignal = service.StopSignal,
+                DeployResources = service.DeployResources is { } resources
+                    ? new ComposeDeployResources
+                    {
+                        Cpus = resources.Cpus,
+                        Memory = resources.Memory,
+                        PidsLimit = resources.PidsLimit
+                    }
+                    : null,
                 Environment = environment,
                 Profiles = service.Profiles?.ToList() ?? [],
                 EnvFiles = service.EnvFiles?.ToList() ?? [],
@@ -499,6 +539,16 @@ public sealed class ComposeProjectStore
         public string? ContainerName { get; set; }
         public List<string>? Ports { get; set; } = [];
         public List<VolumeDocument>? Volumes { get; set; } = [];
+        public List<string>? Tmpfs { get; set; } = [];
+        public List<string>? Dns { get; set; } = [];
+        public List<string>? DnsSearch { get; set; } = [];
+        public List<string>? DnsOptions { get; set; } = [];
+        public Dictionary<string, string>? ExtraHosts { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string>? Labels { get; set; } = new(StringComparer.Ordinal);
+        public string? Restart { get; set; }
+        public string? StopGracePeriod { get; set; }
+        public string? StopSignal { get; set; }
+        public DeployResourcesDocument? DeployResources { get; set; }
         public List<string>? Profiles { get; set; } = [];
         public List<string>? EnvFiles { get; set; } = [];
         public List<DependencyDocument>? DependsOn { get; set; } = [];
@@ -536,6 +586,14 @@ public sealed class ComposeProjectStore
         public string Target { get; set; } = string.Empty;
         public string? Mode { get; set; }
         public bool IsNamedVolume { get; set; }
+        public bool IsTmpfs { get; set; }
+    }
+
+    private sealed class DeployResourcesDocument
+    {
+        public string? Cpus { get; set; }
+        public string? Memory { get; set; }
+        public int? PidsLimit { get; set; }
     }
 
     private sealed class RowDocument

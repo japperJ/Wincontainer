@@ -98,6 +98,7 @@ public sealed record ComposeVolumeMount
     public required string Target { get; init; }
     public string? Mode { get; init; }
     public bool IsNamedVolume { get; init; }
+    public bool IsTmpfs { get; init; }
 }
 
 public sealed record ComposeServiceNetwork
@@ -113,6 +114,13 @@ public sealed record ComposeHealthcheck
     public int? Retries { get; init; }
     public string? StartPeriod { get; init; }
     public bool Disabled { get; init; }
+}
+
+public sealed record ComposeDeployResources
+{
+    public string? Cpus { get; init; }
+    public string? Memory { get; init; }
+    public int? PidsLimit { get; init; }
 }
 
 public sealed record ComposeServiceConfig
@@ -131,6 +139,18 @@ public sealed record ComposeServiceConfig
     public IReadOnlyDictionary<string, ComposeServiceNetwork> Networks { get; init; } =
         new Dictionary<string, ComposeServiceNetwork>(StringComparer.Ordinal);
     public ComposeHealthcheck? Healthcheck { get; init; }
+    public IReadOnlyList<string> Tmpfs { get; init; } = [];
+    public IReadOnlyList<string> Dns { get; init; } = [];
+    public IReadOnlyList<string> DnsSearch { get; init; } = [];
+    public IReadOnlyList<string> DnsOptions { get; init; } = [];
+    public IReadOnlyDictionary<string, string> ExtraHosts { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, string> Labels { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+    public string? Restart { get; init; }
+    public string? StopGracePeriod { get; init; }
+    public string? StopSignal { get; init; }
+    public ComposeDeployResources? DeployResources { get; init; }
     public bool HasBuild { get; init; }
 }
 

@@ -71,6 +71,9 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     public Task<string> StopContainerAsync(string id, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.ContainerStop(id), DefaultTimeoutMs, ct);
 
+    public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) =>
+        RunAndCaptureAsync(WslcCommands.ContainerStop(id, signal, timeoutSeconds), DefaultTimeoutMs, ct);
+
     public Task<string> RestartContainerAsync(string id, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.ContainerRestart(id), DefaultTimeoutMs, ct);
 
@@ -184,6 +187,9 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.NetworkCreate(name, labels), DefaultTimeoutMs, ct);
 
+    public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+        RunAndCaptureAsync(WslcCommands.NetworkConnect(network, container, aliases), DefaultTimeoutMs, ct);
+
     public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.NetworkRemove(name), DefaultTimeoutMs, ct);
 
@@ -196,6 +202,9 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         var normalized = spec with { Ports = PortBindingConverter.NormalizeDefaultLocalBindings(spec.Ports) };
         return RunAndCaptureAsync(WslcCommands.Run(normalized), DefaultTimeoutMs, ct);
     }
+
+    public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+        RunAndCaptureAsync(WslcCommands.ContainerAddHostEntry(container, hostname, ip), DefaultTimeoutMs, ct);
 
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default)
     {

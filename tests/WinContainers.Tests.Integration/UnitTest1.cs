@@ -893,6 +893,14 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
     public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult($"created {name}");
     public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"{{ \"Name\": \"{name}\" }}");
     public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"removed {name}");
+    public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+    public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+        Task.FromResult(string.Empty);
+
+    public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+        Task.FromResult(string.Empty);
+
     public Task<string> RunContainerAsync(
         string image,
         string? name = null,

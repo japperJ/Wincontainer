@@ -185,6 +185,7 @@ internal static class ComposeReviewPlanner
             AddVolumesRow(rows, desired, service, capabilities, inventory);
             AddEnvironmentRow(rows, service, capabilities, environmentNames);
             AddNetworkRow(rows, desired, service, capabilities, inventory);
+            AddProjectionRows(rows, service, capabilities);
         }
 
         foreach (var network in desired.Networks.Values
@@ -423,7 +424,8 @@ internal static class ComposeReviewPlanner
         WslcCapabilities capabilities,
         ComposeInventorySnapshot inventory)
     {
-        if (service.Volumes.Count == 0)
+        var mountedVolumes = service.Volumes.Where(volume => !volume.IsTmpfs).ToList();
+        if (mountedVolumes.Count == 0)
             return;
 
         if (!capabilities.Supports(WslcCapabilityNames.Volumes))
@@ -432,11 +434,11 @@ internal static class ComposeReviewPlanner
                 service.Name,
                 "volumes",
                 ComposeReviewOutcome.Blocked,
-                $"{service.Volumes.Count} volume mount(s) require engine support for volume mounts."));
+                $"{mountedVolumes.Count} volume mount(s) require engine support for volume mounts."));
             return;
         }
 
-        var namedVolumes = service.Volumes.Where(volume => volume.IsNamedVolume).ToList();
+        var namedVolumes = mountedVolumes.Where(volume => volume.IsNamedVolume).ToList();
         var externalNamedCount = namedVolumes.Count(volume =>
             desired.Volumes.TryGetValue(volume.Source, out var config) && config.External);
         var projectNamedCount = namedVolumes.Count - externalNamedCount;
@@ -465,7 +467,7 @@ internal static class ComposeReviewPlanner
                 volume.Name,
                 ResolveVolumeName(desired, source),
                 StringComparison.OrdinalIgnoreCase)));
-        var message = $"{service.Volumes.Count} volume mount(s) will be attached; {projectNamedCount} project-owned named volume(s) ({existingNamed} existing, {missingOwned} to create), {externalNamedCount} external named volume(s).";
+        var message = $"{mountedVolumes.Count} volume mount(s) will be attached; {projectNamedCount} project-owned named volume(s) ({existingNamed} existing, {missingOwned} to create), {externalNamedCount} external named volume(s).";
         var outcome = ComposeReviewOutcome.Supported;
         if (projectNamedCount > 0 && !capabilities.Supports(WslcCapabilityNames.VolumeLabels))
         {
@@ -526,6 +528,18 @@ internal static class ComposeReviewPlanner
                     "network",
                     ComposeReviewOutcome.Supported,
                     $"Service will join external network '{networkName}' by its declared name; it is never created or removed."));
+                if (service.Networks.TryGetValue(networkKey, out var externalMembership)
+                    && externalMembership.Aliases.Count > 0)
+                {
+                    var aliasesSupported = capabilities.Supports(WslcCapabilityNames.NetworkAlias);
+                    rows.Add(new ComposeReviewRow(
+                        service.Name,
+                        "network_aliases",
+                        aliasesSupported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                        aliasesSupported
+                            ? $"Network aliases for '{networkName}' will be applied."
+                            : $"Network aliases for '{networkName}' require engine support for network aliases."));
+                }
                 continue;
             }
 
@@ -553,7 +567,119 @@ internal static class ComposeReviewPlanner
                 message = $"Service will join project network '{networkName}' ({status}); network labels are not supported by this engine, so ownership is tracked by name.";
             }
 
+            if (service.Networks.TryGetValue(networkKey, out var membership)
+                && membership.Aliases.Count > 0)
+            {
+                var aliasesSupported = capabilities.Supports(WslcCapabilityNames.NetworkAlias);
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    "network_aliases",
+                    aliasesSupported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                    aliasesSupported
+                        ? $"Network aliases for '{networkName}' will be applied."
+                        : $"Network aliases for '{networkName}' require engine support for network aliases."));
+            }
+
             rows.Add(new ComposeReviewRow(service.Name, "network", outcome, message));
+        }
+
+        if (networkKeys.Count > 1)
+        {
+            var connectSupported = capabilities.Supports(WslcCapabilityNames.NetworkConnect);
+            rows.Add(new ComposeReviewRow(
+                service.Name,
+                "networks",
+                connectSupported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                connectSupported
+                    ? "Additional network memberships will be connected after the container starts."
+                    : "Multiple network memberships require engine support for network connections."));
+        }
+    }
+
+    private static void AddProjectionRows(
+        List<ComposeReviewRow> rows,
+        ComposeServiceConfig service,
+        WslcCapabilities capabilities)
+    {
+        var hasTmpfs = service.Tmpfs.Count > 0 || service.Volumes.Any(volume => volume.IsTmpfs);
+        if (hasTmpfs)
+        {
+            var supported = capabilities.Supports(WslcCapabilityNames.Tmpfs);
+            rows.Add(new ComposeReviewRow(service.Name, "tmpfs",
+                supported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                supported
+                    ? "tmpfs mounts will be applied."
+                    : "tmpfs mounts require engine support for --tmpfs."));
+        }
+
+        if (service.Dns.Count > 0 || service.DnsSearch.Count > 0 || service.DnsOptions.Count > 0)
+        {
+            var outcome = capabilities.Supports(WslcCapabilityNames.Dns)
+                ? ComposeReviewOutcome.Supported
+                : ComposeReviewOutcome.Blocked;
+            rows.Add(new ComposeReviewRow(service.Name, "dns", outcome,
+                outcome == ComposeReviewOutcome.Supported
+                    ? "DNS servers, search domains, and options will be applied."
+                    : "DNS settings require engine support for custom DNS configuration."));
+        }
+
+        if (service.ExtraHosts.Count > 0)
+        {
+            var native = capabilities.Supports(WslcCapabilityNames.ExtraHosts);
+            rows.Add(new ComposeReviewRow(service.Name, "extra_hosts",
+                native ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Approximated,
+                native
+                    ? "Extra host entries will be applied by the engine."
+                    : "The engine has no --add-host flag; extra host entries will be appended to /etc/hosts after start."));
+        }
+
+        if (service.Restart is not null)
+            rows.Add(new ComposeReviewRow(service.Name, "restart",
+                capabilities.Supports(WslcCapabilityNames.RestartPolicy) ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                capabilities.Supports(WslcCapabilityNames.RestartPolicy)
+                    ? "The native restart policy will be applied."
+                    : "The installed engine does not support native restart policies."));
+
+        if (service.StopSignal is not null)
+            rows.Add(new ComposeReviewRow(service.Name, "stop_signal",
+                capabilities.Supports(WslcCapabilityNames.StopSignal) ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                capabilities.Supports(WslcCapabilityNames.StopSignal)
+                    ? "The native stop signal will be applied."
+                    : "The installed engine does not support a native stop signal."));
+
+        if (service.StopGracePeriod is not null)
+            rows.Add(new ComposeReviewRow(service.Name, "stop_grace_period",
+                capabilities.Supports(WslcCapabilityNames.StopTimeout) ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                capabilities.Supports(WslcCapabilityNames.StopTimeout)
+                    ? "The Compose stop grace period will be used when stopping the container."
+                    : "The installed engine does not support a native stop timeout."));
+
+        if (service.DeployResources is not null)
+        {
+            var limitsSupported = capabilities.Supports(WslcCapabilityNames.ResourceLimits)
+                && (service.DeployResources.PidsLimit is null || capabilities.Supports(WslcCapabilityNames.PidsLimit));
+            rows.Add(new ComposeReviewRow(service.Name, "deploy.resources.limits",
+                limitsSupported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                limitsSupported
+                    ? "CPU, memory, and process limits will be applied where declared."
+                    : "Deploy resource limits require native CPU and memory limit support."));
+        }
+
+        if (service.Healthcheck is not null)
+            rows.Add(new ComposeReviewRow(service.Name, "healthcheck.options",
+                capabilities.Supports(WslcCapabilityNames.Healthcheck) ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                capabilities.Supports(WslcCapabilityNames.Healthcheck)
+                    ? "The native healthcheck options will be applied."
+                    : "Healthchecks require native healthcheck support."));
+
+        if (service.Labels.Count > 0)
+        {
+            var supported = capabilities.Supports(WslcCapabilityNames.Labels);
+            rows.Add(new ComposeReviewRow(service.Name, "labels",
+                supported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                supported
+                    ? "Service labels will be applied to the container."
+                    : "Service labels require engine support for container labels."));
         }
     }
 

@@ -84,24 +84,59 @@ public sealed class ComposeDriverCommandTests
     }
 
     [Fact]
-    public void WslcCommands_Run_ContainerRunSpec_ShouldEmitHealthcheckOptions()
+    public void WslcCommands_Run_ContainerRunSpec_ShouldEmitComposeProjectionOptions()
     {
-        var command = WslcCommands.Run(new ContainerRunSpec
+        var spec = new ContainerRunSpec
         {
-            Image = "postgres:16",
+            Image = "api:latest",
+            Network = "demo_default",
+            NetworkAliases = ["api", "backend"],
+            Tmpfs = ["/run:size=64m"],
+            Dns = ["1.1.1.1"],
+            DnsSearch = ["example.test"],
+            DnsOptions = ["ndots:1"],
+            RestartPolicy = "unless-stopped",
+            StopSignal = "SIGTERM",
+            StopTimeoutSeconds = 12,
+            CpuLimit = "0.5",
+            MemoryLimit = "256m",
+            PidsLimit = 64,
             Healthcheck = new ContainerHealthcheckSpec
             {
-                Test = ["CMD-SHELL", "pg_isready"],
+                Test = ["CMD-SHELL", "curl -f http://localhost/health"],
                 Interval = "10s",
-                Timeout = "5s",
+                Timeout = "3s",
                 Retries = 3,
-                StartPeriod = "2s"
+                StartPeriod = "5s"
             }
-        });
+        };
 
-        command.Should().Be(
-            "run --detach --health-cmd pg_isready --health-interval 10s --health-timeout 5s " +
-            "--health-retries 3 --health-start-period 2s postgres:16");
+        WslcCommands.Run(spec).Should().Be(
+            "run --detach --tmpfs /run:size=64m --dns 1.1.1.1 --dns-search example.test " +
+            "--dns-option ndots:1 --network demo_default --network-alias api --network-alias backend " +
+            "--restart unless-stopped --stop-signal SIGTERM --stop-timeout 12 --cpus 0.5 --memory 256m " +
+            "--pids-limit 64 --health-cmd \"curl -f http://localhost/health\" --health-interval 10s " +
+            "--health-timeout 3s --health-retries 3 --health-start-period 5s api:latest");
+    }
+
+    [Fact]
+    public void WslcCommands_ShouldBuildTypedNetworkConnectAndStopCommands()
+    {
+        WslcCommands.NetworkConnect("demo_backend", "api-1", ["api", "backend"])
+            .Should().Be("network connect --network-alias api --network-alias backend demo_backend api-1");
+        WslcCommands.ContainerStop("api-1", "SIGINT", 7)
+            .Should().Be("container stop --signal SIGINT --time 7 api-1");
+    }
+
+    [Fact]
+    public void WslcCommands_ShouldBuildTypedPostStartHostEntryCommand()
+    {
+        var command = WslcCommands.ContainerAddHostEntry("api-1", "gateway.local", "172.18.0.1");
+
+        command.Should().Contain("container exec api-1");
+        command.Should().Contain("/etc/hosts");
+        command.Should().Contain("gateway.local");
+        command.Should().Contain("172.18.0.1");
     }
 
     [Fact]
