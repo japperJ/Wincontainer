@@ -21,6 +21,7 @@ public sealed class RunContainerHealthProbeTests
         public Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult("[]");
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult($"started {id}");
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult($"stopped {id}");
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => Task.FromResult($"restarted {id}");
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult($"renamed {id}");
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default) => Task.FromResult($"removed {id}");
         public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult(InspectResult);
@@ -30,6 +31,8 @@ public sealed class RunContainerHealthProbeTests
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult($"removed {id}");
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+        public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
         public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult("[]");
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult($"created {name}");
         public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult($"created {name}");

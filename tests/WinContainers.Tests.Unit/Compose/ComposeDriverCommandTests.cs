@@ -84,6 +84,41 @@ public sealed class ComposeDriverCommandTests
     }
 
     [Fact]
+    public void WslcCommands_ContainerRestart_ShouldQuoteId()
+    {
+        WslcCommands.ContainerRestart("abc123").Should().Be("container restart abc123");
+        WslcCommands.ContainerRestart("id with space").Should().Be("container restart \"id with space\"");
+    }
+
+    [Fact]
+    public void WslcImageIdentityParser_ShouldParseImageIdAndDigest()
+    {
+        var fromDigest = WslcImageIdentityParser.Parse(
+            "nginx:alpine",
+            """[{"Id":"sha256:image-id","RepoDigests":["nginx@sha256:content-digest"]}]""");
+        fromDigest.ImageId.Should().Be("sha256:image-id");
+        fromDigest.Digest.Should().Be("sha256:content-digest");
+        fromDigest.StableIdentity.Should().Be("sha256:content-digest");
+        fromDigest.HasError.Should().BeFalse();
+
+        var fromIdOnly = WslcImageIdentityParser.Parse(
+            "nginx:alpine",
+            """{"ID":"img-1"}""");
+        fromIdOnly.ImageId.Should().Be("img-1");
+        fromIdOnly.StableIdentity.Should().Be("img-1");
+        fromIdOnly.HasError.Should().BeFalse();
+    }
+
+    [Fact]
+    public void WslcImageIdentityParser_ShouldReportRuntimeErrorWithoutThrowing()
+    {
+        var evidence = WslcImageIdentityParser.Parse("nginx:alpine", "wslc error (1): image not found");
+
+        evidence.HasError.Should().BeTrue();
+        evidence.StableIdentity.Should().BeNull();
+    }
+
+    [Fact]
     public void ComposeDriverSurface_ShouldNotExposeRawArgumentPassThrough()
     {
         var rawParameterNames = new HashSet<string>(StringComparer.Ordinal) { "args", "arguments", "extraArgs", "rawArgs" };

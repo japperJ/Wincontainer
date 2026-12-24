@@ -93,6 +93,7 @@ public class FakeDriver : IWslcDriver
 {
     public List<string> StartedContainers { get; } = [];
     public List<string> StoppedContainers { get; } = [];
+    public List<string> RestartedContainers { get; } = [];
     public List<string> RemovedContainers { get; } = [];
     public List<(string Id, bool Force)> RemovedContainerCalls { get; } = [];
     public List<string> RemovedImages { get; } = [];
@@ -126,6 +127,12 @@ public class FakeDriver : IWslcDriver
     {
         StoppedContainers.Add(id);
         return Task.FromResult($"stopped {id}");
+    }
+
+    public Task<string> RestartContainerAsync(string id, CancellationToken ct)
+    {
+        RestartedContainers.Add(id);
+        return Task.FromResult($"restarted {id}");
     }
 
     public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult($"renamed {id}");
@@ -163,6 +170,9 @@ public class FakeDriver : IWslcDriver
     }
 
     public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+
+    public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+        Task.FromResult(new WinContainers.Core.ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
 
     public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult(VolumesJson);
 

@@ -1055,6 +1055,10 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) => throw new NotSupportedException();
+
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> GetImagesAsync(CancellationToken ct) => throw new NotSupportedException();

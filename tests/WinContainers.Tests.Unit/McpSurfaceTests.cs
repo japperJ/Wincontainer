@@ -31,6 +31,7 @@ public class McpSurfaceTests
         public Task<string> GetContainersAsync(CancellationToken ct) => _inner.GetContainersAsync(ct);
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => _inner.StartContainerAsync(id, ct);
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => _inner.StopContainerAsync(id, ct);
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => _inner.RestartContainerAsync(id, ct);
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => _inner.RenameContainerAsync(id, name, ct);
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default) => _inner.RemoveContainerAsync(id, force, ct);
         public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult(ContainerInspect);
@@ -40,6 +41,8 @@ public class McpSurfaceTests
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => _inner.LoadImageAsync(tarPath, tarData, ct);
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => _inner.RemoveImageAsync(id, ct);
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult(ImageInspect);
+        public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            _inner.GetImageIdentityAsync(image, ct);
         public Task<string> GetVolumesAsync(CancellationToken ct) => _inner.GetVolumesAsync(ct);
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => _inner.CreateVolumeAsync(name, ct);
         public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => _inner.CreateVolumeAsync(name, labels, ct);

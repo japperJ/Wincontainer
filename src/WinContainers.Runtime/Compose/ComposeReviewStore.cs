@@ -26,7 +26,8 @@ public interface IComposeReviewStore
         string configHash,
         IReadOnlyList<ComposeReviewRow> rows,
         IReadOnlyList<ComposeServiceSummary> services,
-        IReadOnlyList<string>? profiles = null);
+        IReadOnlyList<string>? profiles = null,
+        ComposeReconciliationPlan? plan = null);
 
     ComposeReviewConsumeResult Consume(
         string reviewToken,
@@ -52,7 +53,8 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
         string configHash,
         IReadOnlyList<ComposeReviewRow> rows,
         IReadOnlyList<ComposeServiceSummary> services,
-        IReadOnlyList<string>? profiles = null)
+        IReadOnlyList<string>? profiles = null,
+        ComposeReconciliationPlan? plan = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
         ArgumentException.ThrowIfNullOrWhiteSpace(configHash);
@@ -73,7 +75,8 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
                 rows.ToList(),
                 services.ToList())
             {
-                Profiles = normalizedProfiles
+                Profiles = normalizedProfiles,
+                Plan = plan
             };
             _reviews[token] = review;
             return review;

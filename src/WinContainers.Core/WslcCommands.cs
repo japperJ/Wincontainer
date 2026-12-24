@@ -13,6 +13,8 @@ public static class WslcCommands
 
     public static string ContainerStop(string id) => $"container stop {Quote(id)}";
 
+    public static string ContainerRestart(string id) => $"container restart {Quote(id)}";
+
     public static string ContainerRemove(string id, bool force = false) =>
         $"container rm {(force ? "--force " : string.Empty)}{Quote(id)}";
 

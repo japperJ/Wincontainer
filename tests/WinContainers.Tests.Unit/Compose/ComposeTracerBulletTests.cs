@@ -839,6 +839,12 @@ public sealed class ComposeTracerBulletTests : IDisposable
             return Task.FromResult("ok");
         }
 
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct)
+        {
+            MutatingCalls.Add($"restart {id}");
+            return Task.FromResult("ok");
+        }
+
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult("ok");
 
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
@@ -865,6 +871,8 @@ public sealed class ComposeTracerBulletTests : IDisposable
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+        public Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            Task.FromResult(new ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
 
         public Task<string> GetVolumesAsync(CancellationToken ct)
         {

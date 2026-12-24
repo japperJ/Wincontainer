@@ -563,6 +563,15 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
             return Task.FromResult("ok");
         }
 
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct)
+        {
+            MutatingCalls.Add($"restart {id}");
+            var container = _containers.FirstOrDefault(item => item.Id == id || item.Name == id);
+            if (container is not null)
+                container.Status = "Up 1 minute";
+            return Task.FromResult("ok");
+        }
+
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult("ok");
 
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
@@ -591,6 +600,8 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+        public Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            Task.FromResult(new ImageIdentityEvidence(image, ImageId: image));
 
         public Task<string> GetVolumesAsync(CancellationToken ct)
         {

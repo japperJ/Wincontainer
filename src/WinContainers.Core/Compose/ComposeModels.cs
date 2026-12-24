@@ -188,7 +188,19 @@ public sealed record ComposeAppliedServiceSnapshot(
     string Image,
     string? ContainerId,
     string? ContainerName,
-    DateTimeOffset AppliedAt);
+    DateTimeOffset AppliedAt)
+{
+    /// <summary>
+    /// Normalized per-service Desired Configuration fingerprint captured when this service
+    /// was applied. Drives selective recreation after an app restart.
+    /// </summary>
+    public string? Fingerprint { get; init; }
+
+    /// <summary>
+    /// Runtime image identity (digest or image ID) observed when this service was applied.
+    /// </summary>
+    public string? ImageIdentity { get; init; }
+}
 
 public sealed record ComposeAppliedSnapshot
 {
@@ -244,9 +256,15 @@ public sealed record ComposeReview(
 {
     public IReadOnlyList<string> Profiles { get; init; } = [];
 
+    /// <summary>
+    /// Reconciliation preview for the upcoming <c>up</c> operation produced by the same
+    /// planner used during apply.
+    /// </summary>
+    public ComposeReconciliationPlan? Plan { get; init; }
+
     public bool HasBlockers => Rows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked);
 
-    public bool CanApply => !HasBlockers;
+    public bool CanApply => !HasBlockers && (Plan?.CanApply ?? true);
 }
 
 public sealed record ComposeProjectSummary(

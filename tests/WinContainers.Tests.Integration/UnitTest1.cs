@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Skills;
 using ModelContextProtocol.Protocol;
+using WinContainers.Core;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 using WinContainers.Service.Host;
@@ -837,6 +838,7 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
     public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult($"started {id}");
     public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult($"stopped {id}");
+    public Task<string> RestartContainerAsync(string id, CancellationToken ct) => Task.FromResult($"restarted {id}");
     public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult($"renamed {id}");
 
     public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
@@ -862,6 +864,8 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
     public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult(string.Empty);
     public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult($"removed {id}");
     public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+    public Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+        Task.FromResult(new ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
     public Task<string> GetVolumesAsync(CancellationToken ct)
         => Task.FromResult(_createdVolumes.Count == 0
             ? "[]"

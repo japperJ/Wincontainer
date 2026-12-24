@@ -17,6 +17,11 @@ public interface IComposeProjectService
         IReadOnlyList<string> profiles,
         CancellationToken ct = default);
 
+    Task<ComposeReconciliationPlan?> PlanAsync(
+        string projectName,
+        ComposeOperation operation,
+        CancellationToken ct = default);
+
     Task<ComposeApplyOutcome> ApplyAsync(
         string projectName,
         ComposeOperation operation,

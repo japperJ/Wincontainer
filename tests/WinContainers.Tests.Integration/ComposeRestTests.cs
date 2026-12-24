@@ -130,6 +130,70 @@ public sealed class ComposeRestTests : ServiceHostTestBase
     }
 
     [Fact]
+    public async Task ComposeLifecycleEndpoints_ShouldPlanRestartAndStopAppliedSnapshot()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var importDoc = JsonDocument.Parse(await importResponse.Content.ReadAsStringAsync());
+            var upToken = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+
+            using var upResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = upToken });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            using var planResponse = await client.GetAsync("/api/compose/projects/demo/plan?operation=Up");
+            planResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var planDoc = JsonDocument.Parse(await planResponse.Content.ReadAsStringAsync());
+            planDoc.RootElement.GetProperty("entries")[0].GetProperty("action").GetString().Should().Be("Keep");
+
+            using var invalidPlanResponse = await client.GetAsync("/api/compose/projects/demo/plan?operation=Explode");
+            invalidPlanResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+            using var restartReviewResponse = await client.PostAsync("/api/compose/projects/demo/review", null);
+            using var restartReviewDoc = JsonDocument.Parse(await restartReviewResponse.Content.ReadAsStringAsync());
+            var restartToken = restartReviewDoc.RootElement.GetProperty("reviewToken").GetString();
+            using var restartResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/restart",
+                new { reviewToken = restartToken });
+            restartResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var restartBody = await restartResponse.Content.ReadAsStringAsync();
+            using var restartDoc = JsonDocument.Parse(restartBody);
+            restartDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(restartBody);
+            driver.RestartedContainers.Should().Contain("id-demo-web");
+
+            using var stopReviewResponse = await client.PostAsync("/api/compose/projects/demo/review", null);
+            using var stopReviewDoc = JsonDocument.Parse(await stopReviewResponse.Content.ReadAsStringAsync());
+            var stopToken = stopReviewDoc.RootElement.GetProperty("reviewToken").GetString();
+            using var stopResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/stop",
+                new { reviewToken = stopToken });
+            stopResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var stopBody = await stopResponse.Content.ReadAsStringAsync();
+            using var stopDoc = JsonDocument.Parse(stopBody);
+            stopDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(stopBody);
+            driver.StoppedContainers.Should().Contain("id-demo-web");
+
+            using var restartPlanResponse = await client.GetAsync("/api/compose/projects/demo/plan?operation=Restart");
+            restartPlanResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var restartPlanDoc = JsonDocument.Parse(await restartPlanResponse.Content.ReadAsStringAsync());
+            restartPlanDoc.RootElement.GetProperty("entries")[0].GetProperty("action").GetString().Should().Be("Restart");
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
     public async Task ComposeUp_WithInvalidOrExpiredToken_ShouldReturnConflictAndTouchNothing()
     {
         var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
@@ -506,6 +570,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         public List<ResourceCreateCall> VolumeCreates { get; } = [];
         public List<ContainerRunSpec> RunSpecs { get; } = [];
         public List<string> RemovedContainers { get; } = [];
+        public List<string> RestartedContainers { get; } = [];
         public List<string> RemovedNetworks { get; } = [];
         public List<string> RemovedVolumes { get; } = [];
         public List<string> StoppedContainers { get; } = [];
@@ -528,7 +593,6 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         }
 
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult("ok");
-
         public Task<string> StopContainerAsync(string id, CancellationToken ct)
         {
             MutatingCalls.Add($"stop {id}");
@@ -536,6 +600,12 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             var container = _containers.FirstOrDefault(item => item.Id == id || item.Name == id);
             if (container is not null)
                 container.Status = "Exited (0) 1 second ago";
+            return Task.FromResult("ok");
+        }
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct)
+        {
+            MutatingCalls.Add($"restart {id}");
+            RestartedContainers.Add(id);
             return Task.FromResult("ok");
         }
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult("ok");
@@ -555,6 +625,8 @@ public sealed class ComposeRestTests : ServiceHostTestBase
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult("ok");
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+        public Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            Task.FromResult(new ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
 
         public Task<string> GetVolumesAsync(CancellationToken ct)
         {
