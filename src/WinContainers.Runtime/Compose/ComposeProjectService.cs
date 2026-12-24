@@ -20,7 +20,7 @@ public sealed class ComposeProjectService(
         ct.ThrowIfCancellationRequested();
 
         // Parse before any store or runtime mutation so invalid YAML cannot leave partial state.
-        var desired = ComposeFileParser.Parse(request.Yaml, request.Name, request.SourcePath);
+        var desired = ParseRequest(request);
         var now = timeProvider.GetUtcNow();
         var existing = store.Get(desired.ProjectName);
         var project = new ComposeProject
@@ -32,7 +32,7 @@ public sealed class ComposeProjectService(
         };
         store.Save(project);
 
-        var review = CreateReview(project);
+        var review = CreateReview(project, Array.Empty<string>());
         var summary = new ComposeProjectSummary(
             desired.ProjectName,
             desired.SourcePath,
@@ -41,24 +41,66 @@ public sealed class ComposeProjectService(
         return Task.FromResult(new ComposeImportResult(summary, review));
     }
 
+    private static ComposeDesiredConfiguration ParseRequest(ComposeImportRequest request)
+    {
+        var options = new ComposeParseOptions
+        {
+            DefaultProjectName = request.Name,
+            SourcePath = string.IsNullOrWhiteSpace(request.SourcePath) ? null : request.SourcePath,
+            MergeFiles = request.MergeFiles,
+            Environment = request.Environment
+        };
+
+        var files = request.Files.Count > 0 ? request.Files : request.ComposeFiles;
+        if (files.Count > 0)
+            return ComposeFileParser.ParseFiles(files, options);
+
+        if (string.IsNullOrWhiteSpace(request.Yaml)
+            && !string.IsNullOrWhiteSpace(request.SourcePath)
+            && File.Exists(request.SourcePath))
+        {
+            return ComposeFileParser.ParseFile(request.SourcePath, options);
+        }
+
+        // Preserve the existing standalone-paste behavior and error message for empty YAML.
+        if (string.IsNullOrWhiteSpace(request.Yaml))
+            return ComposeFileParser.Parse(request.Yaml, options);
+
+        return ComposeFileParser.Parse(request.Yaml, options);
+    }
+
     public Task<ComposeReview?> ReviewAsync(string projectName, CancellationToken ct = default)
+        => ReviewAsync(projectName, Array.Empty<string>(), ct);
+
+    public Task<ComposeReview?> ReviewAsync(
+        string projectName,
+        IReadOnlyList<string> profiles,
+        CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var project = store.Get(projectName);
-        return Task.FromResult(project is null ? null : CreateReview(project));
+        return Task.FromResult(project is null ? null : CreateReview(project, profiles));
     }
+
+    public Task<ComposeApplyOutcome> ApplyAsync(
+        string projectName,
+        ComposeOperation operation,
+        string? reviewToken,
+        CancellationToken ct = default)
+        => ApplyAsync(projectName, operation, reviewToken, Array.Empty<string>(), ct);
 
     public async Task<ComposeApplyOutcome> ApplyAsync(
         string projectName,
         ComposeOperation operation,
         string? reviewToken,
+        IReadOnlyList<string> profiles,
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         return operation switch
         {
-            ComposeOperation.Up => await ApplyUpAsync(projectName, reviewToken, ct),
-            ComposeOperation.Down => await ApplyDownAsync(projectName, reviewToken, ct),
+            ComposeOperation.Up => await ApplyUpAsync(projectName, reviewToken, profiles, ct),
+            ComposeOperation.Down => await ApplyDownAsync(projectName, reviewToken, profiles, ct),
             _ => ComposeApplyOutcome.Refused(
                 projectName,
                 operation,
@@ -95,6 +137,7 @@ public sealed class ComposeProjectService(
     private async Task<ComposeApplyOutcome> ApplyDownAsync(
         string projectName,
         string? reviewToken,
+        IReadOnlyList<string> profiles,
         CancellationToken ct)
     {
         var project = store.Get(projectName);
@@ -108,7 +151,7 @@ public sealed class ComposeProjectService(
         }
 
         var desired = project.Desired;
-        var consumed = reviewStore.Consume(reviewToken ?? string.Empty, desired.ProjectName, desired.ConfigHash);
+        var consumed = reviewStore.Consume(reviewToken ?? string.Empty, desired.ProjectName, desired.ConfigHash, profiles);
         if (!consumed.IsConsumed)
             return RefusalForConsumeStatus(projectName, ComposeOperation.Down, consumed.Status);
 
@@ -261,6 +304,7 @@ public sealed class ComposeProjectService(
     private async Task<ComposeApplyOutcome> ApplyUpAsync(
         string projectName,
         string? reviewToken,
+        IReadOnlyList<string> profiles,
         CancellationToken ct)
     {
         var project = store.Get(projectName);
@@ -274,17 +318,42 @@ public sealed class ComposeProjectService(
         }
 
         var desired = project.Desired;
-        var consumed = reviewStore.Consume(reviewToken ?? string.Empty, desired.ProjectName, desired.ConfigHash);
+        var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
+        var consumed = reviewStore.Consume(
+            reviewToken ?? string.Empty,
+            desired.ProjectName,
+            desired.ConfigHash,
+            selectedProfiles);
         if (!consumed.IsConsumed)
             return RefusalForConsumeStatus(projectName, ComposeOperation.Up, consumed.Status);
 
-        if (desired.ReviewRows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked))
+        var activeServices = desired.Services.Values
+            .Where(service => ComposeProfiles.IsServiceActive(service, selectedProfiles))
+            .OrderBy(service => service.Name, StringComparer.Ordinal)
+            .ToList();
+        var activeServiceNames = activeServices
+            .Select(service => service.Name)
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (desired.ReviewRows.Any(row =>
+                row.Outcome == ComposeReviewOutcome.Blocked
+                && (string.IsNullOrEmpty(row.Service) || activeServiceNames.Contains(row.Service))))
         {
             return ComposeApplyOutcome.Refused(
                 projectName,
                 ComposeOperation.Up,
                 "blocked_configuration",
                 "The Compose Project has blocked settings and cannot be applied.");
+        }
+
+        if (activeServices.Count == 0)
+        {
+            return new ComposeApplyOutcome
+            {
+                ProjectName = desired.ProjectName,
+                Operation = ComposeOperation.Up,
+                Success = true
+            };
         }
 
         var createdResources = new List<string>();
@@ -319,7 +388,7 @@ public sealed class ComposeProjectService(
         var existingVolumes = WslcResourceParser.ParseVolumes(volumesOutput)
             .Select(volume => volume.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var namedVolumeSources = desired.Services.Values
+        var namedVolumeSources = activeServices
             .SelectMany(service => service.Volumes)
             .Where(volume => volume.IsNamedVolume)
             .Select(volume => volume.Source)
@@ -356,9 +425,8 @@ public sealed class ComposeProjectService(
         var now = timeProvider.GetUtcNow();
         var snapshots = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal);
 
-        foreach (var pair in desired.Services.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+        foreach (var service in activeServices)
         {
-            var service = pair.Value;
             var existing = containers.FirstOrDefault(container =>
                 container.Labels is not null
                 && container.Labels.TryGetValue(ComposeLabels.Project, out var owner)
@@ -579,15 +647,28 @@ public sealed class ComposeProjectService(
             || trimmed.StartsWith("Error response", StringComparison.Ordinal);
     }
 
-    private ComposeReview CreateReview(ComposeProject project)
+    private ComposeReview CreateReview(ComposeProject project, IReadOnlyList<string> profiles)
     {
         var desired = project.Desired;
+        var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
         var rows = new List<ComposeReviewRow>();
         var services = new List<ComposeServiceSummary>();
+        var activeServiceNames = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var pair in desired.Services.OrderBy(entry => entry.Key, StringComparer.Ordinal))
         {
             var service = pair.Value;
+            if (!ComposeProfiles.IsServiceActive(service, selectedProfiles))
+            {
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    "profiles",
+                    ComposeReviewOutcome.Ignored,
+                    $"Service is inactive because none of its profiles are selected: {string.Join(", ", service.Profiles)}."));
+                continue;
+            }
+
+            activeServiceNames.Add(service.Name);
             var environmentNames = service.Environment.Keys
                 .OrderBy(name => name, StringComparer.Ordinal)
                 .ToList();
@@ -597,7 +678,19 @@ public sealed class ComposeProjectService(
                 service.ContainerName,
                 service.Ports.ToList(),
                 environmentNames,
-                service.Volumes.Count));
+                service.Volumes.Count)
+            {
+                Profiles = service.Profiles.ToList()
+            });
+
+            if (service.Profiles.Count > 0)
+            {
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    "profiles",
+                    ComposeReviewOutcome.Supported,
+                    $"Service is active for the selected profiles: {string.Join(", ", service.Profiles)}."));
+            }
 
             if (!string.IsNullOrWhiteSpace(service.Image))
             {
@@ -646,7 +739,8 @@ public sealed class ComposeProjectService(
             }
         }
 
-        rows.AddRange(desired.ReviewRows);
-        return reviewStore.Create(desired.ProjectName, desired.ConfigHash, rows, services);
+        rows.AddRange(desired.ReviewRows.Where(row =>
+            string.IsNullOrEmpty(row.Service) || activeServiceNames.Contains(row.Service)));
+        return reviewStore.Create(desired.ProjectName, desired.ConfigHash, rows, services, selectedProfiles);
     }
 }

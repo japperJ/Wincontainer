@@ -68,6 +68,21 @@ public sealed record ComposeVolumeMount
     public bool IsNamedVolume { get; init; }
 }
 
+public sealed record ComposeServiceNetwork
+{
+    public IReadOnlyList<string> Aliases { get; init; } = [];
+}
+
+public sealed record ComposeHealthcheck
+{
+    public IReadOnlyList<string> Test { get; init; } = [];
+    public string? Interval { get; init; }
+    public string? Timeout { get; init; }
+    public int? Retries { get; init; }
+    public string? StartPeriod { get; init; }
+    public bool Disabled { get; init; }
+}
+
 public sealed record ComposeServiceConfig
 {
     public required string Name { get; init; }
@@ -77,6 +92,49 @@ public sealed record ComposeServiceConfig
     public IReadOnlyList<ComposeVolumeMount> Volumes { get; init; } = [];
     public IReadOnlyDictionary<string, string> Environment { get; init; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
+    public IReadOnlyList<string> Profiles { get; init; } = [];
+    public IReadOnlyList<string> EnvFiles { get; init; } = [];
+    public IReadOnlyDictionary<string, string> DependsOn { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, ComposeServiceNetwork> Networks { get; init; } =
+        new Dictionary<string, ComposeServiceNetwork>(StringComparer.Ordinal);
+    public ComposeHealthcheck? Healthcheck { get; init; }
+    public bool HasBuild { get; init; }
+}
+
+/// <summary>
+/// Profile activation follows Compose semantics: services without profiles are always active;
+/// profiled services are active only when one of their profiles was selected.
+/// </summary>
+public static class ComposeProfiles
+{
+    public static bool IsServiceActive(ComposeServiceConfig service, IReadOnlyCollection<string>? selectedProfiles)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        if (service.Profiles.Count == 0)
+            return true;
+        if (selectedProfiles is null || selectedProfiles.Count == 0)
+            return false;
+
+        return service.Profiles.Any(profile =>
+            selectedProfiles.Contains(profile, StringComparer.Ordinal));
+    }
+
+    public static IReadOnlyList<string> NormalizeSelection(IReadOnlyCollection<string>? profiles)
+    {
+        if (profiles is null || profiles.Count == 0)
+            return [];
+
+        return profiles
+            .Where(profile => !string.IsNullOrWhiteSpace(profile))
+            .Select(profile => profile.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(profile => profile, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    public static string SelectionKey(IReadOnlyCollection<string>? profiles)
+        => string.Join("\n", NormalizeSelection(profiles));
 }
 
 public sealed record ComposeDesiredConfiguration
@@ -135,7 +193,10 @@ public sealed record ComposeServiceSummary(
     string? ContainerName,
     IReadOnlyList<string> Ports,
     IReadOnlyList<string> EnvironmentVariables,
-    int VolumeCount);
+    int VolumeCount)
+{
+    public IReadOnlyList<string> Profiles { get; init; } = [];
+}
 
 public sealed record ComposeReview(
     string ProjectName,
@@ -145,6 +206,8 @@ public sealed record ComposeReview(
     IReadOnlyList<ComposeReviewRow> Rows,
     IReadOnlyList<ComposeServiceSummary> Services)
 {
+    public IReadOnlyList<string> Profiles { get; init; } = [];
+
     public bool HasBlockers => Rows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked);
 
     public bool CanApply => !HasBlockers;
@@ -156,7 +219,20 @@ public sealed record ComposeProjectSummary(
     string ConfigHash,
     IReadOnlyList<string> Services);
 
-public sealed record ComposeImportRequest(string Yaml, string? Name = null, string? SourcePath = null);
+public sealed record ComposeImportRequest(string Yaml, string? Name = null, string? SourcePath = null)
+{
+    /// <summary>Full ordered file graph (first entry is the base Compose file).</summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
+
+    /// <summary>Alias for <see cref="Files"/>.</summary>
+    public IReadOnlyList<string> ComposeFiles { get; init; } = [];
+
+    /// <summary>Additional override files merged after the base YAML/file.</summary>
+    public IReadOnlyList<string> MergeFiles { get; init; } = [];
+
+    /// <summary>Explicit interpolation environment for deterministic/testing callers.</summary>
+    public IReadOnlyDictionary<string, string?>? Environment { get; init; }
+}
 
 public sealed record ComposeImportResult(ComposeProjectSummary Project, ComposeReview Review);
 

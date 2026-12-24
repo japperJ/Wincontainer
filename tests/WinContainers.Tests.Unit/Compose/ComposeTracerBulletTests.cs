@@ -109,6 +109,89 @@ public sealed class ComposeTracerBulletTests : IDisposable
     }
 
     [Fact]
+    public async Task ImportAsync_WithExplicitEnvironment_ResolvesInterpolationAndRequiredVariables()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: envimport
+            services:
+              web:
+                image: nginx:${TAG:?tag is required}
+                environment:
+                  API_TOKEN: ${API_TOKEN}
+            """;
+
+        var result = await harness.Service.ImportAsync(new ComposeImportRequest(yaml)
+        {
+            Environment = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["TAG"] = "1.27",
+                ["API_TOKEN"] = SecretValue
+            }
+        });
+
+        result.Review.Services.Should().ContainSingle(service => service.Service == "web");
+        var stored = harness.Store.Get("envimport")!;
+        stored.Desired.Services["web"].Image.Should().Be("nginx:1.27");
+        stored.Desired.Services["web"].Environment["API_TOKEN"].Should().Be(SecretValue);
+        System.Text.Json.JsonSerializer.Serialize(result.Review).Should().NotContain(SecretValue);
+        harness.Driver.AllCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ImportAsync_WithUnresolvedRequiredVariable_FailsClosedBeforeStoreOrRuntimeMutation()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: missingrequired
+            services:
+              web:
+                image: nginx
+                environment:
+                  SECRET: compose-unit-secret-do-not-leak
+                  REQUIRED: "${MISSING_TOKEN:?must be provided}"
+            """;
+
+        var act = () => harness.Service.ImportAsync(new ComposeImportRequest(yaml)
+        {
+            Environment = new Dictionary<string, string?>(StringComparer.Ordinal)
+        });
+
+        var exception = (await act.Should().ThrowAsync<ComposeParseException>()).Which;
+        exception.Message.Should().Contain("MISSING_TOKEN");
+        exception.Message.Should().NotContain(SecretValue);
+        exception.Message.Should().NotContain("must be provided");
+        harness.Store.List().Should().BeEmpty();
+        File.Exists(harness.Store.GetFilePath()).Should().BeFalse();
+        harness.Driver.AllCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ImportAsync_WithIncludeOrExtends_FailsClosedBeforeStoreOrRuntimeMutation()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: graphrejected
+            include:
+              - other.yml
+            services:
+              web:
+                image: nginx
+                environment:
+                  SECRET: compose-unit-secret-do-not-leak
+            """;
+
+        Func<Task> act = () => harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var exception = (await act.Should().ThrowAsync<ComposeParseException>()).Which;
+
+        exception.Message.Should().Contain("include");
+        exception.Message.Should().NotContain(SecretValue);
+        exception.Message.Should().NotContain("other.yml");
+        harness.Store.List().Should().BeEmpty();
+        harness.Driver.AllCalls.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ImportAsync_WithMissingServices_FailsBeforeStoreMutation()
     {
         var harness = new Harness(_directory);
@@ -408,6 +491,252 @@ public sealed class ComposeTracerBulletTests : IDisposable
 
         status.Should().NotBeNull();
         status!.Services.Single().State.Should().Be("missing");
+    }
+
+    [Fact]
+    public async Task Profiles_DefaultActivationUsesOnlyUnprofiledServicesAndSelectedProfilesActivateOthers()
+    {
+        const string yaml = """
+            name: profiled
+            services:
+              web:
+                image: nginx:alpine
+              debug:
+                image: busybox
+                profiles: [debug]
+              metrics:
+                image: prom/prometheus
+                profiles: [debug, monitoring]
+              builder:
+                image: builder:latest
+                profiles: [dev]
+                build: .
+            """;
+        var harness = new Harness(_directory);
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        imported.Review.Services.Select(service => service.Service).Should().Equal("web");
+        imported.Review.CanApply.Should().BeTrue();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "debug"
+            && row.Setting == "profiles"
+            && row.Outcome == ComposeReviewOutcome.Ignored);
+        imported.Review.Rows.Should().NotContain(row =>
+            row.Service == "builder" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        harness.Store.Get("profiled")!.Desired.Services.Should().ContainKeys("web", "debug", "metrics", "builder");
+
+        var up = await harness.Service.ApplyAsync("profiled", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        harness.Driver.RunSpecs.Select(spec => spec.Name).Should().Equal("profiled_web");
+        harness.Driver.VolumeCreates.Should().BeEmpty();
+
+        var debugReview = await harness.Service.ReviewAsync("profiled", new[] { "debug" });
+        debugReview.Should().NotBeNull();
+        debugReview!.Services.Select(service => service.Service).Should().Equal("debug", "metrics", "web");
+        debugReview.Profiles.Should().Equal("debug");
+        debugReview.ReviewToken.Should().NotBeNullOrWhiteSpace();
+
+        var monitoringReview = await harness.Service.ReviewAsync("profiled", new[] { "monitoring" });
+        monitoringReview!.Services.Select(service => service.Service).Should().Equal("metrics", "web");
+
+        var profileUp = await harness.Service.ApplyAsync(
+            "profiled",
+            ComposeOperation.Up,
+            debugReview.ReviewToken,
+            new[] { "debug" });
+
+        profileUp.Success.Should().BeTrue(profileUp.Message);
+        harness.Driver.RunSpecs.Select(spec => spec.Name).Should().Equal("profiled_web", "profiled_debug", "profiled_metrics");
+        harness.Driver.MutatingCalls.Should().NotContain(call => call.Contains("builder", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Profiles_ReviewTokenForDifferentSelection_IsRefusedWithoutRuntimeMutation()
+    {
+        const string yaml = """
+            name: profilemismatch
+            services:
+              web:
+                image: nginx:alpine
+              debug:
+                image: busybox
+                profiles: [debug]
+            """;
+        var harness = new Harness(_directory);
+        await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var debugReview = await harness.Service.ReviewAsync("profilemismatch", new[] { "debug" });
+
+        var mismatch = await harness.Service.ApplyAsync(
+            "profilemismatch",
+            ComposeOperation.Up,
+            debugReview!.ReviewToken,
+            Array.Empty<string>());
+
+        mismatch.Success.Should().BeFalse();
+        mismatch.FailureReason.Should().Be("config_drift");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Store.Get("profilemismatch")!.Applied.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Profiles_BlockedInactiveService_DoesNotBlockDefaultUpButBlocksWhenSelected()
+    {
+        const string yaml = """
+            name: inactiveblock
+            services:
+              web:
+                image: nginx:alpine
+              builder:
+                image: builder:latest
+                profiles: [dev]
+                build: .
+            """;
+        var defaultHarness = new Harness(_directory);
+        var imported = await defaultHarness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        imported.Review.CanApply.Should().BeTrue();
+        var up = await defaultHarness.Service.ApplyAsync("inactiveblock", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+
+        var devHarness = new Harness(Path.Combine(_directory, "dev"));
+        var devImport = await devHarness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var devReview = await devHarness.Service.ReviewAsync("inactiveblock", new[] { "dev" });
+        devReview!.HasBlockers.Should().BeTrue();
+        var blocked = await devHarness.Service.ApplyAsync(
+            "inactiveblock",
+            ComposeOperation.Up,
+            devReview.ReviewToken,
+            new[] { "dev" });
+        blocked.Success.Should().BeFalse();
+        blocked.FailureReason.Should().Be("blocked_configuration");
+        devHarness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ImportAsync_FromSourcePathMergesSiblingOverrideAndExplicitFileGraphs()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(Path.Combine(_directory, ".env"), "TAG=1.27\n");
+        var basePath = Path.Combine(_directory, "docker-compose.yml");
+        File.WriteAllText(basePath, """
+            name: graphservice
+            services:
+              web:
+                image: nginx:${TAG}
+                environment:
+                  BASE: base
+            """);
+        File.WriteAllText(Path.Combine(_directory, "docker-compose.override.yml"), """
+            services:
+              web:
+                environment:
+                  OVERRIDE: sibling
+            """);
+        var extraPath = Path.Combine(_directory, "extra.yml");
+        File.WriteAllText(extraPath, """
+            services:
+              web:
+                environment:
+                  EXTRA: file
+            """);
+        var harness = new Harness(Path.Combine(_directory, "store"));
+
+        var fromPath = await harness.Service.ImportAsync(new ComposeImportRequest("", SourcePath: basePath));
+
+        fromPath.Project.ProjectName.Should().Be("graphservice");
+        var baseService = harness.Store.Get("graphservice")!.Desired.Services["web"];
+        baseService.Image.Should().Be("nginx:1.27");
+        baseService.Environment["BASE"].Should().Be("base");
+        baseService.Environment["OVERRIDE"].Should().Be("sibling");
+
+        var explicitGraph = await harness.Service.ImportAsync(new ComposeImportRequest(File.ReadAllText(basePath), SourcePath: basePath)
+        {
+            MergeFiles = [extraPath]
+        });
+        var explicitService = harness.Store.Get("graphservice")!.Desired.Services["web"];
+        explicitService.Environment["EXTRA"].Should().Be("file");
+        explicitService.Environment.Should().NotContainKey("OVERRIDE");
+        explicitGraph.Project.ConfigHash.Should().NotBe(fromPath.Project.ConfigHash);
+
+        var missingHarness = new Harness(Path.Combine(_directory, "missing-store"));
+        var act = () => missingHarness.Service.ImportAsync(new ComposeImportRequest("", SourcePath: basePath)
+        {
+            MergeFiles = [Path.Combine(_directory, "missing.yml")]
+        });
+        await act.Should().ThrowAsync<ComposeParseException>();
+        missingHarness.Store.List().Should().BeEmpty();
+        missingHarness.Driver.AllCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StoreRoundTrip_ShouldPreserveGraphAndHealthcheckFieldsAndHashDeterministically()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(Path.Combine(_directory, "service.env"), $"""
+            FROM_FILE=file-{SecretValue}
+            """);
+        const string yaml = """
+            name: roundtrip
+            services:
+              web:
+                image: nginx:alpine
+                profiles: [debug]
+                env_file: service.env
+                depends_on:
+                  db:
+                    condition: service_healthy
+                networks:
+                  backend:
+                    aliases: [web-alias]
+                healthcheck:
+                  test: [CMD-SHELL, "curl -f http://localhost || exit 1"]
+                  interval: 10s
+                  timeout: 5s
+                  retries: 3
+                  start_period: 2s
+                environment:
+                  SECRET: compose-unit-secret-do-not-leak
+              db:
+                image: postgres:16
+            """;
+        var harness = new Harness(_directory);
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(_directory, "docker-compose.yml")));
+
+        var storedText = File.ReadAllText(harness.Store.GetFilePath());
+        storedText.Should().NotContain(SecretValue);
+        storedText.Should().NotContain("file-compose-unit-secret-do-not-leak");
+
+        var reloadedStore = new ComposeProjectStore(Path.Combine(_directory, "store-reload"), harness.Protector);
+        var project = harness.Store.Get("roundtrip");
+        project.Should().NotBeNull();
+        reloadedStore.Save(project!);
+        var roundTripped = reloadedStore.Get("roundtrip")!;
+        var web = roundTripped.Desired.Services["web"];
+        web.Profiles.Should().Equal("debug");
+        web.EnvFiles.Should().Equal("service.env");
+        web.Environment["FROM_FILE"].Should().Be($"file-{SecretValue}");
+        web.DependsOn["db"].Should().Be("service_healthy");
+        web.Networks["backend"].Aliases.Should().Equal("web-alias");
+        web.Healthcheck!.Test.Should().Equal("CMD-SHELL", "curl -f http://localhost || exit 1");
+        web.Healthcheck.Interval.Should().Be("10s");
+        web.Healthcheck.Timeout.Should().Be("5s");
+        web.Healthcheck.Retries.Should().Be(3);
+        web.Healthcheck.StartPeriod.Should().Be("2s");
+        roundTripped.Desired.ConfigHash.Should().Be(imported.Project.ConfigHash);
+        roundTripped.Desired.ReviewRows.Should().NotBeEmpty();
+
+        var hashOptions = new ComposeParseOptions { ProjectDirectory = _directory };
+        var first = ComposeFileParser.Parse(yaml.Replace("name: roundtrip", "name: hashdemo", StringComparison.Ordinal), hashOptions);
+        var second = ComposeFileParser.Parse(yaml.Replace("name: roundtrip", "name: hashdemo", StringComparison.Ordinal), hashOptions);
+        first.ConfigHash.Should().Be(second.ConfigHash);
+        var changed = ComposeFileParser.Parse(
+            yaml.Replace("name: roundtrip", "name: hashdemo", StringComparison.Ordinal)
+                .Replace("profiles: [debug]", "profiles: [other]", StringComparison.Ordinal),
+            hashOptions);
+        changed.ConfigHash.Should().NotBe(first.ConfigHash);
     }
 
     private sealed class Harness

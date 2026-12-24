@@ -185,6 +185,34 @@ public sealed class ComposeProjectStore
                     Mode = volume.Mode,
                     IsNamedVolume = volume.IsNamedVolume
                 }).ToList(),
+                Profiles = service.Profiles.ToList(),
+                EnvFiles = service.EnvFiles.ToList(),
+                DependsOn = service.DependsOn
+                    .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                    .Select(entry => new DependencyDocument
+                    {
+                        Service = entry.Key,
+                        Condition = entry.Value
+                    }).ToList(),
+                Networks = service.Networks
+                    .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                    .Select(entry => new NetworkDocument
+                    {
+                        Name = entry.Key,
+                        Aliases = entry.Value.Aliases.ToList()
+                    }).ToList(),
+                Healthcheck = service.Healthcheck is { } healthcheck
+                    ? new HealthcheckDocument
+                    {
+                        Test = healthcheck.Test.ToList(),
+                        Interval = healthcheck.Interval,
+                        Timeout = healthcheck.Timeout,
+                        Retries = healthcheck.Retries,
+                        StartPeriod = healthcheck.StartPeriod,
+                        Disabled = healthcheck.Disabled
+                    }
+                    : null,
+                HasBuild = service.HasBuild,
                 ProtectedEnvironment = protectedEnvironment
             });
         }
@@ -246,6 +274,33 @@ public sealed class ComposeProjectStore
                     ?? new Dictionary<string, string>(StringComparer.Ordinal);
             }
 
+            var dependsOn = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var dependency in service.DependsOn ?? [])
+                dependsOn[dependency.Service] = dependency.Condition;
+
+            var networks = new Dictionary<string, ComposeServiceNetwork>(StringComparer.Ordinal);
+            foreach (var network in service.Networks ?? [])
+            {
+                networks[network.Name] = new ComposeServiceNetwork
+                {
+                    Aliases = network.Aliases?.ToList() ?? []
+                };
+            }
+
+            ComposeHealthcheck? healthcheck = null;
+            if (service.Healthcheck is { } healthcheckDocument)
+            {
+                healthcheck = new ComposeHealthcheck
+                {
+                    Test = healthcheckDocument.Test?.ToList() ?? [],
+                    Interval = healthcheckDocument.Interval,
+                    Timeout = healthcheckDocument.Timeout,
+                    Retries = healthcheckDocument.Retries,
+                    StartPeriod = healthcheckDocument.StartPeriod,
+                    Disabled = healthcheckDocument.Disabled
+                };
+            }
+
             services[service.Name] = new ComposeServiceConfig
             {
                 Name = service.Name,
@@ -259,7 +314,13 @@ public sealed class ComposeProjectStore
                     Mode = volume.Mode,
                     IsNamedVolume = volume.IsNamedVolume
                 }).ToList() ?? [],
-                Environment = environment
+                Environment = environment,
+                Profiles = service.Profiles?.ToList() ?? [],
+                EnvFiles = service.EnvFiles?.ToList() ?? [],
+                DependsOn = dependsOn,
+                Networks = networks,
+                Healthcheck = healthcheck,
+                HasBuild = service.HasBuild
             };
         }
 
@@ -376,7 +437,35 @@ public sealed class ComposeProjectStore
         public string? ContainerName { get; set; }
         public List<string>? Ports { get; set; } = [];
         public List<VolumeDocument>? Volumes { get; set; } = [];
+        public List<string>? Profiles { get; set; } = [];
+        public List<string>? EnvFiles { get; set; } = [];
+        public List<DependencyDocument>? DependsOn { get; set; } = [];
+        public List<NetworkDocument>? Networks { get; set; } = [];
+        public HealthcheckDocument? Healthcheck { get; set; }
+        public bool HasBuild { get; set; }
         public string? ProtectedEnvironment { get; set; }
+    }
+
+    private sealed class DependencyDocument
+    {
+        public string Service { get; set; } = string.Empty;
+        public string Condition { get; set; } = string.Empty;
+    }
+
+    private sealed class NetworkDocument
+    {
+        public string Name { get; set; } = string.Empty;
+        public List<string>? Aliases { get; set; } = [];
+    }
+
+    private sealed class HealthcheckDocument
+    {
+        public List<string>? Test { get; set; } = [];
+        public string? Interval { get; set; }
+        public string? Timeout { get; set; }
+        public int? Retries { get; set; }
+        public string? StartPeriod { get; set; }
+        public bool Disabled { get; set; }
     }
 
     private sealed class VolumeDocument

@@ -197,6 +197,137 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             Directory.Delete(tempDirectory, recursive: true);
     }
 
+    [Fact]
+    public async Task ComposeReviewAndUp_ShouldSelectProfilesAndRejectMismatchedSelection()
+    {
+        const string yaml = """
+            name: profilerest
+            services:
+              web:
+                image: nginx:${WEB_TAG:?tag is required}
+              debug:
+                image: busybox
+                profiles: [debug]
+            """;
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new
+                {
+                    yaml,
+                    environment = new Dictionary<string, string?> { ["WEB_TAG"] = "alpine" }
+                });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var importDoc = JsonDocument.Parse(await importResponse.Content.ReadAsStringAsync());
+            var defaultToken = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+            var serviceNames = importDoc.RootElement.GetProperty("review").GetProperty("services")
+                .EnumerateArray()
+                .Select(service => service.GetProperty("service").GetString())
+                .ToList();
+            serviceNames.Should().Equal("web");
+            importDoc.RootElement.GetProperty("review").GetProperty("services")[0]
+                .GetProperty("image").GetString().Should().Be("nginx:alpine");
+
+            using var reviewResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/profilerest/review",
+                new { profiles = new[] { "debug" } });
+            reviewResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var reviewDoc = JsonDocument.Parse(await reviewResponse.Content.ReadAsStringAsync());
+            var debugToken = reviewDoc.RootElement.GetProperty("reviewToken").GetString();
+            var debugServices = reviewDoc.RootElement.GetProperty("services")
+                .EnumerateArray()
+                .Select(service => service.GetProperty("service").GetString())
+                .ToList();
+            debugServices.Should().Equal("debug", "web");
+            reviewDoc.RootElement.GetProperty("profiles")
+                .EnumerateArray()
+                .Select(profile => profile.GetString())
+                .Should().Equal("debug");
+
+            using var mismatchResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/profilerest/up",
+                new { reviewToken = defaultToken, profiles = new[] { "debug" } });
+            mismatchResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            var mismatchBody = await mismatchResponse.Content.ReadAsStringAsync();
+            mismatchBody.Should().Contain("config_drift");
+            driver.MutatingCalls.Should().BeEmpty();
+
+            using var upResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/profilerest/up",
+                new { reviewToken = debugToken, profiles = new[] { "debug" } });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var upBody = await upResponse.Content.ReadAsStringAsync();
+            using var upDoc = JsonDocument.Parse(upBody);
+            upDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(upBody);
+            driver.RunSpecs.Select(spec => spec.Name).Should().BeEquivalentTo("profilerest_web", "profilerest_debug");
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ComposeImport_FromSourcePathWithSiblingOverrideAndDotEnv_ShouldResolveFileGraph()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDirectory);
+        File.WriteAllText(Path.Combine(tempDirectory, ".env"), "APP_TAG=1.27\nAPP_SECRET=compose-http-secret-do-not-leak\n");
+        var basePath = Path.Combine(tempDirectory, "docker-compose.yml");
+        File.WriteAllText(basePath, """
+            name: filerest
+            services:
+              web:
+                image: nginx:${APP_TAG}
+                environment:
+                  API_TOKEN: ${APP_SECRET}
+            """);
+        File.WriteAllText(Path.Combine(tempDirectory, "docker-compose.override.yml"), """
+            services:
+              web:
+                environment:
+                  OVERRIDE: applied
+            """);
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(Path.Combine(tempDirectory, "store"), new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        try
+        {
+            await WithHostAsync(driver, store, clock, async client =>
+            {
+                using var importResponse = await client.PostAsJsonAsync(
+                    "/api/compose/projects",
+                    new { sourcePath = basePath });
+                importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+                var body = await importResponse.Content.ReadAsStringAsync();
+                body.Should().NotContain(SecretValue);
+                body.Should().NotContain("applied");
+                using var doc = JsonDocument.Parse(body);
+                doc.RootElement.GetProperty("project").GetProperty("projectName").GetString().Should().Be("filerest");
+                doc.RootElement.GetProperty("project").GetProperty("sourcePath").GetString().Should().Be(basePath);
+                doc.RootElement.GetProperty("review").GetProperty("services")[0]
+                    .GetProperty("image").GetString().Should().Be("nginx:1.27");
+
+                var stored = store.Get("filerest")!;
+                stored.Desired.Services["web"].Image.Should().Be("nginx:1.27");
+                stored.Desired.Services["web"].Environment["API_TOKEN"].Should().Be(SecretValue);
+                stored.Desired.Services["web"].Environment["OVERRIDE"].Should().Be("applied");
+                driver.AllCalls.Should().BeEmpty();
+            });
+        }
+        finally
+        {
+            if (Directory.Exists(tempDirectory))
+                Directory.Delete(tempDirectory, recursive: true);
+        }
+    }
+
     private static async Task WithHostAsync(
         ComposeRestDriver driver,
         ComposeProjectStore store,

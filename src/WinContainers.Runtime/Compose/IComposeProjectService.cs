@@ -12,10 +12,22 @@ public interface IComposeProjectService
 
     Task<ComposeReview?> ReviewAsync(string projectName, CancellationToken ct = default);
 
+    Task<ComposeReview?> ReviewAsync(
+        string projectName,
+        IReadOnlyList<string> profiles,
+        CancellationToken ct = default);
+
     Task<ComposeApplyOutcome> ApplyAsync(
         string projectName,
         ComposeOperation operation,
         string? reviewToken,
+        CancellationToken ct = default);
+
+    Task<ComposeApplyOutcome> ApplyAsync(
+        string projectName,
+        ComposeOperation operation,
+        string? reviewToken,
+        IReadOnlyList<string> profiles,
         CancellationToken ct = default);
 
     Task<ComposeProjectStatus?> GetStatusAsync(string projectName, CancellationToken ct = default);

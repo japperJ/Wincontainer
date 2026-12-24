@@ -1,14 +1,15 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using WinContainers.Core.Compose;
-using YamlDotNet.Core;
-using YamlDotNet.RepresentationModel;
 
 namespace WinContainers.Runtime.Compose;
 
 /// <summary>
-/// Minimal, fail-closed Compose parser for the tracer slice. It accepts the image-only service
-/// subset and records unsupported settings as review rows instead of silently dropping them.
+/// Fail-closed Compose parser supporting a base file plus sibling override or explicit merge
+/// list, <c>.env</c>, <c>env_file</c>, full <c>${VAR}</c> interpolation, YAML anchors/merge
+/// keys/block scalars, and profiles. Unsupported settings are recorded as review rows instead
+/// of being silently dropped. Diagnostics are value-free.
 /// </summary>
 public static class ComposeFileParser
 {
@@ -22,16 +23,16 @@ public static class ComposeFileParser
         "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    private static readonly Regex ValidProfileName = new(
+        "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private static readonly Regex DrivePath = new(
         "^[A-Za-z]:[\\\\/]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> BlockedServiceSettings = new(StringComparer.Ordinal)
     {
-        "build",
-        "depends_on",
-        "networks",
-        "healthcheck",
         "deploy",
         "secrets",
         "configs",
@@ -45,72 +46,181 @@ public static class ComposeFileParser
         "stop_signal"
     };
 
-    private static readonly HashSet<string> AllowedServiceSettings = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> AllowedHealthcheckConditions = new(StringComparer.Ordinal)
     {
-        "image",
-        "container_name",
-        "ports",
-        "volumes",
-        "environment"
+        "service_started",
+        "service_healthy",
+        "service_completed_successfully"
     };
 
     public static ComposeDesiredConfiguration Parse(
         string yaml,
         string? defaultProjectName = null,
         string? sourcePath = null)
+        => Parse(yaml, new ComposeParseOptions
+        {
+            DefaultProjectName = defaultProjectName,
+            SourcePath = sourcePath
+        });
+
+    public static ComposeDesiredConfiguration Parse(string yaml, ComposeParseOptions options)
     {
+        ArgumentNullException.ThrowIfNull(options);
+
+        if (options.Files.Count > 0)
+            return ParseFilesInternal(options.Files, options);
+
         if (string.IsNullOrWhiteSpace(yaml))
             throw new ComposeParseException("The Compose YAML is empty.");
 
-        YamlStream stream;
-        try
+        var projectDirectory = ResolveProjectDirectory(options);
+        var context = CreateContext(projectDirectory, options);
+        var documents = new List<string> { yaml };
+
+        if (options.MergeFiles.Count > 0)
         {
-            stream = new YamlStream();
-            using var reader = new StringReader(yaml);
-            stream.Load(reader);
+            foreach (var mergeFile in options.MergeFiles)
+                documents.Add(ReadFileContent(ResolveRelativePath(mergeFile, projectDirectory)));
         }
-        catch (YamlException ex)
+        else if (options.IncludeSiblingOverride && !string.IsNullOrWhiteSpace(options.SourcePath))
         {
-            // Only report the position: YamlDotNet messages can quote the offending scalar,
-            // which could be a secret value.
-            throw new ComposeParseException(
-                $"Invalid Compose YAML at line {ex.Start.Line}, column {ex.Start.Column}.",
-                ex);
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            throw new ComposeParseException("Invalid Compose YAML.", ex);
+            var sibling = FindSiblingOverride(options.SourcePath);
+            if (sibling is not null)
+                documents.Add(ReadFileContent(sibling));
         }
 
-        if (stream.Documents.Count != 1)
-            throw new ComposeParseException("A Compose file must contain exactly one YAML document.");
+        return BuildFromDocuments(documents, options, projectDirectory, options.SourcePath, context);
+    }
 
-        if (stream.Documents[0].RootNode is not YamlMappingNode root)
-            throw new ComposeParseException("The Compose file root must be a mapping.");
+    public static ComposeDesiredConfiguration ParseFile(string path, ComposeParseOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        options ??= new ComposeParseOptions();
+
+        var fullPath = ResolveRelativePath(path, null);
+        var directory = Path.GetDirectoryName(fullPath);
+        var projectDirectory = !string.IsNullOrWhiteSpace(options.ProjectDirectory)
+            ? ResolveRelativePath(options.ProjectDirectory, null)
+            : directory;
+        var sourcePath = string.IsNullOrWhiteSpace(options.SourcePath) ? fullPath : options.SourcePath;
+        var context = CreateContext(projectDirectory, options);
+
+        var documents = new List<string> { ReadFileContent(fullPath) };
+        if (options.MergeFiles.Count > 0)
+        {
+            foreach (var mergeFile in options.MergeFiles)
+                documents.Add(ReadFileContent(ResolveRelativePath(mergeFile, projectDirectory)));
+        }
+        else if (options.IncludeSiblingOverride)
+        {
+            var sibling = FindSiblingOverride(fullPath);
+            if (sibling is not null)
+                documents.Add(ReadFileContent(sibling));
+        }
+
+        return BuildFromDocuments(documents, options, projectDirectory, sourcePath, context);
+    }
+
+    public static ComposeDesiredConfiguration ParseFiles(params string[] paths)
+        => ParseFiles((IReadOnlyList<string>)paths, null);
+
+    public static ComposeDesiredConfiguration ParseFiles(
+        IReadOnlyList<string> paths,
+        ComposeParseOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        if (paths.Count == 0)
+            throw new ComposeParseException("At least one Compose file is required.");
+
+        return ParseFilesInternal(paths, options ?? new ComposeParseOptions());
+    }
+
+    public static ComposeDesiredConfiguration ParseMerge(
+        IReadOnlyList<string> yamlDocuments,
+        ComposeParseOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(yamlDocuments);
+        if (yamlDocuments.Count == 0)
+            throw new ComposeParseException("At least one Compose document is required.");
+
+        options ??= new ComposeParseOptions();
+        var projectDirectory = ResolveProjectDirectory(options);
+        var context = CreateContext(projectDirectory, options);
+        return BuildFromDocuments(yamlDocuments, options, projectDirectory, options.SourcePath, context);
+    }
+
+    private static ComposeDesiredConfiguration ParseFilesInternal(
+        IReadOnlyList<string> paths,
+        ComposeParseOptions options)
+    {
+        if (paths.Count == 0)
+            throw new ComposeParseException("At least one Compose file is required.");
+
+        var fullPaths = new List<string>(paths.Count);
+        var baseDirectory = string.IsNullOrWhiteSpace(options.ProjectDirectory)
+            ? null
+            : ResolveRelativePath(options.ProjectDirectory, null);
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                throw new ComposeParseException("A Compose file path is empty.");
+            fullPaths.Add(ResolveRelativePath(path, baseDirectory));
+        }
+
+        var firstDirectory = Path.GetDirectoryName(fullPaths[0]);
+        var projectDirectory = baseDirectory ?? firstDirectory;
+        var sourcePath = string.IsNullOrWhiteSpace(options.SourcePath) ? fullPaths[0] : options.SourcePath;
+        var context = CreateContext(projectDirectory, options);
+
+        var documents = new List<string>(fullPaths.Count + options.MergeFiles.Count);
+        foreach (var fullPath in fullPaths)
+            documents.Add(ReadFileContent(fullPath));
+        foreach (var mergeFile in options.MergeFiles)
+            documents.Add(ReadFileContent(ResolveRelativePath(mergeFile, projectDirectory)));
+
+        return BuildFromDocuments(documents, options, projectDirectory, sourcePath, context);
+    }
+
+    private static ComposeDesiredConfiguration BuildFromDocuments(
+        IReadOnlyList<string> documents,
+        ComposeParseOptions options,
+        string? projectDirectory,
+        string? sourcePath,
+        ParseContext context)
+    {
+        Dictionary<string, object?>? merged = null;
+        foreach (var document in documents)
+        {
+            var tree = ComposeYamlLoader.LoadDictionary(document, context.Lookup);
+            merged = merged is null ? tree : ComposeYamlMerger.MergeRoot(merged, tree);
+        }
+
+        if (merged is null)
+            throw new ComposeParseException("The Compose YAML is empty.");
 
         var diagnostics = new List<ComposeReviewRow>();
+        var projectName = ReadProjectName(merged, options.DefaultProjectName, sourcePath);
 
-        var projectName = ReadProjectName(root, defaultProjectName, sourcePath);
-        var servicesNode = FindNode(root, "services");
-        if (servicesNode is null)
+        if (!merged.TryGetValue("services", out var servicesNode)
+            || servicesNode is not Dictionary<string, object?> servicesMapping
+            || servicesMapping.Count == 0)
+        {
             throw new ComposeParseException("The Compose file must define a 'services' mapping.");
+        }
 
-        if (servicesNode is not YamlMappingNode servicesMapping || servicesMapping.Children.Count == 0)
-            throw new ComposeParseException("The Compose file 'services' section must be a non-empty mapping.");
-
-        ValidateTopLevel(root, diagnostics);
+        ValidateTopLevel(merged, diagnostics);
 
         var services = new SortedDictionary<string, ComposeServiceConfig>(StringComparer.Ordinal);
-        foreach (var pair in servicesMapping.Children)
+        foreach (var pair in servicesMapping)
         {
-            var serviceName = ScalarKey(pair.Key, "service");
+            var serviceName = pair.Key;
             if (!ValidServiceName.IsMatch(serviceName))
                 throw new ComposeParseException("A Compose service name contains unsupported characters.");
 
-            if (pair.Value is not YamlMappingNode serviceMapping)
+            if (pair.Value is not Dictionary<string, object?> serviceMapping)
                 throw new ComposeParseException($"Service '{serviceName}' must be a mapping.");
 
-            services[serviceName] = ParseService(serviceName, serviceMapping, diagnostics);
+            services[serviceName] = ParseService(serviceName, serviceMapping, diagnostics, context);
         }
 
         var desired = new ComposeDesiredConfiguration
@@ -124,55 +234,96 @@ public static class ComposeFileParser
         return desired with { ConfigHash = ComposeConfigurationHasher.Compute(desired) };
     }
 
-    private static void ValidateTopLevel(YamlMappingNode root, List<ComposeReviewRow> diagnostics)
+    private static void ValidateTopLevel(Dictionary<string, object?> root, List<ComposeReviewRow> diagnostics)
     {
-        foreach (var pair in root.Children)
+        foreach (var pair in root)
         {
-            var key = ScalarKey(pair.Key, "top-level setting");
+            var key = pair.Key;
             switch (key)
             {
                 case "name":
                 case "version":
                 case "services":
                     break;
+                case "volumes":
+                    ValidateTopLevelDefinitions(key, pair.Value);
+                    break;
                 case "include":
                 case "extends":
-                    throw new ComposeParseException($"Top-level '{key}' is not supported.");
-                case "volumes":
+                    throw new ComposeParseException(
+                        $"Top-level '{key}' is not supported and must be removed from the Compose file.");
+                case "networks":
+                case "secrets":
+                case "configs":
+                    ValidateTopLevelDefinitions(key, pair.Value);
+                    diagnostics.Add(new ComposeReviewRow(
+                        string.Empty,
+                        key,
+                        ComposeReviewOutcome.Blocked,
+                        $"Top-level '{key}' definitions are not supported yet."));
                     break;
                 default:
                     diagnostics.Add(new ComposeReviewRow(
                         string.Empty,
                         key,
                         ComposeReviewOutcome.Ignored,
-                        $"Top-level setting '{key}' is not supported yet and was ignored."));
+                        $"Top-level setting '{key}' is not supported yet and was ignored with a warning."));
                     break;
             }
         }
     }
 
+    private static void ValidateTopLevelDefinitions(string key, object? node)
+    {
+        if (node is string scalar)
+        {
+            if (string.IsNullOrWhiteSpace(scalar))
+                return;
+            throw new ComposeParseException($"The Compose file '{key}' section must be a mapping.");
+        }
+
+        if (node is not Dictionary<string, object?> definitions)
+            throw new ComposeParseException($"The Compose file '{key}' section must be a mapping.");
+
+        foreach (var pair in definitions)
+        {
+            if (pair.Value is string)
+                continue;
+            if (pair.Value is not Dictionary<string, object?>)
+                throw new ComposeParseException($"The Compose file '{key}' definition '{pair.Key}' must be a mapping.");
+        }
+    }
+
     private static ComposeServiceConfig ParseService(
         string serviceName,
-        YamlMappingNode mapping,
-        List<ComposeReviewRow> diagnostics)
+        Dictionary<string, object?> mapping,
+        List<ComposeReviewRow> diagnostics,
+        ParseContext context)
     {
         string? image = null;
         string? containerName = null;
         var ports = new List<string>();
         var volumes = new List<ComposeVolumeMount>();
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        var explicitEnvironment = new Dictionary<string, string>(StringComparer.Ordinal);
+        var profiles = new List<string>();
+        var envFiles = new List<string>();
+        var envFileSpecs = new List<EnvFileSpec>();
+        var dependsOn = new Dictionary<string, string>(StringComparer.Ordinal);
+        var networks = new Dictionary<string, ComposeServiceNetwork>(StringComparer.Ordinal);
+        ComposeHealthcheck? healthcheck = null;
         var hasBuild = false;
 
-        foreach (var pair in mapping.Children)
+        foreach (var pair in mapping)
         {
-            var key = ScalarKey(pair.Key, $"service '{serviceName}' setting");
+            var key = pair.Key;
             switch (key)
             {
                 case "image":
-                    image = ScalarValue(pair.Value, serviceName, "image");
+                    image = RequireScalar(pair.Value, $"Service '{serviceName}' setting 'image'");
                     break;
                 case "container_name":
-                    containerName = ScalarValue(pair.Value, serviceName, "container_name");
+                    containerName = RequireScalar(pair.Value, $"Service '{serviceName}' setting 'container_name'");
                     if (string.IsNullOrWhiteSpace(containerName))
                         throw new ComposeParseException($"Service '{serviceName}' has an empty container_name.");
                     break;
@@ -183,19 +334,53 @@ public static class ComposeFileParser
                     ParseVolumes(serviceName, pair.Value, volumes, diagnostics);
                     break;
                 case "environment":
-                    ParseEnvironment(serviceName, pair.Value, environment);
+                    ParseEnvironment(serviceName, pair.Value, explicitEnvironment, context);
                     break;
                 case "build":
                     hasBuild = true;
+                    ValidateBuildShape(serviceName, pair.Value);
                     diagnostics.Add(new ComposeReviewRow(
                         serviceName,
                         "build",
                         ComposeReviewOutcome.Blocked,
                         "Dockerfile builds are not supported yet; use an image or wait for build support."));
                     break;
+                case "profiles":
+                    profiles = ParseProfiles(serviceName, pair.Value);
+                    break;
+                case "env_file":
+                    envFileSpecs = ParseEnvFileSpecs(serviceName, pair.Value, diagnostics);
+                    foreach (var spec in envFileSpecs)
+                        envFiles.Add(spec.Path);
+                    break;
+                case "depends_on":
+                    dependsOn = ParseDependsOn(serviceName, pair.Value);
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        "depends_on",
+                        ComposeReviewOutcome.Blocked,
+                        "Service dependencies are not supported yet."));
+                    break;
+                case "networks":
+                    networks = ParseServiceNetworks(serviceName, pair.Value);
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        "networks",
+                        ComposeReviewOutcome.Blocked,
+                        "Service network configuration is not supported yet."));
+                    break;
+                case "healthcheck":
+                    healthcheck = ParseHealthcheck(serviceName, pair.Value, diagnostics);
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        "healthcheck",
+                        ComposeReviewOutcome.Blocked,
+                        "Healthchecks are not supported yet."));
+                    break;
                 case "include":
                 case "extends":
-                    throw new ComposeParseException($"Service '{serviceName}' uses '{key}', which is not supported.");
+                    throw new ComposeParseException(
+                        $"Service '{serviceName}' uses '{key}', which is not supported in this release.");
                 default:
                     if (BlockedServiceSettings.Contains(key))
                     {
@@ -205,16 +390,48 @@ public static class ComposeFileParser
                             ComposeReviewOutcome.Blocked,
                             $"Service setting '{key}' is not supported yet."));
                     }
-                    else if (!AllowedServiceSettings.Contains(key))
+                    else
                     {
                         diagnostics.Add(new ComposeReviewRow(
                             serviceName,
                             key,
                             ComposeReviewOutcome.Ignored,
-                            $"Service setting '{key}' is not supported yet and was ignored."));
+                            $"Service setting '{key}' is not supported yet and was ignored with a warning."));
                     }
                     break;
             }
+        }
+
+        foreach (var spec in envFileSpecs)
+        {
+            var resolvedPath = ResolveRelativePath(spec.Path, context.ProjectDirectory);
+            if (!File.Exists(resolvedPath))
+            {
+                if (spec.Required)
+                    throw new ComposeParseException($"Service '{serviceName}' env_file was not found.");
+                continue;
+            }
+
+            var entries = LoadEnvFile(resolvedPath, context, interpolateValues: !spec.Raw);
+            foreach (var entry in entries)
+            {
+                if (entry.Value is null)
+                    environment.Remove(entry.Key);
+                else
+                    environment[entry.Key] = entry.Value;
+            }
+        }
+
+        foreach (var pair in explicitEnvironment)
+            environment[pair.Key] = pair.Value;
+
+        if (envFileSpecs.Count > 0)
+        {
+            diagnostics.Add(new ComposeReviewRow(
+                serviceName,
+                "env_file",
+                ComposeReviewOutcome.Supported,
+                $"{envFileSpecs.Count} env file(s) loaded."));
         }
 
         if (string.IsNullOrWhiteSpace(image) && !hasBuild)
@@ -227,22 +444,28 @@ public static class ComposeFileParser
             ContainerName = containerName,
             Ports = ports,
             Volumes = volumes,
-            Environment = environment
+            Environment = environment,
+            Profiles = profiles,
+            EnvFiles = envFiles,
+            DependsOn = dependsOn,
+            Networks = networks,
+            Healthcheck = healthcheck,
+            HasBuild = hasBuild
         };
     }
 
     private static void ParsePorts(
         string serviceName,
-        YamlNode node,
+        object? node,
         List<string> ports,
         List<ComposeReviewRow> diagnostics)
     {
-        if (node is not YamlSequenceNode sequence)
+        if (node is not List<object?> sequence)
             throw new ComposeParseException($"Service '{serviceName}' ports must be a list.");
 
-        foreach (var item in sequence.Children)
+        foreach (var item in sequence)
         {
-            if (item is YamlMappingNode)
+            if (item is Dictionary<string, object?>)
             {
                 diagnostics.Add(new ComposeReviewRow(
                     serviceName,
@@ -252,7 +475,7 @@ public static class ComposeFileParser
                 continue;
             }
 
-            var value = ScalarValue(item, serviceName, "ports");
+            var value = RequireScalar(item, $"Service '{serviceName}' setting 'ports'");
             if (string.IsNullOrWhiteSpace(value))
                 throw new ComposeParseException($"Service '{serviceName}' has an empty port entry.");
             ports.Add(value);
@@ -261,16 +484,16 @@ public static class ComposeFileParser
 
     private static void ParseVolumes(
         string serviceName,
-        YamlNode node,
+        object? node,
         List<ComposeVolumeMount> volumes,
         List<ComposeReviewRow> diagnostics)
     {
-        if (node is not YamlSequenceNode sequence)
+        if (node is not List<object?> sequence)
             throw new ComposeParseException($"Service '{serviceName}' volumes must be a list.");
 
-        foreach (var item in sequence.Children)
+        foreach (var item in sequence)
         {
-            if (item is YamlMappingNode)
+            if (item is Dictionary<string, object?>)
             {
                 diagnostics.Add(new ComposeReviewRow(
                     serviceName,
@@ -280,7 +503,7 @@ public static class ComposeFileParser
                 continue;
             }
 
-            var value = ScalarValue(item, serviceName, "volumes");
+            var value = RequireScalar(item, $"Service '{serviceName}' setting 'volumes'");
             volumes.Add(ParseVolumeMount(serviceName, value));
         }
     }
@@ -312,11 +535,15 @@ public static class ComposeFileParser
     {
         // Preserve a Windows drive prefix such as C:\data when splitting on ':'.
         var segments = new List<string>();
-        var current = new System.Text.StringBuilder();
+        var current = new StringBuilder();
         for (var index = 0; index < value.Length; index++)
         {
             var character = value[index];
-            if (character == ':' && !(current.Length == 1 && char.IsLetter(current[0]) && index + 1 < value.Length && (value[index + 1] == '\\' || value[index + 1] == '/')))
+            if (character == ':'
+                && !(current.Length == 1
+                    && char.IsLetter(current[0])
+                    && index + 1 < value.Length
+                    && (value[index + 1] == '\\' || value[index + 1] == '/')))
             {
                 segments.Add(current.ToString());
                 current.Clear();
@@ -341,31 +568,42 @@ public static class ComposeFileParser
 
     private static void ParseEnvironment(
         string serviceName,
-        YamlNode node,
-        Dictionary<string, string> environment)
+        object? node,
+        Dictionary<string, string> environment,
+        ParseContext context)
     {
-        if (node is YamlMappingNode mapping)
+        if (node is Dictionary<string, object?> mapping)
         {
-            foreach (var pair in mapping.Children)
+            foreach (var pair in mapping)
             {
-                var key = ScalarKey(pair.Key, $"service '{serviceName}' environment");
+                var key = pair.Key;
                 if (string.IsNullOrWhiteSpace(key))
                     throw new ComposeParseException($"Service '{serviceName}' has an empty environment variable name.");
-                environment[key] = ScalarOrNullValue(pair.Value, serviceName);
+                environment[key] = RequireScalar(
+                    pair.Value,
+                    $"Service '{serviceName}' setting 'environment'");
             }
 
             return;
         }
 
-        if (node is YamlSequenceNode sequence)
+        if (node is List<object?> sequence)
         {
-            foreach (var item in sequence.Children)
+            foreach (var item in sequence)
             {
-                var entry = ScalarValue(item, serviceName, "environment");
+                var entry = RequireScalar(item, $"Service '{serviceName}' setting 'environment'");
                 var separator = entry.IndexOf('=', StringComparison.Ordinal);
-                if (separator <= 0)
-                    throw new ComposeParseException(
-                        $"Service '{serviceName}' environment entries must use 'KEY=VALUE' form.");
+                if (separator < 0)
+                {
+                    if (string.IsNullOrWhiteSpace(entry))
+                        throw new ComposeParseException($"Service '{serviceName}' has an empty environment variable name.");
+                    if (context.Environment.TryGetValue(entry, out var inherited) && inherited is not null)
+                        environment[entry] = inherited;
+                    continue;
+                }
+
+                if (separator == 0)
+                    throw new ComposeParseException($"Service '{serviceName}' has an empty environment variable name.");
                 environment[entry[..separator]] = entry[(separator + 1)..];
             }
 
@@ -375,12 +613,318 @@ public static class ComposeFileParser
         throw new ComposeParseException($"Service '{serviceName}' environment must be a mapping or list.");
     }
 
-    private static string ReadProjectName(YamlMappingNode root, string? defaultProjectName, string? sourcePath)
+    private static void ValidateBuildShape(string serviceName, object? node)
     {
-        var declaredNode = FindNode(root, "name");
-        if (declaredNode is not null)
+        if (node is string)
+            return;
+        if (node is Dictionary<string, object?>)
+            return;
+        throw new ComposeParseException($"Service '{serviceName}' build must be a string or mapping.");
+    }
+
+    private static List<string> ParseProfiles(string serviceName, object? node)
+    {
+        if (node is not List<object?> sequence)
+            throw new ComposeParseException($"Service '{serviceName}' profiles must be a list.");
+
+        var profiles = new List<string>();
+        foreach (var item in sequence)
         {
-            var declared = ScalarValue(declaredNode, string.Empty, "name");
+            var profile = RequireScalar(item, $"Service '{serviceName}' setting 'profiles'");
+            if (string.IsNullOrWhiteSpace(profile) || !ValidProfileName.IsMatch(profile))
+                throw new ComposeParseException($"Service '{serviceName}' has an invalid profile name.");
+            if (!profiles.Contains(profile, StringComparer.Ordinal))
+                profiles.Add(profile);
+        }
+
+        return profiles;
+    }
+
+    private static List<EnvFileSpec> ParseEnvFileSpecs(
+        string serviceName,
+        object? node,
+        List<ComposeReviewRow> diagnostics)
+    {
+        if (node is string scalar)
+            return [ParseSingleEnvFileSpec(serviceName, scalar)];
+
+        if (node is List<object?> sequence)
+        {
+            var specs = new List<EnvFileSpec>();
+            foreach (var item in sequence)
+            {
+                if (item is string path)
+                    specs.Add(ParseSingleEnvFileSpec(serviceName, path));
+                else if (item is Dictionary<string, object?> mapping)
+                    specs.Add(ParseEnvFileMapping(serviceName, mapping));
+                else
+                    throw new ComposeParseException($"Service '{serviceName}' env_file entries must be strings or mappings.");
+            }
+
+            return specs;
+        }
+
+        if (node is Dictionary<string, object?> singleMapping)
+            return [ParseEnvFileMapping(serviceName, singleMapping)];
+
+        throw new ComposeParseException($"Service '{serviceName}' env_file must be a string, list, or mapping.");
+    }
+
+    private static EnvFileSpec ParseSingleEnvFileSpec(string serviceName, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            throw new ComposeParseException($"Service '{serviceName}' has an empty env_file path.");
+        return new EnvFileSpec(path.Trim(), Required: true, Raw: false);
+    }
+
+    private static EnvFileSpec ParseEnvFileMapping(string serviceName, Dictionary<string, object?> mapping)
+    {
+        string? path = null;
+        var required = true;
+        var raw = false;
+        foreach (var pair in mapping)
+        {
+            switch (pair.Key)
+            {
+                case "path":
+                    path = RequireScalar(pair.Value, $"Service '{serviceName}' env_file path");
+                    if (string.IsNullOrWhiteSpace(path))
+                        throw new ComposeParseException($"Service '{serviceName}' has an empty env_file path.");
+                    break;
+                case "required":
+                    required = ParseBoolean(pair.Value, $"Service '{serviceName}' env_file required");
+                    break;
+                case "format":
+                    var format = RequireScalar(pair.Value, $"Service '{serviceName}' env_file format");
+                    raw = string.Equals(format, "raw", StringComparison.Ordinal);
+                    break;
+                default:
+                    throw new ComposeParseException($"Service '{serviceName}' env_file entry has an unsupported setting.");
+            }
+        }
+
+        if (path is null)
+            throw new ComposeParseException($"Service '{serviceName}' env_file entry must define 'path'.");
+
+        return new EnvFileSpec(path.Trim(), required, raw);
+    }
+
+    private static Dictionary<string, string> ParseDependsOn(string serviceName, object? node)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (node is List<object?> sequence)
+        {
+            foreach (var item in sequence)
+            {
+                var dependency = RequireScalar(item, $"Service '{serviceName}' setting 'depends_on'");
+                if (string.IsNullOrWhiteSpace(dependency))
+                    throw new ComposeParseException($"Service '{serviceName}' has an empty depends_on entry.");
+                result[dependency] = "service_started";
+            }
+
+            return result;
+        }
+
+        if (node is Dictionary<string, object?> mapping)
+        {
+            foreach (var pair in mapping)
+            {
+                if (string.IsNullOrWhiteSpace(pair.Key))
+                    throw new ComposeParseException($"Service '{serviceName}' has an empty depends_on entry.");
+
+                var condition = "service_started";
+                if (pair.Value is Dictionary<string, object?> details)
+                {
+                    foreach (var detail in details)
+                    {
+                        if (detail.Key != "condition")
+                            continue;
+                        condition = RequireScalar(detail.Value, $"Service '{serviceName}' depends_on condition");
+                    }
+
+                    if (!AllowedHealthcheckConditions.Contains(condition))
+                        throw new ComposeParseException($"Service '{serviceName}' depends_on has an unsupported condition.");
+                }
+                else if (pair.Value is string value && !string.IsNullOrWhiteSpace(value))
+                {
+                    throw new ComposeParseException($"Service '{serviceName}' depends_on entry must be a mapping.");
+                }
+
+                result[pair.Key] = condition;
+            }
+
+            return result;
+        }
+
+        throw new ComposeParseException($"Service '{serviceName}' depends_on must be a list or mapping.");
+    }
+
+    private static Dictionary<string, ComposeServiceNetwork> ParseServiceNetworks(string serviceName, object? node)
+    {
+        var result = new Dictionary<string, ComposeServiceNetwork>(StringComparer.Ordinal);
+        if (node is List<object?> sequence)
+        {
+            foreach (var item in sequence)
+            {
+                var network = RequireScalar(item, $"Service '{serviceName}' setting 'networks'");
+                if (string.IsNullOrWhiteSpace(network))
+                    throw new ComposeParseException($"Service '{serviceName}' has an empty networks entry.");
+                result[network] = new ComposeServiceNetwork();
+            }
+
+            return result;
+        }
+
+        if (node is Dictionary<string, object?> mapping)
+        {
+            foreach (var pair in mapping)
+            {
+                if (string.IsNullOrWhiteSpace(pair.Key))
+                    throw new ComposeParseException($"Service '{serviceName}' has an empty networks entry.");
+
+                if (pair.Value is Dictionary<string, object?> details)
+                {
+                    var aliases = new List<string>();
+                    foreach (var detail in details)
+                    {
+                        if (detail.Key != "aliases")
+                            continue;
+                        var aliasList = RequireStringList(
+                            detail.Value,
+                            $"Service '{serviceName}' networks aliases");
+                        aliases.AddRange(aliasList);
+                    }
+
+                    result[pair.Key] = new ComposeServiceNetwork { Aliases = aliases };
+                }
+                else if (pair.Value is string value && !string.IsNullOrWhiteSpace(value))
+                {
+                    throw new ComposeParseException($"Service '{serviceName}' networks entry must be a mapping.");
+                }
+                else
+                {
+                    result[pair.Key] = new ComposeServiceNetwork();
+                }
+            }
+
+            return result;
+        }
+
+        throw new ComposeParseException($"Service '{serviceName}' networks must be a list or mapping.");
+    }
+
+    private static ComposeHealthcheck ParseHealthcheck(
+        string serviceName,
+        object? node,
+        List<ComposeReviewRow> diagnostics)
+    {
+        if (node is not Dictionary<string, object?> mapping)
+            throw new ComposeParseException($"Service '{serviceName}' healthcheck must be a mapping.");
+
+        var test = new List<string>();
+        string? interval = null;
+        string? timeout = null;
+        int? retries = null;
+        string? startPeriod = null;
+        var disabled = false;
+
+        foreach (var pair in mapping)
+        {
+            switch (pair.Key)
+            {
+                case "test":
+                    if (pair.Value is List<object?> testList)
+                    {
+                        test.AddRange(RequireStringList(testList, $"Service '{serviceName}' healthcheck test"));
+                    }
+                    else
+                    {
+                        var value = RequireScalar(pair.Value, $"Service '{serviceName}' healthcheck test");
+                        if (string.IsNullOrWhiteSpace(value))
+                            throw new ComposeParseException($"Service '{serviceName}' healthcheck test cannot be empty.");
+                        test.Add(value);
+                    }
+                    break;
+                case "interval":
+                    interval = RequireScalar(pair.Value, $"Service '{serviceName}' healthcheck interval");
+                    break;
+                case "timeout":
+                    timeout = RequireScalar(pair.Value, $"Service '{serviceName}' healthcheck timeout");
+                    break;
+                case "start_period":
+                    startPeriod = RequireScalar(pair.Value, $"Service '{serviceName}' healthcheck start_period");
+                    break;
+                case "retries":
+                {
+                    var raw = RequireScalar(pair.Value, $"Service '{serviceName}' healthcheck retries");
+                    if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed < 0)
+                        throw new ComposeParseException($"Service '{serviceName}' healthcheck retries must be a non-negative integer.");
+                    retries = parsed;
+                    break;
+                }
+                case "disable":
+                    disabled = ParseBoolean(pair.Value, $"Service '{serviceName}' healthcheck disable");
+                    break;
+                default:
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        $"healthcheck.{pair.Key}",
+                        ComposeReviewOutcome.Ignored,
+                        $"Healthcheck setting '{pair.Key}' is not supported and was ignored with a warning."));
+                    break;
+            }
+        }
+
+        if (test.Count == 0 && !disabled)
+            throw new ComposeParseException($"Service '{serviceName}' healthcheck must define 'test'.");
+
+        return new ComposeHealthcheck
+        {
+            Test = test,
+            Interval = interval,
+            Timeout = timeout,
+            Retries = retries,
+            StartPeriod = startPeriod,
+            Disabled = disabled
+        };
+    }
+
+    private static bool ParseBoolean(object? node, string context)
+    {
+        var value = RequireScalar(node, context);
+        if (bool.TryParse(value, out var parsed))
+            return parsed;
+        if (string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase) || value == "1")
+            return true;
+        if (string.Equals(value, "no", StringComparison.OrdinalIgnoreCase) || value == "0")
+            return false;
+        throw new ComposeParseException($"{context} must be a boolean.");
+    }
+
+    private static List<string> RequireStringList(object? node, string context)
+    {
+        if (node is not List<object?> sequence)
+            throw new ComposeParseException($"{context} must be a list.");
+        var result = new List<string>();
+        foreach (var item in sequence)
+        {
+            var value = RequireScalar(item, context);
+            if (string.IsNullOrWhiteSpace(value))
+                throw new ComposeParseException($"{context} cannot contain empty entries.");
+            result.Add(value);
+        }
+
+        return result;
+    }
+
+    private static string ReadProjectName(
+        Dictionary<string, object?> root,
+        string? defaultProjectName,
+        string? sourcePath)
+    {
+        if (root.TryGetValue("name", out var declaredNode))
+        {
+            var declared = RequireScalar(declaredNode, "Compose 'name'");
             if (!ValidProjectName.IsMatch(declared))
                 throw new ComposeParseException("Project name must contain only lowercase letters, digits, '-' and '_'.");
             return declared;
@@ -392,14 +936,13 @@ public static class ComposeFileParser
                 ? Path.GetFileNameWithoutExtension(sourcePath)
                 : DefaultProjectName;
 
-        var normalized = NormalizeDefaultProjectName(candidate);
-        return normalized;
+        return NormalizeDefaultProjectName(candidate);
     }
 
     private static string NormalizeDefaultProjectName(string candidate)
     {
         var lowered = candidate.Trim().ToLower(CultureInfo.InvariantCulture);
-        var builder = new System.Text.StringBuilder(lowered.Length);
+        var builder = new StringBuilder(lowered.Length);
         foreach (var character in lowered)
         {
             if (char.IsAsciiLetterOrDigit(character) || character == '_' || character == '-')
@@ -414,39 +957,299 @@ public static class ComposeFileParser
         return normalized;
     }
 
-    private static YamlNode? FindNode(YamlMappingNode mapping, string key)
+    private static string RequireScalar(object? node, string context)
     {
-        foreach (var pair in mapping.Children)
+        if (node is not string value)
+            throw new ComposeParseException($"{context} must be a scalar value.");
+        return value;
+    }
+
+    private static string? ResolveProjectDirectory(ComposeParseOptions options)
+    {
+        if (!string.IsNullOrWhiteSpace(options.ProjectDirectory))
+            return ResolveRelativePath(options.ProjectDirectory, null);
+
+        if (!string.IsNullOrWhiteSpace(options.SourcePath))
         {
-            if (pair.Key is YamlScalarNode scalar && string.Equals(scalar.Value, key, StringComparison.Ordinal))
-                return pair.Value;
+            try
+            {
+                var fullPath = Path.GetFullPath(options.SourcePath);
+                return Path.GetDirectoryName(fullPath);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                throw new ComposeParseException("A Compose file path is invalid.");
+            }
         }
 
         return null;
     }
 
-    private static string ScalarKey(YamlNode node, string context)
+    private static string ResolveRelativePath(string path, string? baseDirectory)
     {
-        if (node is not YamlScalarNode { Value: { } key } || string.IsNullOrWhiteSpace(key))
-            throw new ComposeParseException($"A Compose {context} key must be a non-empty scalar.");
-        return key;
+        try
+        {
+            if (Path.IsPathRooted(path))
+                return Path.GetFullPath(path);
+            return Path.GetFullPath(path, baseDirectory ?? Directory.GetCurrentDirectory());
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new ComposeParseException("A Compose file path is invalid.");
+        }
     }
 
-    private static string ScalarValue(YamlNode node, string serviceName, string setting)
+    private static string? FindSiblingOverride(string sourcePath)
     {
-        if (node is not YamlScalarNode scalar)
+        string fullPath;
+        try
         {
-            var scope = string.IsNullOrEmpty(serviceName) ? setting : $"Service '{serviceName}' setting '{setting}'";
-            throw new ComposeParseException($"{scope} must be a scalar value.");
+            fullPath = Path.GetFullPath(sourcePath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
         }
 
-        return scalar.Value ?? string.Empty;
+        var directory = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            return null;
+
+        var fileName = Path.GetFileName(fullPath);
+        var extension = Path.GetExtension(fileName);
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        if (stem.EndsWith(".override", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var candidates = new List<string>();
+        if (!string.IsNullOrEmpty(extension))
+            candidates.Add(Path.Combine(directory, $"{stem}.override{extension}"));
+        candidates.Add(Path.Combine(directory, $"{stem}.override.yml"));
+        candidates.Add(Path.Combine(directory, $"{stem}.override.yaml"));
+
+        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(Path.GetFullPath(candidate), fullPath, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
     }
 
-    private static string ScalarOrNullValue(YamlNode node, string serviceName)
+    private static string ReadFileContent(string fullPath)
     {
-        if (node is not YamlScalarNode scalar)
-            throw new ComposeParseException($"Service '{serviceName}' environment values must be scalars.");
-        return scalar.Value ?? string.Empty;
+        try
+        {
+            return File.ReadAllText(fullPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new ComposeParseException(
+                $"Compose file '{Path.GetFileName(fullPath)}' could not be read.");
+        }
+    }
+
+    private static ParseContext CreateContext(string? projectDirectory, ComposeParseOptions options)
+    {
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(projectDirectory))
+        {
+            var dotenvPath = Path.Combine(projectDirectory, ".env");
+            if (File.Exists(dotenvPath))
+            {
+                foreach (var pair in LoadDotEnv(dotenvPath))
+                    environment[pair.Key] = pair.Value;
+            }
+        }
+
+        if (options.Environment is not null)
+        {
+            foreach (var pair in options.Environment)
+                environment[pair.Key] = pair.Value;
+        }
+        else
+        {
+            foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+            {
+                if (entry.Key is string key && entry.Value is string value)
+                    environment[key] = value;
+            }
+        }
+
+        return new ParseContext(
+            projectDirectory,
+            environment,
+            name => environment.TryGetValue(name, out var value) ? value : null);
+    }
+
+    private static Dictionary<string, string?> LoadDotEnv(string fullPath)
+    {
+        string content;
+        try
+        {
+            content = File.ReadAllText(fullPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new ComposeParseException("The Compose .env file could not be read.");
+        }
+
+        var result = new Dictionary<string, string?>(StringComparer.Ordinal);
+        using var reader = new StringReader(content);
+        while (reader.ReadLine() is { } rawLine)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#'))
+                continue;
+            if (line.StartsWith("export ", StringComparison.Ordinal))
+                line = line["export ".Length..].TrimStart();
+            if (line.Length == 0)
+                continue;
+
+            var separator = line.IndexOf('=', StringComparison.Ordinal);
+            if (separator < 0)
+            {
+                ValidateEnvName(line);
+                result[line] = null;
+                continue;
+            }
+
+            var key = line[..separator].Trim();
+            ValidateEnvName(key);
+            var value = ParseEnvValue(line[(separator + 1)..], interpolateValues: false);
+            result[key] = value;
+        }
+
+        return result;
+    }
+
+    private static Dictionary<string, string?> LoadEnvFile(string fullPath, ParseContext context, bool interpolateValues)
+    {
+        string content;
+        try
+        {
+            content = File.ReadAllText(fullPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new ComposeParseException("A Compose env_file could not be read.");
+        }
+
+        var result = new Dictionary<string, string?>(StringComparer.Ordinal);
+        using var reader = new StringReader(content);
+        while (reader.ReadLine() is { } rawLine)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#'))
+                continue;
+            if (line.StartsWith("export ", StringComparison.Ordinal))
+                line = line["export ".Length..].TrimStart();
+            if (line.Length == 0)
+                continue;
+
+            var separator = line.IndexOf('=', StringComparison.Ordinal);
+            if (separator < 0)
+            {
+                ValidateEnvName(line);
+                if (context.Environment.TryGetValue(line, out var inherited))
+                    result[line] = inherited;
+                continue;
+            }
+
+            var key = line[..separator].Trim();
+            ValidateEnvName(key);
+            var rawValue = line[(separator + 1)..];
+            result[key] = ParseEnvValue(rawValue, interpolateValues, context.Lookup);
+        }
+
+        return result;
+    }
+
+    private static string ParseEnvValue(
+        string rawValue,
+        bool interpolateValues,
+        Func<string, string?>? lookup = null)
+    {
+        var trimmed = rawValue.Trim();
+        string value;
+        if (trimmed.Length >= 2 && trimmed[0] == '\'' && trimmed[^1] == '\'')
+        {
+            value = trimmed[1..^1];
+            return value;
+        }
+
+        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+        {
+            value = UnescapeDoubleQuoted(trimmed[1..^1]);
+        }
+        else
+        {
+            value = StripInlineComment(trimmed);
+        }
+
+        return interpolateValues && lookup is not null
+            ? ComposeInterpolation.Interpolate(value, lookup)
+            : value;
+    }
+
+    private static string UnescapeDoubleQuoted(string value)
+    {
+        var builder = new StringBuilder(value.Length);
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            if (character != '\\' || index + 1 >= value.Length)
+            {
+                builder.Append(character);
+                continue;
+            }
+
+            var next = value[++index];
+            builder.Append(next switch
+            {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                '"' => '"',
+                '\\' => '\\',
+                _ => next
+            });
+        }
+
+        return builder.ToString();
+    }
+
+    private static string StripInlineComment(string value)
+    {
+        for (var index = 1; index < value.Length; index++)
+        {
+            if (value[index] != '#')
+                continue;
+            if (char.IsWhiteSpace(value[index - 1]))
+                return value[..index].TrimEnd();
+        }
+
+        return value;
+    }
+
+    private static void ValidateEnvName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Any(char.IsWhiteSpace) || name.Contains('=', StringComparison.Ordinal))
+            throw new ComposeParseException("A Compose env file contains an invalid entry.");
+    }
+
+    private sealed record EnvFileSpec(string Path, bool Required, bool Raw);
+
+    private sealed class ParseContext(
+        string? projectDirectory,
+        IReadOnlyDictionary<string, string?> environment,
+        Func<string, string?> lookup)
+    {
+        public string? ProjectDirectory { get; } = projectDirectory;
+        public IReadOnlyDictionary<string, string?> Environment { get; } = environment;
+        public Func<string, string?> Lookup { get; } = lookup;
     }
 }

@@ -448,16 +448,28 @@ public static class ServiceHost
             IComposeProjectService compose,
             CancellationToken ct) =>
         {
-            if (string.IsNullOrWhiteSpace(request.Yaml))
+            var files = request.Files is { Count: > 0 }
+                ? request.Files
+                : request.ComposeFiles ?? [];
+            if (string.IsNullOrWhiteSpace(request.Yaml)
+                && string.IsNullOrWhiteSpace(request.SourcePath)
+                && files.Count == 0)
+            {
                 return Results.BadRequest(new { error = "The Compose YAML is required." });
+            }
 
             try
             {
                 var result = await compose.ImportAsync(
                     new ComposeImportRequest(
-                        request.Yaml,
+                        request.Yaml ?? string.Empty,
                         string.IsNullOrWhiteSpace(request.Name) ? request.ProjectName : request.Name,
-                        request.SourcePath),
+                        request.SourcePath)
+                    {
+                        Files = files,
+                        MergeFiles = request.MergeFiles ?? [],
+                        Environment = request.Environment
+                    },
                     ct);
                 return Results.Ok(result);
             }
@@ -499,10 +511,26 @@ public static class ServiceHost
 
         app.MapPost("/api/compose/projects/{name}/review", async (
             string name,
+            HttpRequest httpRequest,
             IComposeProjectService compose,
             CancellationToken ct) =>
         {
-            var review = await compose.ReviewAsync(name, ct);
+            IReadOnlyList<string>? bodyProfiles = null;
+            if (httpRequest.HasJsonContentType())
+            {
+                try
+                {
+                    var body = await httpRequest.ReadFromJsonAsync<ComposeProfilesRequest>(ct);
+                    bodyProfiles = body?.Profiles;
+                }
+                catch (JsonException)
+                {
+                    return Results.BadRequest(new { error = "The Compose review request body is invalid." });
+                }
+            }
+
+            var profiles = ReadComposeProfiles(httpRequest, bodyProfiles);
+            var review = await compose.ReviewAsync(name, profiles, ct);
             return review is null
                 ? Results.NotFound(new { error = "Compose Project was not found." })
                 : Results.Ok(review);
@@ -510,21 +538,25 @@ public static class ServiceHost
 
         app.MapPost("/api/compose/projects/{name}/up", async (
             string name,
+            HttpRequest httpRequest,
             ComposeApplyRequest request,
             IComposeProjectService compose,
             CancellationToken ct) =>
         {
-            var outcome = await compose.ApplyAsync(name, ComposeOperation.Up, request.EffectiveToken, ct);
+            var profiles = ReadComposeProfiles(httpRequest, request.Profiles);
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Up, request.EffectiveToken, profiles, ct);
             return ComposeOutcomeResult(outcome);
         });
 
         app.MapPost("/api/compose/projects/{name}/down", async (
             string name,
+            HttpRequest httpRequest,
             ComposeApplyRequest request,
             IComposeProjectService compose,
             CancellationToken ct) =>
         {
-            var outcome = await compose.ApplyAsync(name, ComposeOperation.Down, request.EffectiveToken, ct);
+            var profiles = ReadComposeProfiles(httpRequest, request.Profiles);
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Down, request.EffectiveToken, profiles, ct);
             return ComposeOutcomeResult(outcome);
         });
 
@@ -680,13 +712,35 @@ public static class ServiceHost
         return app;
     }
 
+    private static IReadOnlyList<string> ReadComposeProfiles(
+        HttpRequest request,
+        IReadOnlyList<string>? bodyProfiles)
+    {
+        var profiles = new List<string>();
+        if (bodyProfiles is not null)
+            profiles.AddRange(bodyProfiles);
+        if (request.Query.TryGetValue("profiles", out var queryValues))
+        {
+            foreach (var value in queryValues)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                    continue;
+                profiles.AddRange(value.Split(
+                    ',',
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            }
+        }
+
+        return ComposeProfiles.NormalizeSelection(profiles);
+    }
+
     private static IResult ComposeOutcomeResult(ComposeApplyOutcome outcome)
     {
         if (outcome.Success)
             return Results.Ok(outcome);
         if (string.Equals(outcome.FailureReason, "project_not_found", StringComparison.Ordinal))
             return Results.NotFound(outcome);
-        if (outcome.FailureReason is "invalid_token" or "token_expired" or "token_project_mismatch" or "config_drift")
+        if (outcome.FailureReason is "invalid_token" or "token_expired" or "token_project_mismatch" or "config_drift" or "blocked_configuration")
             return Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
         return Results.Json(outcome, statusCode: StatusCodes.Status500InternalServerError);
     }
@@ -1000,8 +1054,16 @@ public sealed record ComposeImportRequestDto(
     string? Yaml,
     string? Name = null,
     string? SourcePath = null,
-    string? ProjectName = null);
-public sealed record ComposeApplyRequest(string? ReviewToken, string? Token = null)
+    string? ProjectName = null,
+    IReadOnlyList<string>? Files = null,
+    IReadOnlyList<string>? ComposeFiles = null,
+    IReadOnlyList<string>? MergeFiles = null,
+    IReadOnlyDictionary<string, string?>? Environment = null);
+public sealed record ComposeApplyRequest(
+    string? ReviewToken,
+    string? Token = null,
+    IReadOnlyList<string>? Profiles = null)
 {
     public string? EffectiveToken => string.IsNullOrWhiteSpace(ReviewToken) ? Token : ReviewToken;
 }
+public sealed record ComposeProfilesRequest(IReadOnlyList<string>? Profiles = null);

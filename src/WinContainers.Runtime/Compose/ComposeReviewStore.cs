@@ -25,9 +25,14 @@ public interface IComposeReviewStore
         string projectName,
         string configHash,
         IReadOnlyList<ComposeReviewRow> rows,
-        IReadOnlyList<ComposeServiceSummary> services);
+        IReadOnlyList<ComposeServiceSummary> services,
+        IReadOnlyList<string>? profiles = null);
 
-    ComposeReviewConsumeResult Consume(string reviewToken, string projectName, string configHash);
+    ComposeReviewConsumeResult Consume(
+        string reviewToken,
+        string projectName,
+        string configHash,
+        IReadOnlyList<string>? profiles = null);
 }
 
 /// <summary>
@@ -46,7 +51,8 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
         string projectName,
         string configHash,
         IReadOnlyList<ComposeReviewRow> rows,
-        IReadOnlyList<ComposeServiceSummary> services)
+        IReadOnlyList<ComposeServiceSummary> services,
+        IReadOnlyList<string>? profiles = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectName);
         ArgumentException.ThrowIfNullOrWhiteSpace(configHash);
@@ -58,19 +64,27 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
 
             var token = GenerateToken();
             var expiresAt = now + ReviewLifetime;
+            var normalizedProfiles = ComposeProfiles.NormalizeSelection(profiles);
             var review = new ComposeReview(
                 projectName,
                 configHash,
                 token,
                 expiresAt,
                 rows.ToList(),
-                services.ToList());
+                services.ToList())
+            {
+                Profiles = normalizedProfiles
+            };
             _reviews[token] = review;
             return review;
         }
     }
 
-    public ComposeReviewConsumeResult Consume(string reviewToken, string projectName, string configHash)
+    public ComposeReviewConsumeResult Consume(
+        string reviewToken,
+        string projectName,
+        string configHash,
+        IReadOnlyList<string>? profiles = null)
     {
         if (string.IsNullOrWhiteSpace(reviewToken))
             return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.NotFound, null);
@@ -87,8 +101,14 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
             if (!string.Equals(review.ProjectName, projectName, StringComparison.Ordinal))
                 return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.ProjectMismatch, null);
 
-            if (!string.Equals(review.ConfigHash, configHash, StringComparison.Ordinal))
+            if (!string.Equals(review.ConfigHash, configHash, StringComparison.Ordinal)
+                || !string.Equals(
+                    ComposeProfiles.SelectionKey(review.Profiles),
+                    ComposeProfiles.SelectionKey(profiles),
+                    StringComparison.Ordinal))
+            {
                 return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.ConfigDrift, null);
+            }
 
             return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.Consumed, review);
         }

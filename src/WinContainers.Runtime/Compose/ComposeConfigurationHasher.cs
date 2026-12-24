@@ -40,7 +40,31 @@ public static class ComposeConfigurationHasher
                     }),
                     environment = pair.Value.Environment
                         .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                        .Select(entry => new { name = entry.Key, value = entry.Value })
+                        .Select(entry => new { name = entry.Key, value = entry.Value }),
+                    profiles = pair.Value.Profiles.OrderBy(profile => profile, StringComparer.Ordinal),
+                    envFiles = pair.Value.EnvFiles,
+                    hasBuild = pair.Value.HasBuild,
+                    dependsOn = pair.Value.DependsOn
+                        .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                        .Select(entry => new { service = entry.Key, condition = entry.Value }),
+                    networks = pair.Value.Networks
+                        .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                        .Select(entry => new
+                        {
+                            name = entry.Key,
+                            aliases = entry.Value.Aliases.OrderBy(alias => alias, StringComparer.Ordinal)
+                        }),
+                    healthcheck = pair.Value.Healthcheck is { } healthcheck
+                        ? new
+                        {
+                            test = healthcheck.Test,
+                            interval = healthcheck.Interval,
+                            timeout = healthcheck.Timeout,
+                            retries = healthcheck.Retries,
+                            startPeriod = healthcheck.StartPeriod,
+                            disabled = healthcheck.Disabled
+                        }
+                        : null
                 })
         };
 

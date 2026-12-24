@@ -1,0 +1,8 @@
+name: includefail
+include:
+  - ./other.yml
+services:
+  web:
+    image: nginx
+    environment:
+      SECRET: fixture-include-secret-do-not-leak
