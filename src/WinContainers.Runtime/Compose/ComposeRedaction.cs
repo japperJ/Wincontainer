@@ -10,26 +10,29 @@ public static class ComposeRedaction
 {
     public const string Placeholder = "***";
 
-    public static string Redact(string? text, ComposeDesiredConfiguration desired)
+    public static string Redact(string? text, ComposeDesiredConfiguration? desired)
     {
         if (string.IsNullOrEmpty(text))
             return text ?? string.Empty;
 
         var secrets = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var service in desired.Services.Values)
+        if (desired is not null)
         {
-            foreach (var value in service.Environment.Values)
+            foreach (var service in desired.Services.Values)
             {
-                if (!string.IsNullOrEmpty(value))
-                    secrets.Add(value);
-            }
+                foreach (var value in service.Environment.Values)
+                {
+                    if (!string.IsNullOrEmpty(value))
+                        secrets.Add(value);
+                }
 
-            foreach (var volume in service.Volumes)
-            {
-                if (volume.Source.Length >= 2)
-                    secrets.Add(volume.Source);
-                if (volume.Target.Length >= 2)
-                    secrets.Add(volume.Target);
+                foreach (var volume in service.Volumes)
+                {
+                    if (volume.Source.Length >= 2)
+                        secrets.Add(volume.Source);
+                    if (volume.Target.Length >= 2)
+                        secrets.Add(volume.Target);
+                }
             }
         }
 

@@ -57,7 +57,39 @@ public static class ComposeResourceNaming
 
     public static string Volume(string project, string volume) => $"{project}_{volume}";
 
+    public static string Network(string project, ComposeNetworkConfig network) =>
+        network.External ? network.RuntimeName : Network(project, network.Name);
+
+    public static string Volume(string project, ComposeVolumeConfig volume) =>
+        volume.External ? volume.RuntimeName : Volume(project, volume.Name);
+
     public static string DefaultContainer(string project, string service) => $"{project}_{service}";
+}
+
+/// <summary>
+/// A top-level Compose network declaration. External networks are referenced by their
+/// declared runtime name and are never created, prefixed, owned, or removed by Wincontainer.
+/// </summary>
+public sealed record ComposeNetworkConfig
+{
+    public required string Name { get; init; }
+    public bool External { get; init; }
+    public string? RuntimeNameOverride { get; init; }
+
+    public string RuntimeName => string.IsNullOrWhiteSpace(RuntimeNameOverride) ? Name : RuntimeNameOverride;
+}
+
+/// <summary>
+/// A top-level Compose volume declaration. External volumes are referenced by their
+/// declared runtime name and are never created, prefixed, owned, or removed by Wincontainer.
+/// </summary>
+public sealed record ComposeVolumeConfig
+{
+    public required string Name { get; init; }
+    public bool External { get; init; }
+    public string? RuntimeNameOverride { get; init; }
+
+    public string RuntimeName => string.IsNullOrWhiteSpace(RuntimeNameOverride) ? Name : RuntimeNameOverride;
 }
 
 public sealed record ComposeVolumeMount
@@ -75,6 +107,7 @@ public sealed record ComposeServiceConfig
     public string? ContainerName { get; init; }
     public IReadOnlyList<string> Ports { get; init; } = [];
     public IReadOnlyList<ComposeVolumeMount> Volumes { get; init; } = [];
+    public IReadOnlyList<string> Networks { get; init; } = [];
     public IReadOnlyDictionary<string, string> Environment { get; init; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
 }
@@ -84,6 +117,10 @@ public sealed record ComposeDesiredConfiguration
     public required string ProjectName { get; init; }
     public string? SourcePath { get; init; }
     public required IReadOnlyDictionary<string, ComposeServiceConfig> Services { get; init; }
+    public IReadOnlyDictionary<string, ComposeNetworkConfig> Networks { get; init; } =
+        new Dictionary<string, ComposeNetworkConfig>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, ComposeVolumeConfig> Volumes { get; init; } =
+        new Dictionary<string, ComposeVolumeConfig>(StringComparer.Ordinal);
     public string ConfigHash { get; init; } = string.Empty;
     public IReadOnlyList<ComposeReviewRow> ReviewRows { get; init; } = [];
 }

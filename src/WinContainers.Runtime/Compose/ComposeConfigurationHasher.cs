@@ -38,9 +38,26 @@ public static class ComposeConfigurationHasher
                         mode = volume.Mode,
                         named = volume.IsNamedVolume
                     }),
+                    networks = pair.Value.Networks,
                     environment = pair.Value.Environment
                         .OrderBy(entry => entry.Key, StringComparer.Ordinal)
                         .Select(entry => new { name = entry.Key, value = entry.Value })
+                }),
+            networks = desired.Networks.Values
+                .OrderBy(network => network.Name, StringComparer.Ordinal)
+                .Select(network => new
+                {
+                    name = network.Name,
+                    external = network.External,
+                    runtimeName = network.RuntimeNameOverride
+                }),
+            volumes = desired.Volumes.Values
+                .OrderBy(volume => volume.Name, StringComparer.Ordinal)
+                .Select(volume => new
+                {
+                    name = volume.Name,
+                    external = volume.External,
+                    runtimeName = volume.RuntimeNameOverride
                 })
         };
 

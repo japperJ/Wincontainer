@@ -185,6 +185,7 @@ public sealed class ComposeProjectStore
                     Mode = volume.Mode,
                     IsNamedVolume = volume.IsNamedVolume
                 }).ToList(),
+                Networks = service.Networks.ToList(),
                 ProtectedEnvironment = protectedEnvironment
             });
         }
@@ -195,6 +196,22 @@ public sealed class ComposeProjectStore
             SourcePath = desired.SourcePath,
             ConfigHash = desired.ConfigHash,
             Services = services,
+            Networks = desired.Networks.Values
+                .OrderBy(network => network.Name, StringComparer.Ordinal)
+                .Select(network => new DeclaredNetworkDocument
+                {
+                    Name = network.Name,
+                    External = network.External,
+                    RuntimeNameOverride = network.RuntimeNameOverride
+                }).ToList(),
+            Volumes = desired.Volumes.Values
+                .OrderBy(volume => volume.Name, StringComparer.Ordinal)
+                .Select(volume => new DeclaredVolumeDocument
+                {
+                    Name = volume.Name,
+                    External = volume.External,
+                    RuntimeNameOverride = volume.RuntimeNameOverride
+                }).ToList(),
             ReviewRows = desired.ReviewRows.Select(row => new RowDocument
             {
                 Service = row.Service,
@@ -259,7 +276,30 @@ public sealed class ComposeProjectStore
                     Mode = volume.Mode,
                     IsNamedVolume = volume.IsNamedVolume
                 }).ToList() ?? [],
+                Networks = service.Networks?.ToList() ?? [],
                 Environment = environment
+            };
+        }
+
+        var networks = new Dictionary<string, ComposeNetworkConfig>(StringComparer.Ordinal);
+        foreach (var network in document.Desired.Networks ?? [])
+        {
+            networks[network.Name] = new ComposeNetworkConfig
+            {
+                Name = network.Name,
+                External = network.External,
+                RuntimeNameOverride = network.RuntimeNameOverride
+            };
+        }
+
+        var volumes = new Dictionary<string, ComposeVolumeConfig>(StringComparer.Ordinal);
+        foreach (var volume in document.Desired.Volumes ?? [])
+        {
+            volumes[volume.Name] = new ComposeVolumeConfig
+            {
+                Name = volume.Name,
+                External = volume.External,
+                RuntimeNameOverride = volume.RuntimeNameOverride
             };
         }
 
@@ -269,6 +309,8 @@ public sealed class ComposeProjectStore
             SourcePath = document.Desired.SourcePath,
             ConfigHash = document.Desired.ConfigHash,
             Services = services,
+            Networks = networks,
+            Volumes = volumes,
             ReviewRows = document.Desired.ReviewRows?.Select(row => new ComposeReviewRow(
                 row.Service,
                 row.Setting,
@@ -366,7 +408,23 @@ public sealed class ComposeProjectStore
         public string? SourcePath { get; set; }
         public string ConfigHash { get; set; } = string.Empty;
         public List<ServiceDocument>? Services { get; set; } = [];
+        public List<DeclaredNetworkDocument>? Networks { get; set; } = [];
+        public List<DeclaredVolumeDocument>? Volumes { get; set; } = [];
         public List<RowDocument>? ReviewRows { get; set; } = [];
+    }
+
+    private sealed class DeclaredNetworkDocument
+    {
+        public string Name { get; set; } = string.Empty;
+        public bool External { get; set; }
+        public string? RuntimeNameOverride { get; set; }
+    }
+
+    private sealed class DeclaredVolumeDocument
+    {
+        public string Name { get; set; } = string.Empty;
+        public bool External { get; set; }
+        public string? RuntimeNameOverride { get; set; }
     }
 
     private sealed class ServiceDocument
@@ -376,6 +434,7 @@ public sealed class ComposeProjectStore
         public string? ContainerName { get; set; }
         public List<string>? Ports { get; set; } = [];
         public List<VolumeDocument>? Volumes { get; set; } = [];
+        public List<string>? Networks { get; set; } = [];
         public string? ProtectedEnvironment { get; set; }
     }
 
