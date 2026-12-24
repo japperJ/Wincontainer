@@ -163,7 +163,7 @@ public sealed class ComposeLifecycleTests : IDisposable
         spec.PidsLimit.Should().Be(64);
         spec.Healthcheck.Should().NotBeNull();
         spec.Network.Should().Be("demo_backend");
-        spec.NetworkAliases.Should().Equal("internal-api");
+        spec.NetworkAliases.Should().Equal("api", "internal-api");
         harness.Driver.NetworkConnections.Should().ContainSingle(call =>
             call.Network == "demo_frontend"
             && call.Container == "id-demo-api"
@@ -234,7 +234,8 @@ public sealed class ComposeLifecycleTests : IDisposable
         plan!.Entries.Should().ContainSingle(entry => entry.Action == ComposeServiceAction.Restart);
         JsonSerializer.Serialize(plan).Should().NotContain(SecretValue);
 
-        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Restart, reimported.Review.ReviewToken);
+        var restartReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Restart, Array.Empty<string>());
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Restart, restartReview!.ReviewToken);
 
         outcome.Success.Should().BeTrue(outcome.Message);
         ActionFor(outcome, "web").Should().Be("restarted");
@@ -375,14 +376,14 @@ public sealed class ComposeLifecycleTests : IDisposable
         harness.Driver.MutatingCalls.Should().BeEmpty();
         harness.Driver.ContainerNames.Should().Contain("demo-web");
 
-        var stopReview = await harness.Service.ReviewAsync("demo");
+        var stopReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Stop, Array.Empty<string>());
         stopReview.Should().NotBeNull();
         var stop = await harness.Service.ApplyAsync("demo", ComposeOperation.Stop, stopReview!.ReviewToken);
         stop.Success.Should().BeTrue(stop.Message);
         ActionFor(stop, "web").Should().Be("stopped");
         harness.Driver.StoppedContainers.Should().Contain("id-demo-web");
 
-        var downReview = await harness.Service.ReviewAsync("demo");
+        var downReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
         var down = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, downReview!.ReviewToken);
         down.Success.Should().BeTrue(down.Message);
         harness.Driver.RemovedContainers.Should().Contain("id-demo-web");
@@ -557,6 +558,273 @@ public sealed class ComposeLifecycleTests : IDisposable
             call.Id == "id-demo-web" && call.Signal == "SIGINT" && call.Timeout == 2);
     }
 
+    [Fact]
+    public async Task ApplyUp_ConcurrentUpAndRemove_AreSerializedByProjectGate()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(
+            new ComposeImportRequest(BuildYaml(("web", "nginx:alpine", "demo-web", "value"))));
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Driver.BeforeRun = async spec =>
+        {
+            if (string.Equals(spec.Name, "demo-web", StringComparison.Ordinal))
+            {
+                entered.TrySetResult(true);
+                await release.Task;
+            }
+        };
+
+        var upTask = harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var removeTask = harness.Service.RemoveAsync("demo");
+        await Task.Delay(50);
+        removeTask.IsCompleted.Should().BeFalse();
+
+        release.TrySetResult(true);
+        var up = await upTask;
+        up.Success.Should().BeTrue(up.Message);
+        var remove = await removeTask;
+        remove.Success.Should().BeTrue(remove.Message);
+        harness.Driver.RemovedContainers.Should().Contain("id-demo-web");
+        harness.Store.Get("demo").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ApplyUp_WithProfiles_PreservesInactiveProfiledContainersAndSnapshots()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: profiled
+            services:
+              web:
+                image: nginx:alpine
+              debug:
+                image: busybox
+                profiles: [debug]
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var defaultUp = await harness.Service.ApplyAsync("profiled", ComposeOperation.Up, imported.Review.ReviewToken);
+        defaultUp.Success.Should().BeTrue(defaultUp.Message);
+
+        var debugReview = await harness.Service.ReviewAsync("profiled", new[] { "debug" });
+        var debugUp = await harness.Service.ApplyAsync(
+            "profiled",
+            ComposeOperation.Up,
+            debugReview!.ReviewToken,
+            new[] { "debug" });
+        debugUp.Success.Should().BeTrue(debugUp.Message);
+        var debugSnapshot = harness.Store.Get("profiled")!.Applied!.Services["debug"];
+
+        harness.Driver.ClearCalls();
+        var nextReview = await harness.Service.ReviewAsync("profiled");
+        nextReview!.Plan!.Entries.Should().NotContain(entry => entry.Service == "debug");
+        var defaultAgain = await harness.Service.ApplyAsync("profiled", ComposeOperation.Up, nextReview.ReviewToken);
+        defaultAgain.Success.Should().BeTrue(defaultAgain.Message);
+        ActionFor(defaultAgain, "web").Should().Be("kept");
+        harness.Driver.RemovedContainers.Should().BeEmpty();
+        harness.Driver.ContainerNames.Should().Contain("profiled_debug");
+        var stored = harness.Store.Get("profiled")!;
+        stored.Applied!.Services.Should().ContainKey("debug");
+        stored.Applied.Services["debug"].Fingerprint.Should().Be(debugSnapshot.Fingerprint);
+        stored.Applied.Services["debug"].ContainerId.Should().Be(debugSnapshot.ContainerId);
+    }
+
+    [Fact]
+    public async Task ApplyUp_PartialFailure_PersistsSuccessfulSnapshotsAndCreatedResources()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: demo
+            services:
+              a:
+                image: nginx:alpine
+                volumes:
+                  - data:/data
+              b:
+                image: busybox
+            volumes:
+              data: {}
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        harness.Driver.RunErrorForContainerName = "demo_b";
+
+        var failed = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        failed.Success.Should().BeFalse();
+        failed.RetainedResources.Should().Contain("container:demo_a");
+        var partial = harness.Store.Get("demo")!.Applied;
+        partial.Should().NotBeNull();
+        partial!.Services.Should().ContainKey("a");
+        partial.Services.Should().NotContainKey("b");
+        partial.CreatedNetworks.Should().Contain("demo_default");
+        partial.CreatedVolumes.Should().Contain("demo_data");
+
+        harness.Driver.RunErrorForContainerName = null;
+        harness.Driver.ClearCalls();
+        var retryReview = await harness.Service.ReviewAsync("demo");
+        var retried = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, retryReview!.ReviewToken);
+        retried.Success.Should().BeTrue(retried.Message);
+        ActionFor(retried, "a").Should().Be("kept");
+        ActionFor(retried, "b").Should().Be("created");
+        harness.Driver.NetworkCreates.Should().BeEmpty();
+        harness.Driver.VolumeCreates.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyUp_Cancellation_PersistsSuccessfulSnapshotsAndCreatedResources()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: demo
+            services:
+              a:
+                image: nginx:alpine
+                volumes:
+                  - data:/data
+              b:
+                image: busybox
+            volumes:
+              data: {}
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        harness.Driver.BeforeRun = spec =>
+            string.Equals(spec.Name, "demo_b", StringComparison.Ordinal)
+                ? throw new OperationCanceledException()
+                : Task.CompletedTask;
+
+        var act = () => harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        await act.Should().ThrowAsync<OperationCanceledException>();
+
+        var partial = harness.Store.Get("demo")!.Applied;
+        partial.Should().NotBeNull();
+        partial!.Services.Should().ContainKey("a");
+        partial.CreatedNetworks.Should().Contain("demo_default");
+        partial.CreatedVolumes.Should().Contain("demo_data");
+    }
+
+    [Fact]
+    public async Task ApplyUp_UnrelatedServiceEdit_RetainsStagingReferencedByKeptService()
+    {
+        var harness = new Harness(_directory);
+        const string configContent = "staging-retention-sentinel";
+        string BuildYamlForWorker(string value) => $$"""
+            name: stagingkeep
+            configs:
+              cfg:
+                content: {{configContent}}
+            services:
+              web:
+                image: nginx:alpine
+                configs:
+                  - cfg
+              worker:
+                image: busybox
+                environment:
+                  VALUE: {{value}}
+            """;
+        var firstImport = await harness.Service.ImportAsync(new ComposeImportRequest(BuildYamlForWorker("one")));
+        var firstUp = await harness.Service.ApplyAsync("stagingkeep", ComposeOperation.Up, firstImport.Review.ReviewToken);
+        firstUp.Success.Should().BeTrue(firstUp.Message);
+        var webRun = harness.Driver.RunSpecs.Single(spec => spec.Name == "stagingkeep_web");
+        var mount = webRun.Volumes.Single(volume => volume.EndsWith(":/cfg:ro", StringComparison.Ordinal));
+        var firstStaged = mount[..^":/cfg:ro".Length];
+        File.Exists(firstStaged).Should().BeTrue();
+        File.ReadAllText(firstStaged).Should().Be(configContent);
+
+        var secondImport = await harness.Service.ImportAsync(new ComposeImportRequest(BuildYamlForWorker("two")));
+        secondImport.Project.ConfigHash.Should().NotBe(firstImport.Project.ConfigHash);
+        var secondUp = await harness.Service.ApplyAsync("stagingkeep", ComposeOperation.Up, secondImport.Review.ReviewToken);
+
+        secondUp.Success.Should().BeTrue(secondUp.Message);
+        ActionFor(secondUp, "web").Should().Be("kept");
+        File.Exists(firstStaged).Should().BeTrue();
+        File.ReadAllText(firstStaged).Should().Be(configContent);
+        Directory.Exists(Path.GetDirectoryName(firstStaged)!).Should().BeTrue();
+
+        var downReview = await harness.Service.ReviewAsync("stagingkeep", ComposeOperation.Down, Array.Empty<string>());
+        var down = await harness.Service.ApplyAsync("stagingkeep", ComposeOperation.Down, downReview!.ReviewToken);
+        down.Success.Should().BeTrue(down.Message);
+        Directory.Exists(Path.Combine(_directory, "compose-staging", "stagingkeep")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ApplyUp_IncludesImplicitServiceNameAliasOnEveryNetwork()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: aliasdemo
+            services:
+              db:
+                image: postgres:16
+                container_name: aliasdemo-db
+              api:
+                image: nginx:alpine
+                container_name: aliasdemo-api
+                networks:
+                  - frontend
+                  - backend
+            networks:
+              frontend: {}
+              backend: {}
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var up = await harness.Service.ApplyAsync("aliasdemo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        up.Success.Should().BeTrue(up.Message);
+        var dbRun = harness.Driver.RunSpecs.Single(spec => spec.Name == "aliasdemo-db");
+        var apiRun = harness.Driver.RunSpecs.Single(spec => spec.Name == "aliasdemo-api");
+        dbRun.NetworkAliases.Should().Equal("db");
+        apiRun.NetworkAliases.Should().Equal("api");
+        apiRun.Network.Should().Be("aliasdemo_backend");
+        harness.Driver.NetworkConnections.Should().ContainSingle(call =>
+            call.Network == "aliasdemo_frontend"
+            && call.Aliases.SequenceEqual(new[] { "api" }));
+    }
+
+    [Fact]
+    public async Task ApplyStop_WithZeroGracePeriod_PropagatesZeroToRunAndStop()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: zero
+            services:
+              web:
+                image: nginx:alpine
+                container_name: zero-web
+                stop_signal: SIGTERM
+                stop_grace_period: 0s
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var up = await harness.Service.ApplyAsync("zero", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        var spec = harness.Driver.RunSpecs.Should().ContainSingle().Subject;
+        spec.StopSignal.Should().Be("SIGTERM");
+        spec.StopTimeoutSeconds.Should().Be(0);
+
+        harness.Driver.ClearCalls();
+        var review = await harness.Service.ReviewAsync("zero", ComposeOperation.Stop, Array.Empty<string>());
+        var stop = await harness.Service.ApplyAsync("zero", ComposeOperation.Stop, review!.ReviewToken);
+        stop.Success.Should().BeTrue(stop.Message);
+        harness.Driver.StopOptions.Should().ContainSingle(call =>
+            call.Id == "id-zero-web" && call.Signal == "SIGTERM" && call.Timeout == 0);
+    }
+
+    [Fact]
+    public async Task ApplyUp_TokenForDifferentOperation_IsRefusedWithoutMutation()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(
+            new ComposeImportRequest(BuildYaml(("web", "nginx:alpine", "demo-web", "value"))));
+
+        var down = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, imported.Review.ReviewToken);
+
+        down.Success.Should().BeFalse();
+        down.FailureReason.Should().Be("token_operation_mismatch");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Store.Get("demo")!.Applied.Should().BeNull();
+    }
+
     private static string BuildYaml(params (string Service, string Image, string ContainerName, string EnvValue)[] services)
     {
         var builder = new StringBuilder("name: demo\nservices:\n");
@@ -658,6 +926,7 @@ public sealed class ComposeLifecycleTests : IDisposable
         public Dictionary<string, string> ImageIdentities { get; } = new(StringComparer.Ordinal);
         public string? RunError { get; set; }
         public string? RunErrorForContainerName { get; set; }
+        public Func<ContainerRunSpec, Task>? BeforeRun { get; set; }
         public string? PullError { get; set; }
         public string? RestartError { get; set; }
         public string? AddHostEntryError { get; set; }
@@ -908,17 +1177,19 @@ public sealed class ComposeLifecycleTests : IDisposable
                 Command = command
             }, ct);
 
-        public Task<string> RunContainerAsync(ContainerRunSpec spec, CancellationToken ct)
+        public async Task<string> RunContainerAsync(ContainerRunSpec spec, CancellationToken ct)
         {
             AllCalls.Add("run");
             MutatingCalls.Add($"run {spec.Image}");
+            if (BeforeRun is not null)
+                await BeforeRun(spec);
             RunSpecs.Add(spec);
             if (RunError is not null)
-                return Task.FromResult(RunError);
+                return RunError;
             if (RunErrorForContainerName is not null
                 && string.Equals(spec.Name, RunErrorForContainerName, StringComparison.Ordinal))
             {
-                return Task.FromResult("wslc error (1): simulated run failure");
+                return "wslc error (1): simulated run failure";
             }
 
             var id = $"id-{spec.Name ?? spec.Image}".Replace(':', '-');
@@ -929,7 +1200,7 @@ public sealed class ComposeLifecycleTests : IDisposable
                 Image = spec.Image,
                 Labels = spec.Labels
             });
-            return Task.FromResult(id);
+            return id;
         }
 
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult("ok");

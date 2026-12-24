@@ -122,17 +122,30 @@ public sealed class ComposeSecretConfigStager
     /// Reports a retained candidate honestly when any stale session could not be removed.
     /// </summary>
     public IReadOnlyList<string> CleanupStaleSessions(string projectName, string currentConfigHash)
+        => CleanupStaleSessions(projectName, [currentConfigHash]);
+
+    /// <summary>
+    /// Deletes staging sessions for a project unless at least one live Applied Snapshot still
+    /// references their configuration hash. Reports a retained candidate honestly when any
+    /// stale session could not be removed.
+    /// </summary>
+    public IReadOnlyList<string> CleanupStaleSessions(
+        string projectName,
+        IEnumerable<string> retainedConfigHashes)
     {
         var projectDirectory = SafeChildDirectory(projectName);
         if (!Directory.Exists(projectDirectory))
             return [];
 
-        var currentDirectoryName = SafeDisplayName(currentConfigHash);
+        var retainedNames = retainedConfigHashes
+            .Where(hash => !string.IsNullOrWhiteSpace(hash))
+            .Select(SafeDisplayName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         try
         {
             foreach (var session in Directory.EnumerateDirectories(projectDirectory).ToList())
             {
-                if (string.Equals(Path.GetFileName(session), currentDirectoryName, StringComparison.OrdinalIgnoreCase))
+                if (retainedNames.Contains(Path.GetFileName(session)))
                     continue;
                 DeleteDirectoryTree(session);
             }

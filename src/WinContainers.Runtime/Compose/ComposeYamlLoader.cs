@@ -83,6 +83,8 @@ internal static class ComposeYamlLoader
             switch (node)
             {
                 case YamlScalarNode scalar:
+                    if (IsNullScalar(scalar))
+                        return null;
                     return ComposeInterpolation.Interpolate(scalar.Value ?? string.Empty, lookup);
 
                 case YamlSequenceNode sequence:
@@ -173,6 +175,23 @@ internal static class ComposeYamlLoader
         }
 
         throw new ComposeParseException("YAML merge key '<<' must reference a mapping or list of mappings.");
+    }
+
+    private static bool IsNullScalar(YamlScalarNode scalar)
+    {
+        if (!scalar.Tag.IsEmpty && !scalar.Tag.IsNonSpecific
+            && string.Equals(scalar.Tag.Value, "tag:yaml.org,2002:null", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (scalar.Style != ScalarStyle.Plain)
+            return false;
+
+        var value = scalar.Value;
+        return string.IsNullOrEmpty(value)
+            || value == "~"
+            || string.Equals(value, "null", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string ReadKey(YamlNode node)

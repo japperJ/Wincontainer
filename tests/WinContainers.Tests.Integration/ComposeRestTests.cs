@@ -107,7 +107,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             statusDoc.RootElement.GetProperty("services")[0].GetProperty("service").GetString().Should().Be("web");
             statusDoc.RootElement.GetProperty("services")[0].GetProperty("state").GetString().Should().Be("running");
 
-            using var reviewResponse = await client.PostAsync("/api/compose/projects/demo/review", null);
+            using var reviewResponse = await client.PostAsync("/api/compose/projects/demo/review?operation=Down", null);
             reviewResponse.StatusCode.Should().Be(HttpStatusCode.OK);
             var reviewBody = await reviewResponse.Content.ReadAsStringAsync();
             reviewBody.Should().NotContain(SecretValue);
@@ -179,7 +179,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             using var invalidPlanResponse = await client.GetAsync("/api/compose/projects/demo/plan?operation=Explode");
             invalidPlanResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
 
-            using var restartReviewResponse = await client.PostAsync("/api/compose/projects/demo/review", null);
+            using var restartReviewResponse = await client.PostAsync("/api/compose/projects/demo/review?operation=Restart", null);
             using var restartReviewDoc = JsonDocument.Parse(await restartReviewResponse.Content.ReadAsStringAsync());
             var restartToken = restartReviewDoc.RootElement.GetProperty("reviewToken").GetString();
             using var restartResponse = await client.PostAsJsonAsync(
@@ -191,7 +191,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             restartDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(restartBody);
             driver.RestartedContainers.Should().Contain("id-demo-web");
 
-            using var stopReviewResponse = await client.PostAsync("/api/compose/projects/demo/review", null);
+            using var stopReviewResponse = await client.PostAsync("/api/compose/projects/demo/review?operation=Stop", null);
             using var stopReviewDoc = JsonDocument.Parse(await stopReviewResponse.Content.ReadAsStringAsync());
             var stopToken = stopReviewDoc.RootElement.GetProperty("reviewToken").GetString();
             using var stopResponse = await client.PostAsJsonAsync(
@@ -475,6 +475,57 @@ public sealed class ComposeRestTests : ServiceHostTestBase
             var expiredBody = await expiredResponse.Content.ReadAsStringAsync();
             expiredBody.Should().Contain("token_expired");
             driver.MutatingCalls.Should().BeEmpty();
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ComposePut_WithConflictingYamlName_ShouldRejectBeforeSavingAndKeepRouteIdentity()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var originalHash = store.Get("demo")!.Desired.ConfigHash;
+
+            const string conflictingYaml = """
+                name: other
+                services:
+                  web:
+                    image: nginx:1.28
+                """;
+            using var conflictResponse = await client.PutAsJsonAsync(
+                "/api/compose/projects/demo",
+                new { yaml = conflictingYaml });
+            conflictResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            store.Get("other").Should().BeNull();
+            var unchanged = store.Get("demo")!;
+            unchanged.Desired.ProjectName.Should().Be("demo");
+            unchanged.Desired.ConfigHash.Should().Be(originalHash);
+
+            const string unnamedYaml = """
+                services:
+                  web:
+                    image: nginx:1.29
+                """;
+            using var updateResponse = await client.PutAsJsonAsync(
+                "/api/compose/projects/demo",
+                new { yaml = unnamedYaml });
+            updateResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var updateBody = await updateResponse.Content.ReadAsStringAsync();
+            using var updateDoc = JsonDocument.Parse(updateBody);
+            updateDoc.RootElement.GetProperty("project").GetProperty("projectName").GetString().Should().Be("demo");
+            store.Get("demo")!.Desired.Services["web"].Image.Should().Be("nginx:1.29");
+            store.Get("other").Should().BeNull();
         });
 
         if (Directory.Exists(tempDirectory))
@@ -920,7 +971,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
 
                 using var reviewResponse = await client.PostAsJsonAsync(
                     "/api/compose/projects/secretrest/review",
-                    new { });
+                    new { operation = "Down" });
                 reviewResponse.StatusCode.Should().Be(HttpStatusCode.OK);
                 var reviewBody = await reviewResponse.Content.ReadAsStringAsync();
                 foreach (var sentinel in sentinels)

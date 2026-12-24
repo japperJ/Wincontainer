@@ -328,7 +328,7 @@ public sealed class ComposeReconciliationPlannerTests
             service.ContainerName,
             AppliedAt)
         {
-            Fingerprint = fingerprint ?? ComposeConfigurationHasher.ComputeService(service),
+            Fingerprint = fingerprint ?? ComposeConfigurationHasher.ComputeService(service, Desired(service)),
             ImageIdentity = imageIdentity
         };
 

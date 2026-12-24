@@ -7,6 +7,13 @@ namespace WinContainers.Runtime.Compose;
 public sealed record ComposeParseOptions
 {
     public string? DefaultProjectName { get; init; }
+
+    /// <summary>
+    /// When set, a Compose file's explicit <c>name</c> must match this identity. Used when a
+    /// route or caller addresses an existing project by name.
+    /// </summary>
+    public string? ExpectedProjectName { get; init; }
+
     public string? SourcePath { get; init; }
     public string? ProjectDirectory { get; init; }
 

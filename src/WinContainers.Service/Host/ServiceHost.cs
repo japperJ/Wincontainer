@@ -506,7 +506,8 @@ public static class ServiceHost
                     {
                         Files = files,
                         MergeFiles = request.MergeFiles ?? [],
-                        Environment = request.Environment
+                        Environment = request.Environment,
+                        ExpectedProjectName = name
                     },
                     ct);
                 return Results.Ok(result);

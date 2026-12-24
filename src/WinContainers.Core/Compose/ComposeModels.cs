@@ -350,6 +350,9 @@ public sealed record ComposeReview(
 
     public IReadOnlyList<string> Profiles { get; init; } = [];
 
+    /// <summary>The lifecycle operation this review token authorizes.</summary>
+    public ComposeOperation Operation { get; init; } = ComposeOperation.Up;
+
     /// <summary>
     /// Reconciliation preview for the upcoming <c>up</c> operation produced by the same
     /// planner used during apply.
@@ -377,6 +380,12 @@ public sealed record ComposeImportRequest(string Yaml, string? Name = null, stri
 
     /// <summary>Explicit interpolation environment for deterministic/testing callers.</summary>
     public IReadOnlyDictionary<string, string?>? Environment { get; init; }
+
+    /// <summary>
+    /// Optional request-path identity. A conflicting explicit Compose <c>name</c> is rejected
+    /// instead of silently creating or overwriting a different project.
+    /// </summary>
+    public string? ExpectedProjectName { get; init; }
 }
 
 public sealed record ComposeImportResult(ComposeProjectSummary Project, ComposeReview Review);

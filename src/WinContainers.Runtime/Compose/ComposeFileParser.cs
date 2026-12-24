@@ -184,7 +184,7 @@ public static class ComposeFileParser
             throw new ComposeParseException("The Compose YAML is empty.");
 
         var diagnostics = new List<ComposeReviewRow>();
-        var projectName = ReadProjectName(merged, options.DefaultProjectName, sourcePath);
+        var projectName = ReadProjectName(merged, options.DefaultProjectName, sourcePath, options.ExpectedProjectName);
 
         if (!merged.TryGetValue("services", out var servicesNode)
             || servicesNode is not Dictionary<string, object?> servicesMapping
@@ -282,6 +282,8 @@ public static class ComposeFileParser
         foreach (var pair in definitions)
         {
             if (pair.Value is string)
+                continue;
+            if (pair.Value is null && key is "networks" or "volumes")
                 continue;
             if (pair.Value is not Dictionary<string, object?>)
                 throw new ComposeParseException($"The Compose file '{key}' definition '{pair.Key}' must be a mapping.");
@@ -745,7 +747,7 @@ public static class ComposeFileParser
         var ports = new List<string>();
         var volumes = new List<ComposeVolumeMount>();
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
-        var explicitEnvironment = new Dictionary<string, string>(StringComparer.Ordinal);
+        var explicitEnvironment = new Dictionary<string, string?>(StringComparer.Ordinal);
         var profiles = new List<string>();
         var envFiles = new List<string>();
         var envFileSpecs = new List<EnvFileSpec>();
@@ -783,7 +785,7 @@ public static class ComposeFileParser
                     ParsePorts(serviceName, pair.Value, ports, diagnostics);
                     break;
                 case "volumes":
-                    ParseVolumes(serviceName, pair.Value, volumes, diagnostics);
+                    ParseVolumes(serviceName, pair.Value, volumes, diagnostics, context);
                     break;
                 case "environment":
                     ParseEnvironment(serviceName, pair.Value, explicitEnvironment, context);
@@ -861,6 +863,8 @@ public static class ComposeFileParser
                     break;
                 case "stop_grace_period":
                     stopGracePeriod = RequireScalar(pair.Value, $"Service '{serviceName}' setting 'stop_grace_period'");
+                    if (!ComposeDuration.TryParse(stopGracePeriod, out _))
+                        throw new ComposeParseException($"Service '{serviceName}' stop_grace_period must be a valid non-negative duration.");
                     break;
                 case "stop_signal":
                     stopSignal = RequireScalar(pair.Value, $"Service '{serviceName}' setting 'stop_signal'");
@@ -907,7 +911,12 @@ public static class ComposeFileParser
         }
 
         foreach (var pair in explicitEnvironment)
-            environment[pair.Key] = pair.Value;
+        {
+            if (pair.Value is null)
+                environment.Remove(pair.Key);
+            else
+                environment[pair.Key] = pair.Value;
+        }
 
         if (envFileSpecs.Count > 0)
         {
@@ -1035,7 +1044,8 @@ public static class ComposeFileParser
         string serviceName,
         object? node,
         List<ComposeVolumeMount> volumes,
-        List<ComposeReviewRow> diagnostics)
+        List<ComposeReviewRow> diagnostics,
+        ParseContext context)
     {
         if (node is not List<object?> sequence)
             throw new ComposeParseException($"Service '{serviceName}' volumes must be a list.");
@@ -1166,23 +1176,36 @@ public static class ComposeFileParser
                             "Anonymous long-form volumes are not supported; declare a source."));
                     }
 
+                    var isNamed = !string.IsNullOrWhiteSpace(source)
+                        && !string.Equals(type, "bind", StringComparison.OrdinalIgnoreCase)
+                        && IsNamedVolumeSource(source);
+                    if (string.Equals(type, "bind", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrWhiteSpace(source))
+                    {
+                        source = ResolveBindSource(source, context);
+                    }
+                    else if (!isNamed && !string.IsNullOrWhiteSpace(source))
+                    {
+                        source = ResolveBindSource(source, context);
+                    }
+
                     volumes.Add(new ComposeVolumeMount
                     {
                         Source = source,
                         Target = target,
                         Mode = mode,
-                        IsNamedVolume = !string.IsNullOrWhiteSpace(source) && IsNamedVolumeSource(source)
+                        IsNamedVolume = isNamed
                     });
                 }
                 continue;
             }
 
             var value = RequireScalar(item, $"Service '{serviceName}' setting 'volumes'");
-            volumes.Add(ParseVolumeMount(serviceName, value));
+            volumes.Add(ParseVolumeMount(serviceName, value, context));
         }
     }
 
-    private static ComposeVolumeMount ParseVolumeMount(string serviceName, string value)
+    private static ComposeVolumeMount ParseVolumeMount(string serviceName, string value, ParseContext context)
     {
         if (string.IsNullOrWhiteSpace(value))
             throw new ComposeParseException($"Service '{serviceName}' has an empty volume entry.");
@@ -1195,14 +1218,31 @@ public static class ComposeFileParser
         var source = parts[0].Trim();
         var target = parts[1].Trim();
         var mode = parts.Count >= 3 && !string.IsNullOrWhiteSpace(parts[2]) ? parts[2].Trim() : null;
+        var isNamed = IsNamedVolumeSource(source);
+        if (!isNamed)
+            source = ResolveBindSource(source, context);
 
         return new ComposeVolumeMount
         {
             Source = source,
             Target = target,
             Mode = mode,
-            IsNamedVolume = IsNamedVolumeSource(source)
+            IsNamedVolume = isNamed
         };
+    }
+
+    private static string ResolveBindSource(string source, ParseContext context)
+    {
+        if (string.IsNullOrWhiteSpace(source)
+            || string.IsNullOrWhiteSpace(context.ProjectDirectory)
+            || Path.IsPathRooted(source)
+            || DrivePath.IsMatch(source)
+            || source.StartsWith('~'))
+        {
+            return source;
+        }
+
+        return ResolveRelativePath(source, context.ProjectDirectory);
     }
 
     private static string? ParseVolumeMode(Dictionary<string, object?> mapping)
@@ -1526,7 +1566,7 @@ public static class ComposeFileParser
     private static void ParseEnvironment(
         string serviceName,
         object? node,
-        Dictionary<string, string> environment,
+        Dictionary<string, string?> environment,
         ParseContext context)
     {
         if (node is Dictionary<string, object?> mapping)
@@ -1536,6 +1576,16 @@ public static class ComposeFileParser
                 var key = pair.Key;
                 if (string.IsNullOrWhiteSpace(key))
                     throw new ComposeParseException($"Service '{serviceName}' has an empty environment variable name.");
+                if (pair.Value is null)
+                {
+                    // YAML null (for example "API_TOKEN:") inherits the matching shell/.env
+                    // value, or removes any earlier env_file value when unresolved.
+                    environment[key] = context.Environment.TryGetValue(key, out var inherited) && inherited is not null
+                        ? inherited
+                        : null;
+                    continue;
+                }
+
                 environment[key] = RequireScalar(
                     pair.Value,
                     $"Service '{serviceName}' setting 'environment'");
@@ -1554,8 +1604,9 @@ public static class ComposeFileParser
                 {
                     if (string.IsNullOrWhiteSpace(entry))
                         throw new ComposeParseException($"Service '{serviceName}' has an empty environment variable name.");
-                    if (context.Environment.TryGetValue(entry, out var inherited) && inherited is not null)
-                        environment[entry] = inherited;
+                    environment[entry] = context.Environment.TryGetValue(entry, out var inherited) && inherited is not null
+                        ? inherited
+                        : null;
                     continue;
                 }
 
@@ -1917,23 +1968,48 @@ public static class ComposeFileParser
     private static string ReadProjectName(
         Dictionary<string, object?> root,
         string? defaultProjectName,
-        string? sourcePath)
+        string? sourcePath,
+        string? expectedProjectName)
     {
         if (root.TryGetValue("name", out var declaredNode))
         {
             var declared = RequireScalar(declaredNode, "Compose 'name'");
             if (!ValidProjectName.IsMatch(declared))
                 throw new ComposeParseException("Project name must contain only lowercase letters, digits, '-' and '_'.");
+            if (!string.IsNullOrWhiteSpace(expectedProjectName)
+                && !string.Equals(declared, expectedProjectName.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ComposeParseException(
+                    "The Compose file 'name' conflicts with the requested Compose Project identity.");
+            }
+
             return declared;
         }
 
-        var candidate = !string.IsNullOrWhiteSpace(defaultProjectName)
-            ? defaultProjectName
-            : !string.IsNullOrWhiteSpace(sourcePath)
-                ? Path.GetFileNameWithoutExtension(sourcePath)
-                : DefaultProjectName;
+        if (!string.IsNullOrWhiteSpace(expectedProjectName))
+            return NormalizeDefaultProjectName(expectedProjectName);
 
-        return NormalizeDefaultProjectName(candidate);
+        if (!string.IsNullOrWhiteSpace(defaultProjectName))
+            return NormalizeDefaultProjectName(defaultProjectName);
+
+        string? candidate = null;
+        if (!string.IsNullOrWhiteSpace(sourcePath))
+        {
+            try
+            {
+                var fullPath = Path.GetFullPath(sourcePath);
+                var directory = Path.GetDirectoryName(fullPath);
+                candidate = string.IsNullOrWhiteSpace(directory)
+                    ? null
+                    : Path.GetFileName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                candidate = null;
+            }
+        }
+
+        return NormalizeDefaultProjectName(string.IsNullOrWhiteSpace(candidate) ? DefaultProjectName : candidate);
     }
 
     private static string NormalizeDefaultProjectName(string candidate)
@@ -2051,30 +2127,38 @@ public static class ComposeFileParser
 
     private static ParseContext CreateContext(string? projectDirectory, ComposeParseOptions options)
     {
-        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(projectDirectory))
-        {
-            var dotenvPath = Path.Combine(projectDirectory, ".env");
-            if (File.Exists(dotenvPath))
-            {
-                foreach (var pair in LoadDotEnv(dotenvPath))
-                    environment[pair.Key] = pair.Value;
-            }
-        }
-
+        var shellEnvironment = new Dictionary<string, string?>(StringComparer.Ordinal);
         if (options.Environment is not null)
         {
             foreach (var pair in options.Environment)
-                environment[pair.Key] = pair.Value;
+                shellEnvironment[pair.Key] = pair.Value;
         }
         else
         {
             foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
             {
                 if (entry.Key is string key && entry.Value is string value)
-                    environment[key] = value;
+                    shellEnvironment[key] = value;
             }
         }
+
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
+        Dictionary<string, string?>? dotenv = null;
+        if (!string.IsNullOrWhiteSpace(projectDirectory))
+        {
+            var dotenvPath = Path.Combine(projectDirectory, ".env");
+            if (File.Exists(dotenvPath))
+                dotenv = LoadDotEnv(dotenvPath, shellEnvironment);
+        }
+
+        if (dotenv is not null)
+        {
+            foreach (var pair in dotenv)
+                environment[pair.Key] = pair.Value;
+        }
+
+        foreach (var pair in shellEnvironment)
+            environment[pair.Key] = pair.Value;
 
         return new ParseContext(
             projectDirectory,
@@ -2082,7 +2166,9 @@ public static class ComposeFileParser
             name => environment.TryGetValue(name, out var value) ? value : null);
     }
 
-    private static Dictionary<string, string?> LoadDotEnv(string fullPath)
+    private static Dictionary<string, string?> LoadDotEnv(
+        string fullPath,
+        IReadOnlyDictionary<string, string?>? shellEnvironment = null)
     {
         string content;
         try
@@ -2095,6 +2181,18 @@ public static class ComposeFileParser
         }
 
         var result = new Dictionary<string, string?>(StringComparer.Ordinal);
+        string? Lookup(string name)
+        {
+            if (shellEnvironment is not null
+                && shellEnvironment.TryGetValue(name, out var shellValue)
+                && shellValue is not null)
+            {
+                return shellValue;
+            }
+
+            return result.TryGetValue(name, out var previous) ? previous : null;
+        }
+
         using var reader = new StringReader(content);
         while (reader.ReadLine() is { } rawLine)
         {
@@ -2116,7 +2214,7 @@ public static class ComposeFileParser
 
             var key = line[..separator].Trim();
             ValidateEnvName(key);
-            var value = ParseEnvValue(line[(separator + 1)..], interpolateValues: false);
+            var value = ParseEnvValue(line[(separator + 1)..], interpolateValues: true, Lookup);
             result[key] = value;
         }
 
@@ -2159,7 +2257,9 @@ public static class ComposeFileParser
             var key = line[..separator].Trim();
             ValidateEnvName(key);
             var rawValue = line[(separator + 1)..];
-            result[key] = ParseEnvValue(rawValue, interpolateValues, context.Lookup);
+            result[key] = interpolateValues
+                ? ParseEnvValue(rawValue, interpolateValues: true, context.Lookup)
+                : rawValue;
         }
 
         return result;

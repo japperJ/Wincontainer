@@ -69,6 +69,12 @@ internal static class ComposeYamlMerger
                 continue;
             }
 
+            if (key == "env_file")
+            {
+                result[key] = MergeEnvFiles(baseValue, pair.Value);
+                continue;
+            }
+
             if (key == "depends_on")
             {
                 result[key] = MergeDependsOn(baseValue, pair.Value);
@@ -153,15 +159,61 @@ internal static class ComposeYamlMerger
         return result;
     }
 
+    private static object MergeEnvFiles(object? baseValue, object? overrideValue)
+    {
+        var combined = new List<object?>();
+        combined.AddRange(ToSequence(baseValue));
+        combined.AddRange(ToSequence(overrideValue));
+        return combined;
+    }
+
+    private static List<object?> ToSequence(object? value)
+    {
+        if (value is null)
+            return [];
+        if (value is List<object?> list)
+            return [.. list];
+        return [value];
+    }
+
     private static object MergeDependsOn(object? baseValue, object? overrideValue)
     {
-        if (baseValue is List<object?> baseList && overrideValue is List<object?> overrideList)
-            return UnionList(baseList, overrideList);
-
-        var merged = ToNullableKeyedMap(baseValue);
-        foreach (var pair in ToNullableKeyedMap(overrideValue))
+        var merged = ToDependencyMap(baseValue);
+        foreach (var pair in ToDependencyMap(overrideValue))
             merged[pair.Key] = pair.Value;
         return merged;
+    }
+
+    private static Dictionary<string, object?> ToDependencyMap(object? value)
+    {
+        var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (value is Dictionary<string, object?> map)
+        {
+            foreach (var pair in map)
+            {
+                result[pair.Key] = pair.Value ?? new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["condition"] = "service_started"
+                };
+            }
+            return result;
+        }
+
+        if (value is List<object?> list)
+        {
+            foreach (var item in list)
+            {
+                if (item is string entry && !string.IsNullOrWhiteSpace(entry))
+                {
+                    result[entry] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["condition"] = "service_started"
+                    };
+                }
+            }
+        }
+
+        return result;
     }
 
     private static Dictionary<string, object?> ToNullableKeyedMap(object? value)

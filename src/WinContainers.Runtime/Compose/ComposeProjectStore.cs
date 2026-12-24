@@ -54,7 +54,7 @@ public sealed class ComposeProjectStore
 
         lock (_gate)
         {
-            var store = ReadDocument() ?? new StoreDocument
+            var store = ReadDocument(forWrite: true) ?? new StoreDocument
             {
                 Format = FormatId,
                 Version = CurrentVersion,
@@ -112,7 +112,7 @@ public sealed class ComposeProjectStore
 
         lock (_gate)
         {
-            var store = ReadDocument();
+            var store = ReadDocument(forWrite: true);
             if (store is null)
                 return false;
 
@@ -128,7 +128,7 @@ public sealed class ComposeProjectStore
         }
     }
 
-    private StoreDocument? ReadDocument()
+    private StoreDocument? ReadDocument(bool forWrite = false)
     {
         var path = GetFilePath();
         if (!File.Exists(path))
@@ -139,22 +139,37 @@ public sealed class ComposeProjectStore
             var json = File.ReadAllText(path);
             var document = JsonSerializer.Deserialize<StoreDocument>(json, JsonOptions);
             if (document is null)
-                return null;
+                throw new InvalidDataException("The saved Compose Project store is empty or invalid.");
 
             if (!string.Equals(document.Format, FormatId, StringComparison.Ordinal)
                 || document.Version != CurrentVersion
                 || !string.Equals(document.Protection, _protector.ProtectionScheme, StringComparison.Ordinal))
             {
-                return null;
+                throw new InvalidDataException("The saved Compose Project store has an incompatible format or protection scheme.");
             }
 
             document.Projects ??= [];
+            if (forWrite)
+            {
+                // Verify protected fields can still be decrypted before overwriting the file;
+                // otherwise a save would silently discard projects this process cannot read.
+                foreach (var project in document.Projects)
+                    _ = ToProject(project);
+            }
+
             return document;
         }
-        catch
+        catch (Exception ex)
         {
-            // Fail closed: a corrupt or unusable store is never treated as empty for writes,
-            // but reads report no project instead of exposing unverified data.
+            if (forWrite)
+            {
+                throw new InvalidOperationException(
+                    "The saved Compose Project store could not be read; refusing to overwrite it.",
+                    ex);
+            }
+
+            // Fail closed for reads: a corrupt or unusable store reports no project instead of
+            // exposing unverified data.
             return null;
         }
     }

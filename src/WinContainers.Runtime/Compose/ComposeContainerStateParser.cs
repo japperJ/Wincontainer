@@ -9,7 +9,9 @@ internal sealed record ComposeContainerRuntimeState(
 {
     public bool IsRunning => string.Equals(Status, "running", StringComparison.OrdinalIgnoreCase);
     public bool IsHealthy => string.Equals(HealthStatus, "healthy", StringComparison.OrdinalIgnoreCase);
-    public bool CompletedSuccessfully => !IsRunning && ExitCode == 0;
+    public bool IsExited => string.Equals(Status, "exited", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Status, "completed", StringComparison.OrdinalIgnoreCase);
+    public bool CompletedSuccessfully => IsExited && ExitCode == 0;
 }
 
 internal static class ComposeContainerStateParser

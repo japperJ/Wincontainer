@@ -69,12 +69,8 @@ internal sealed record ComposePortBinding(
         }
         else if (parts.Length == 2)
         {
-            if (hostIp is not null)
-            {
-                error = "The port entry has an unexpected segment after the host address.";
-                return false;
-            }
-
+            // A bracketed IPv6 host address has already been consumed, leaving the normal
+            // published:target pair (for example "[::1]:8080:80").
             publishedText = parts[0];
             targetText = parts[1];
         }

@@ -69,14 +69,14 @@ public static class WslcCapabilityProbe
         if (networkConnectOk)
             supported.Add(WslcCapabilityNames.NetworkConnect);
 
-        if ((runHelpOk && HasFlag(runHelp, "--stop-signal"))
-            || (stopHelpOk && HasFlag(stopHelp, "--signal")))
+        if (runHelpOk && HasFlag(runHelp, "--stop-signal")
+            && stopHelpOk && HasFlag(stopHelp, "--signal"))
         {
             supported.Add(WslcCapabilityNames.StopSignal);
         }
 
-        if ((runHelpOk && HasFlag(runHelp, "--stop-timeout"))
-            || (stopHelpOk && HasFlag(stopHelp, "--time")))
+        if (runHelpOk && HasFlag(runHelp, "--stop-timeout")
+            && stopHelpOk && HasFlag(stopHelp, "--time"))
         {
             supported.Add(WslcCapabilityNames.StopTimeout);
         }

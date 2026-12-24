@@ -149,7 +149,21 @@ public static class ComposeConfigurationHasher
                 target = volume.Target,
                 mode = volume.Mode,
                 named = volume.IsNamedVolume,
-                tmpfs = volume.IsTmpfs
+                tmpfs = volume.IsTmpfs,
+                resolvedSource = volume.IsNamedVolume
+                    ? ResolveVolumeName(desired, volume.Source)
+                    : volume.Source,
+                definition = volume.IsNamedVolume
+                    && desired is not null
+                    && desired.Volumes.TryGetValue(volume.Source, out var volumeConfig)
+                    ? new
+                    {
+                        name = volumeConfig.Name,
+                        external = volumeConfig.External,
+                        runtimeNameOverride = volumeConfig.RuntimeNameOverride,
+                        runtimeName = volumeConfig.RuntimeName
+                    }
+                    : null
             }),
             environment = service.Environment
                 .OrderBy(entry => entry.Key, StringComparer.Ordinal)
@@ -183,8 +197,7 @@ public static class ComposeConfigurationHasher
                         : null
                 }),
             dependsOn = service.DependsOn.OrderBy(entry => entry.Key, StringComparer.Ordinal),
-            networks = service.Networks.OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                .Select(entry => new { name = entry.Key, aliases = entry.Value.Aliases }),
+            networks = BuildServiceNetworks(service, desired),
             healthcheck = service.Healthcheck,
             tmpfs = service.Tmpfs,
             dns = service.Dns,
@@ -201,6 +214,63 @@ public static class ComposeConfigurationHasher
 
         return Hash(canonical);
     }
+
+    private static IReadOnlyList<ServiceNetworkFingerprint> BuildServiceNetworks(
+        ComposeServiceConfig service,
+        ComposeDesiredConfiguration? desired)
+    {
+        IEnumerable<KeyValuePair<string, ComposeServiceNetwork>> memberships = service.Networks.Count == 0
+            ? [new KeyValuePair<string, ComposeServiceNetwork>(
+                ComposeResourceNaming.DefaultNetworkKey,
+                new ComposeServiceNetwork())]
+            : service.Networks.OrderBy(entry => entry.Key, StringComparer.Ordinal);
+
+        var fingerprints = new List<ServiceNetworkFingerprint>();
+        foreach (var entry in memberships)
+        {
+            var key = entry.Key;
+            ComposeNetworkConfig? definition = null;
+            if (desired is not null)
+                desired.Networks.TryGetValue(key, out definition);
+
+            string? resolvedName = null;
+            if (desired is not null)
+            {
+                resolvedName = definition is not null
+                    ? ComposeResourceNaming.Network(desired.ProjectName, definition)
+                    : string.Equals(key, ComposeResourceNaming.DefaultNetworkKey, StringComparison.Ordinal)
+                        ? ComposeResourceNaming.DefaultNetwork(desired.ProjectName)
+                        : ComposeResourceNaming.Network(desired.ProjectName, key);
+            }
+
+            fingerprints.Add(new ServiceNetworkFingerprint(
+                key,
+                entry.Value.Aliases.OrderBy(alias => alias, StringComparer.Ordinal).ToList(),
+                resolvedName,
+                definition?.External,
+                definition?.RuntimeNameOverride,
+                definition?.RuntimeName));
+        }
+
+        return fingerprints;
+    }
+
+    private static string ResolveVolumeName(ComposeDesiredConfiguration? desired, string source)
+    {
+        if (desired is null)
+            return source;
+        return desired.Volumes.TryGetValue(source, out var config)
+            ? ComposeResourceNaming.Volume(desired.ProjectName, config)
+            : ComposeResourceNaming.Volume(desired.ProjectName, source);
+    }
+
+    private sealed record ServiceNetworkFingerprint(
+        string Key,
+        IReadOnlyList<string> Aliases,
+        string? ResolvedRuntimeName,
+        bool? External,
+        string? RuntimeNameOverride,
+        string? DefinitionRuntimeName);
 
     private static string Hash(object canonical)
     {

@@ -372,7 +372,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
         var imported = await harness.Service.ImportAsync(new ComposeImportRequest(MinimalYaml));
         var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
         up.Success.Should().BeTrue(up.Message);
-        var downReview = await harness.Service.ReviewAsync("demo");
+        var downReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
         downReview.Should().NotBeNull();
 
         var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, downReview!.ReviewToken);
@@ -422,7 +422,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
         var imported = await harness.Service.ImportAsync(new ComposeImportRequest(MinimalYaml));
         var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
         up.Success.Should().BeTrue(up.Message);
-        var downReview = await harness.Service.ReviewAsync("demo");
+        var downReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
         var mutationsBefore = harness.Driver.MutatingCalls.Count;
         harness.Clock.Advance(TimeSpan.FromMinutes(10));
 
@@ -488,7 +488,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
         var harness = new Harness(_directory);
         var imported = await harness.Service.ImportAsync(new ComposeImportRequest(MinimalYaml));
         await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
-        var downReview = await harness.Service.ReviewAsync("demo");
+        var downReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
         var down = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, downReview!.ReviewToken);
         down.Success.Should().BeTrue(down.Message);
 
@@ -869,7 +869,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
         harness.Driver.RunSpecs.Should().HaveCount(2);
         File.ReadAllText(secretSource).Should().Be(fileSecretSentinel);
 
-        var downReview = await harness.Service.ReviewAsync("secretdemo");
+        var downReview = await harness.Service.ReviewAsync("secretdemo", ComposeOperation.Down, Array.Empty<string>());
         var down = await harness.Service.ApplyAsync("secretdemo", ComposeOperation.Down, downReview!.ReviewToken);
 
         down.Success.Should().BeTrue(down.Message);
@@ -977,7 +977,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
 
         using (var hold = new FileStream(stagedFile, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            var downReview = await harness.Service.ReviewAsync("cleanupfail");
+            var downReview = await harness.Service.ReviewAsync("cleanupfail", ComposeOperation.Down, Array.Empty<string>());
             var down = await harness.Service.ApplyAsync("cleanupfail", ComposeOperation.Down, downReview!.ReviewToken);
 
             down.Success.Should().BeFalse();
@@ -988,7 +988,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
             Directory.Exists(Path.Combine(_directory, "compose-staging", "cleanupfail")).Should().BeTrue();
         }
 
-        var retryReview = await harness.Service.ReviewAsync("cleanupfail");
+        var retryReview = await harness.Service.ReviewAsync("cleanupfail", ComposeOperation.Down, Array.Empty<string>());
         var retry = await harness.Service.ApplyAsync("cleanupfail", ComposeOperation.Down, retryReview!.ReviewToken);
 
         retry.Success.Should().BeTrue(retry.Message);
@@ -1078,7 +1078,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
         File.Exists(firstStaged).Should().BeFalse();
         Directory.Exists(Path.GetDirectoryName(firstStaged)!).Should().BeFalse();
 
-        var downReview = await harness.Service.ReviewAsync("rotation");
+        var downReview = await harness.Service.ReviewAsync("rotation", ComposeOperation.Down, Array.Empty<string>());
         var down = await harness.Service.ApplyAsync("rotation", ComposeOperation.Down, downReview!.ReviewToken);
         down.Success.Should().BeTrue(down.Message);
         Directory.Exists(Path.Combine(_directory, "compose-staging", "rotation")).Should().BeFalse();

@@ -321,6 +321,50 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
     }
 
     [Fact]
+    public async Task RemoveAndDown_NeverDeleteUnlabeledResourcesMerelyMatchingDesiredNames()
+    {
+        const string yaml = """
+            name: demo
+            services:
+              web:
+                image: nginx:alpine
+                container_name: demo-web
+                volumes:
+                  - data:/data
+            volumes:
+              data: {}
+            """;
+        var harness = new Harness(_directory);
+        harness.Driver.SeedNetwork("demo_default");
+        harness.Driver.SeedVolume("demo_data");
+        await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        var removeBeforeUp = await harness.Service.RemoveAsync("demo");
+        removeBeforeUp.Success.Should().BeTrue(removeBeforeUp.Message);
+        harness.Driver.RemovedNetworks.Should().BeEmpty();
+        harness.Driver.RemovedVolumes.Should().BeEmpty();
+        harness.Driver.RemainingNetworks.Should().Contain("demo_default");
+        harness.Driver.RemainingVolumes.Should().Contain("demo_data");
+
+        var reimported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, reimported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        harness.Driver.NetworkCreates.Should().BeEmpty();
+        harness.Driver.VolumeCreates.Should().BeEmpty();
+        var applied = harness.Store.Get("demo")!.Applied!;
+        applied.CreatedNetworks.Should().BeEmpty();
+        applied.CreatedVolumes.Should().BeEmpty();
+
+        var downReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
+        var down = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, downReview!.ReviewToken);
+        down.Success.Should().BeTrue(down.Message);
+        harness.Driver.RemovedNetworks.Should().BeEmpty();
+        harness.Driver.RemovedVolumes.Should().BeEmpty();
+        harness.Driver.RemainingNetworks.Should().Contain("demo_default");
+        harness.Driver.RemainingVolumes.Should().Contain("demo_data");
+    }
+
+    [Fact]
     public async Task GetStatus_DoesNotClaimUnownedContainerByExpectedName()
     {
         var harness = new Harness(_directory);

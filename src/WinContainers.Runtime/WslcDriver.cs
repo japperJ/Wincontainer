@@ -72,7 +72,20 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         RunAndCaptureAsync(WslcCommands.ContainerStop(id), DefaultTimeoutMs, ct);
 
     public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ContainerStop(id, signal, timeoutSeconds), DefaultTimeoutMs, ct);
+        RunAndCaptureAsync(
+            WslcCommands.ContainerStop(id, signal, timeoutSeconds),
+            ComputeStopProcessTimeoutMs(timeoutSeconds),
+            ct);
+
+    internal static int ComputeStopProcessTimeoutMs(int? requestedTimeoutSeconds)
+    {
+        if (requestedTimeoutSeconds is null or <= 0)
+            return DefaultTimeoutMs;
+
+        var requestedMs = Math.Max(0L, requestedTimeoutSeconds.Value) * 1000L;
+        var total = requestedMs + DefaultTimeoutMs;
+        return total >= int.MaxValue ? int.MaxValue : (int)total;
+    }
 
     public Task<string> RestartContainerAsync(string id, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.ContainerRestart(id), DefaultTimeoutMs, ct);

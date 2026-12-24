@@ -528,18 +528,7 @@ internal static class ComposeReviewPlanner
                     "network",
                     ComposeReviewOutcome.Supported,
                     $"Service will join external network '{networkName}' by its declared name; it is never created or removed."));
-                if (service.Networks.TryGetValue(networkKey, out var externalMembership)
-                    && externalMembership.Aliases.Count > 0)
-                {
-                    var aliasesSupported = capabilities.Supports(WslcCapabilityNames.NetworkAlias);
-                    rows.Add(new ComposeReviewRow(
-                        service.Name,
-                        "network_aliases",
-                        aliasesSupported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
-                        aliasesSupported
-                            ? $"Network aliases for '{networkName}' will be applied."
-                            : $"Network aliases for '{networkName}' require engine support for network aliases."));
-                }
+                AddNetworkAliasesRow(rows, service, capabilities, networkName);
                 continue;
             }
 
@@ -567,18 +556,7 @@ internal static class ComposeReviewPlanner
                 message = $"Service will join project network '{networkName}' ({status}); network labels are not supported by this engine, so ownership is tracked by name.";
             }
 
-            if (service.Networks.TryGetValue(networkKey, out var membership)
-                && membership.Aliases.Count > 0)
-            {
-                var aliasesSupported = capabilities.Supports(WslcCapabilityNames.NetworkAlias);
-                rows.Add(new ComposeReviewRow(
-                    service.Name,
-                    "network_aliases",
-                    aliasesSupported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
-                    aliasesSupported
-                        ? $"Network aliases for '{networkName}' will be applied."
-                        : $"Network aliases for '{networkName}' require engine support for network aliases."));
-            }
+            AddNetworkAliasesRow(rows, service, capabilities, networkName);
 
             rows.Add(new ComposeReviewRow(service.Name, "network", outcome, message));
         }
@@ -594,6 +572,24 @@ internal static class ComposeReviewPlanner
                     ? "Additional network memberships will be connected after the container starts."
                     : "Multiple network memberships require engine support for network connections."));
         }
+    }
+
+    private static void AddNetworkAliasesRow(
+        List<ComposeReviewRow> rows,
+        ComposeServiceConfig service,
+        WslcCapabilities capabilities,
+        string networkName)
+    {
+        // Compose always attaches the service name as a network alias, even when no explicit
+        // aliases were declared. Review must require the same capability the runtime emits.
+        var aliasesSupported = capabilities.Supports(WslcCapabilityNames.NetworkAlias);
+        rows.Add(new ComposeReviewRow(
+            service.Name,
+            "network_aliases",
+            aliasesSupported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+            aliasesSupported
+                ? $"Network aliases for '{networkName}' will be applied, including the service name '{service.Name}'."
+                : $"Network aliases for '{networkName}' require engine support for network aliases."));
     }
 
     private static void AddProjectionRows(

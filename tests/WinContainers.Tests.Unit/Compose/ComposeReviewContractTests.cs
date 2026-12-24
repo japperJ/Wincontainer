@@ -439,7 +439,7 @@ public sealed class ComposeReviewContractTests : IDisposable
         var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
         var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
         up.Success.Should().BeTrue(up.Message);
-        var downReview = await harness.Service.ReviewAsync("demo");
+        var downReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
         downReview.Should().NotBeNull();
         var mutationsBefore = harness.Driver.MutatingCalls.Count;
         harness.Driver.AddNetwork("external-network");
@@ -465,6 +465,31 @@ public sealed class ComposeReviewContractTests : IDisposable
         outcome.FailureReason.Should().Be("blocked_configuration");
         harness.Driver.MutatingCalls.Should().BeEmpty();
         harness.Store.Get("demo")!.Applied.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Review_MissingNetworkAliasCapability_BlocksServiceEvenWithoutExplicitAliases()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = MissingCapability(WslcCapabilityNames.NetworkAlias);
+        const string yaml = """
+            name: aliascap
+            services:
+              web:
+                image: nginx:alpine
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "network_aliases"
+            && row.Outcome == ComposeReviewOutcome.Blocked);
+        imported.Review.HasBlockers.Should().BeTrue();
+        var outcome = await harness.Service.ApplyAsync("aliascap", ComposeOperation.Up, imported.Review.ReviewToken);
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
     }
 
     [Fact]

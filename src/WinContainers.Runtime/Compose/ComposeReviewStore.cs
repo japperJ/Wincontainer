@@ -9,6 +9,7 @@ public enum ComposeReviewConsumeStatus
     NotFound,
     Expired,
     ProjectMismatch,
+    OperationMismatch,
     ConfigDrift,
     InventoryDrift,
     ImageDrift
@@ -31,7 +32,8 @@ public sealed record ComposeReviewCreateRequest(
     string InventoryFingerprint = "",
     string ImageFingerprint = "",
     IReadOnlyList<string>? Profiles = null,
-    ComposeReconciliationPlan? Plan = null);
+    ComposeReconciliationPlan? Plan = null,
+    ComposeOperation Operation = ComposeOperation.Up);
 
 public interface IComposeReviewStore
 {
@@ -51,7 +53,8 @@ public interface IComposeReviewStore
         string configHash,
         string? inventoryFingerprint = null,
         string? imageFingerprint = null,
-        IReadOnlyList<string>? profiles = null);
+        IReadOnlyList<string>? profiles = null,
+        ComposeOperation? operation = null);
 
     void Discard(string reviewToken);
 }
@@ -91,7 +94,8 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
                 InventoryFingerprint = request.InventoryFingerprint,
                 ImageFingerprint = request.ImageFingerprint,
                 Profiles = ComposeProfiles.NormalizeSelection(request.Profiles),
-                Plan = request.Plan
+                Plan = request.Plan,
+                Operation = request.Operation
             };
             _reviews[review.ReviewToken] = review;
             return review;
@@ -119,7 +123,8 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
         string configHash,
         string? inventoryFingerprint = null,
         string? imageFingerprint = null,
-        IReadOnlyList<string>? profiles = null)
+        IReadOnlyList<string>? profiles = null,
+        ComposeOperation? operation = null)
     {
         if (string.IsNullOrWhiteSpace(reviewToken))
             return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.NotFound, null);
@@ -135,6 +140,10 @@ public sealed class ComposeReviewStore(TimeProvider timeProvider) : IComposeRevi
 
             if (!string.Equals(review.ProjectName, projectName, StringComparison.Ordinal))
                 return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.ProjectMismatch, null);
+
+            var requestedOperation = operation ?? ComposeOperation.Up;
+            if (review.Operation != requestedOperation)
+                return new ComposeReviewConsumeResult(ComposeReviewConsumeStatus.OperationMismatch, null);
 
             if (!string.Equals(review.ConfigHash, configHash, StringComparison.Ordinal)
                 || !string.Equals(

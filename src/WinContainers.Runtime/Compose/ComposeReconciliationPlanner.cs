@@ -12,6 +12,13 @@ public sealed record ComposePlanContext
 {
     public required ComposeOperation Operation { get; init; }
     public required ComposeDesiredConfiguration Desired { get; init; }
+
+    /// <summary>
+    /// All service names declared in the full Compose file, including inactive profiled
+    /// services that are not part of the currently scoped Desired Configuration. These are
+    /// preserved rather than treated as orphans during a partial-profile <c>up</c>.
+    /// </summary>
+    public IReadOnlySet<string>? DeclaredServiceNames { get; init; }
     public ComposeAppliedSnapshot? Applied { get; init; }
     public IReadOnlyList<ContainerCardData> Containers { get; init; } = [];
     public IReadOnlyDictionary<string, ImageIdentityEvidence> ImageIdentities { get; init; } =
@@ -563,12 +570,17 @@ public static class ComposeReconciliationPlanner
     private static List<string> CollectOrphanServices(ComposePlanContext context)
     {
         var desiredNames = context.Desired.Services.Keys.ToHashSet(StringComparer.Ordinal);
+        var declaredNames = context.DeclaredServiceNames?.ToHashSet(StringComparer.Ordinal);
+        bool IsPreserved(string service) =>
+            desiredNames.Contains(service)
+            || (declaredNames is not null && declaredNames.Contains(service));
+
         var orphans = new HashSet<string>(StringComparer.Ordinal);
         if (context.Applied is not null)
         {
             foreach (var service in context.Applied.Services.Keys)
             {
-                if (!desiredNames.Contains(service))
+                if (!IsPreserved(service))
                     orphans.Add(service);
             }
         }
@@ -578,7 +590,7 @@ public static class ComposeReconciliationPlanner
             if (!IsOwnedByProject(container, context.Desired.ProjectName))
                 continue;
             var service = ResolveServiceName(container);
-            if (!string.IsNullOrWhiteSpace(service) && !desiredNames.Contains(service))
+            if (!string.IsNullOrWhiteSpace(service) && !IsPreserved(service))
                 orphans.Add(service);
         }
 
