@@ -141,6 +141,7 @@ public static class WslcCommands
             sb.Append($" --env {Quote(env)}");
         if (!string.IsNullOrWhiteSpace(spec.Network))
             sb.Append($" --network {Quote(spec.Network)}");
+        AppendHealthcheck(sb, spec.Healthcheck);
         AppendLabels(sb, spec.Labels);
         if (!string.IsNullOrWhiteSpace(spec.Entrypoint))
             sb.Append($" --entrypoint {Quote(spec.Entrypoint)}");
@@ -152,6 +153,31 @@ public static class WslcCommands
         }
 
         return sb.ToString();
+    }
+
+    private static void AppendHealthcheck(StringBuilder sb, ContainerHealthcheckSpec? healthcheck)
+    {
+        if (healthcheck is null)
+            return;
+        if (healthcheck.Disabled)
+        {
+            sb.Append(" --no-healthcheck");
+            return;
+        }
+
+        var command = healthcheck.Test.Count > 1
+            ? healthcheck.Test[1]
+            : healthcheck.Test.FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(command))
+            sb.Append($" --health-cmd {Quote(command)}");
+        if (!string.IsNullOrWhiteSpace(healthcheck.Interval))
+            sb.Append($" --health-interval {Quote(healthcheck.Interval)}");
+        if (!string.IsNullOrWhiteSpace(healthcheck.Timeout))
+            sb.Append($" --health-timeout {Quote(healthcheck.Timeout)}");
+        if (healthcheck.Retries is { } retries)
+            sb.Append($" --health-retries {retries}");
+        if (!string.IsNullOrWhiteSpace(healthcheck.StartPeriod))
+            sb.Append($" --health-start-period {Quote(healthcheck.StartPeriod)}");
     }
 
     private static void AppendLabels(StringBuilder sb, IReadOnlyDictionary<string, string>? labels)

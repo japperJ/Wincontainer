@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using WinContainers.Core;
 using WinContainers.Core.Compose;
 using WinContainers.Runtime.Models;
@@ -12,8 +14,15 @@ public sealed class ComposeProjectService(
     ComposeProjectStore store,
     IComposeReviewStore reviewStore,
     IWslcDriver driver,
-    TimeProvider timeProvider) : IComposeProjectService
+    TimeProvider timeProvider,
+    IComposeWaitScheduler? waitScheduler = null,
+    ComposeDependencyWaitOptions? dependencyWaitOptions = null) : IComposeProjectService
 {
+    private readonly IComposeWaitScheduler _waitScheduler =
+        waitScheduler ?? new TimeProviderComposeWaitScheduler(timeProvider);
+    private readonly ComposeDependencyWaitOptions _dependencyWaitOptions =
+        dependencyWaitOptions ?? new ComposeDependencyWaitOptions();
+
     public async Task<ComposeImportResult> ImportAsync(ComposeImportRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -555,6 +564,7 @@ public sealed class ComposeProjectService(
 
         var now = timeProvider.GetUtcNow();
         var snapshots = new Dictionary<string, ComposeAppliedServiceSnapshot>(StringComparer.Ordinal);
+        var containerIds = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var entry in plan.Entries)
         {
             if (entry.Action == ComposeServiceAction.Remove)
@@ -583,6 +593,36 @@ public sealed class ComposeProjectService(
 
             var service = desired.Services[entry.Service];
             var previousSnapshot = project.Applied?.Services.GetValueOrDefault(service.Name);
+            if (entry.Action is not ComposeServiceAction.Remove and not ComposeServiceAction.Blocked)
+            {
+                var dependencyWait = await WaitForDependenciesAsync(
+                    service,
+                    desired,
+                    containerIds,
+                    ct);
+                if (dependencyWait is not null)
+                {
+                    serviceOutcomes.Add(new ComposeServiceOutcome(
+                        service.Name,
+                        "wait",
+                        "failed",
+                        entry.ContainerId,
+                        dependencyWait));
+                    AddNotCreatedOutcomes(desired, serviceOutcomes);
+                    return new ComposeApplyOutcome
+                    {
+                        ProjectName = desired.ProjectName,
+                        Operation = ComposeOperation.Up,
+                        Success = false,
+                        FailureReason = "dependency_timeout",
+                        Message = dependencyWait,
+                        Services = serviceOutcomes,
+                        CreatedResources = createdResources.ToList(),
+                        RetainedResources = createdResources.ToList()
+                    };
+                }
+            }
+
             switch (entry.Action)
             {
                 case ComposeServiceAction.Keep:
@@ -593,6 +633,8 @@ public sealed class ComposeProjectService(
                         ? "running"
                         : "stopped";
                     serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "kept", state, entry.ContainerId));
+                    if (!string.IsNullOrWhiteSpace(entry.ContainerId))
+                        containerIds[service.Name] = entry.ContainerId;
                     snapshots[service.Name] = BuildSnapshot(
                         service,
                         entry.ContainerId,
@@ -634,6 +676,7 @@ public sealed class ComposeProjectService(
                     }
 
                     serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "started", "running", entry.ContainerId));
+                    containerIds[service.Name] = entry.ContainerId;
                     snapshots[service.Name] = BuildSnapshot(
                         service,
                         entry.ContainerId,
@@ -692,6 +735,8 @@ public sealed class ComposeProjectService(
 
                     var recreatedId = string.IsNullOrWhiteSpace(recreateResult) ? null : recreateResult.Trim();
                     serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "recreated", "created", recreatedId));
+                    if (!string.IsNullOrWhiteSpace(recreatedId))
+                        containerIds[service.Name] = recreatedId;
                     createdResources.Add($"container:{recreateSpec.Name}");
                     snapshots[service.Name] = BuildSnapshot(
                         service,
@@ -736,6 +781,8 @@ public sealed class ComposeProjectService(
 
                     var containerId = string.IsNullOrWhiteSpace(runResult) ? null : runResult.Trim();
                     serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "created", "created", containerId));
+                    if (!string.IsNullOrWhiteSpace(containerId))
+                        containerIds[service.Name] = containerId;
                     createdResources.Add($"container:{spec.Name}");
                     snapshots[service.Name] = BuildSnapshot(
                         service,
@@ -1188,6 +1235,185 @@ public sealed class ComposeProjectService(
         return identities;
     }
 
+    private async Task<string?> WaitForDependenciesAsync(
+        ComposeServiceConfig service,
+        ComposeDesiredConfiguration desired,
+        IReadOnlyDictionary<string, string> containerIds,
+        CancellationToken ct)
+    {
+        foreach (var dependency in service.DependsOn.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            if (!desired.Services.TryGetValue(dependency.Key, out var dependencyService))
+            {
+                return $"Service '{service.Name}' could not start because dependency '{dependency.Key}' is not available.";
+            }
+
+            if (!containerIds.TryGetValue(dependency.Key, out var containerId)
+                || string.IsNullOrWhiteSpace(containerId))
+            {
+                return $"Service '{service.Name}' could not start because dependency '{dependency.Key}' was not created.";
+            }
+
+            if (string.Equals(dependency.Value, "service_started", StringComparison.Ordinal))
+                continue;
+
+            var condition = dependency.Value;
+            var timeout = condition == "service_healthy"
+                ? DeriveHealthTimeout(dependencyService.Healthcheck)
+                : CapWait(_dependencyWaitOptions.MaximumWait);
+            var waitError = await WaitForConditionAsync(
+                service.Name,
+                dependency.Key,
+                containerId,
+                condition,
+                timeout,
+                ct);
+            if (waitError is not null)
+                return waitError;
+        }
+
+        return null;
+    }
+
+    private async Task<string?> WaitForConditionAsync(
+        string serviceName,
+        string dependencyName,
+        string containerId,
+        string condition,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        var deadline = timeProvider.GetUtcNow() + timeout;
+        var pollInterval = _dependencyWaitOptions.PollInterval > TimeSpan.Zero
+            ? _dependencyWaitOptions.PollInterval
+            : TimeSpan.FromMilliseconds(100);
+        var maxAttempts = Math.Max(2, (int)Math.Min(
+            int.MaxValue,
+            Math.Ceiling(timeout.TotalMilliseconds / pollInterval.TotalMilliseconds) + 2));
+
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var stateText = await driver.InspectContainerAsync(containerId, ct);
+            if (IsRuntimeError(stateText))
+            {
+                if (timeProvider.GetUtcNow() >= deadline)
+                    break;
+            }
+            else
+            {
+                var state = ComposeContainerStateParser.Parse(stateText);
+                if (condition == "service_healthy" && state.IsHealthy)
+                    return null;
+                if (condition == "service_completed_successfully" && state.CompletedSuccessfully)
+                    return null;
+
+                if (condition == "service_completed_successfully"
+                    && !state.IsRunning
+                    && state.ExitCode is not null
+                    && state.ExitCode != 0)
+                {
+                    return $"Service '{serviceName}' was not created because dependency '{dependencyName}' exited with code {state.ExitCode.Value}.";
+                }
+            }
+
+            var remaining = deadline - timeProvider.GetUtcNow();
+            if (remaining <= TimeSpan.Zero)
+                break;
+
+            await _waitScheduler.DelayAsync(
+                remaining < pollInterval ? remaining : pollInterval,
+                ct);
+        }
+
+        var conditionText = condition == "service_healthy" ? "healthy" : "exit 0";
+        return $"Service '{serviceName}' was not created because dependency '{dependencyName}' did not reach {conditionText} within {timeout.TotalSeconds:0.###} seconds.";
+    }
+
+    private TimeSpan DeriveHealthTimeout(ComposeHealthcheck? healthcheck)
+    {
+        var interval = ParseComposeDuration(healthcheck?.Interval, TimeSpan.FromSeconds(30));
+        var retries = Math.Max(0, healthcheck?.Retries ?? 3);
+        var startPeriod = ParseComposeDuration(healthcheck?.StartPeriod, TimeSpan.Zero);
+        var derived = startPeriod + Multiply(interval, retries) + _dependencyWaitOptions.FixedGrace;
+        return CapWait(derived);
+    }
+
+    private TimeSpan CapWait(TimeSpan value)
+    {
+        var maximum = _dependencyWaitOptions.MaximumWait > TimeSpan.Zero
+            ? _dependencyWaitOptions.MaximumWait
+            : ComposeDependencyWaitOptions.DefaultMaximumWait;
+        return value < maximum ? value : maximum;
+    }
+
+    private static TimeSpan Multiply(TimeSpan value, int multiplier)
+    {
+        try
+        {
+            return TimeSpan.FromTicks(checked(value.Ticks * (long)multiplier));
+        }
+        catch (OverflowException)
+        {
+            return TimeSpan.MaxValue;
+        }
+    }
+
+    private static TimeSpan ParseComposeDuration(string? value, TimeSpan fallback)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return fallback;
+        if (TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var parsed))
+            return parsed >= TimeSpan.Zero ? parsed : fallback;
+
+        var total = TimeSpan.Zero;
+        var position = 0;
+        foreach (Match match in Regex.Matches(value.Trim(), @"(?<number>[0-9]+(?:\.[0-9]+)?)(?<unit>ns|us|µs|ms|s|m|h)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            if (match.Index != position)
+                return fallback;
+            position += match.Length;
+            if (!double.TryParse(match.Groups["number"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+                return fallback;
+            var unit = match.Groups["unit"].Value.ToLowerInvariant();
+            var ticks = unit switch
+            {
+                "h" => number * TimeSpan.TicksPerHour,
+                "m" => number * TimeSpan.TicksPerMinute,
+                "s" => number * TimeSpan.TicksPerSecond,
+                "ms" => number * TimeSpan.TicksPerMillisecond,
+                "us" or "µs" => number * 10,
+                "ns" => number / 100,
+                _ => -1
+            };
+            if (ticks < 0 || ticks > TimeSpan.MaxValue.Ticks - total.Ticks)
+                return fallback;
+            total += TimeSpan.FromTicks((long)Math.Ceiling(ticks));
+        }
+
+        return position == value.Trim().Length && total >= TimeSpan.Zero ? total : fallback;
+    }
+
+    private static void AddNotCreatedOutcomes(
+        ComposeDesiredConfiguration desired,
+        List<ComposeServiceOutcome> serviceOutcomes)
+    {
+        var completed = serviceOutcomes
+            .Select(outcome => outcome.Service)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var service in desired.Services.Values.OrderBy(service => service.Name, StringComparer.Ordinal))
+        {
+            if (completed.Contains(service.Name))
+                continue;
+            serviceOutcomes.Add(new ComposeServiceOutcome(
+                service.Name,
+                "create",
+                "not_created",
+                null,
+                "Service was not created because an earlier dependency did not become ready."));
+        }
+    }
+
     private ComposeApplyOutcome FailRuntime(
         ComposeProject project,
         ComposeOperation operation,
@@ -1431,6 +1657,17 @@ public sealed class ComposeProjectService(
             Volumes = volumes,
             Environment = environment,
             Network = ResolveServiceNetworkName(desired, service),
+            Healthcheck = service.Healthcheck is { } healthcheck
+                ? new ContainerHealthcheckSpec
+                {
+                    Test = healthcheck.Test,
+                    Interval = healthcheck.Interval,
+                    Timeout = healthcheck.Timeout,
+                    Retries = healthcheck.Retries,
+                    StartPeriod = healthcheck.StartPeriod,
+                    Disabled = healthcheck.Disabled
+                }
+                : null,
             Labels = ComposeLabels.ForContainer(desired.ProjectName, service.Name, desired.ConfigHash)
         };
     }

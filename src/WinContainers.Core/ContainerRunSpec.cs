@@ -14,6 +14,18 @@ public sealed record ContainerRunSpec
     public string? Network { get; init; }
     public string? Entrypoint { get; init; }
     public string? Command { get; init; }
+    public ContainerHealthcheckSpec? Healthcheck { get; init; }
     public IReadOnlyDictionary<string, string> Labels { get; init; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
+}
+
+/// <summary>Typed healthcheck flags passed to the WSLC run command.</summary>
+public sealed record ContainerHealthcheckSpec
+{
+    public IReadOnlyList<string> Test { get; init; } = [];
+    public string? Interval { get; init; }
+    public string? Timeout { get; init; }
+    public int? Retries { get; init; }
+    public string? StartPeriod { get; init; }
+    public bool Disabled { get; init; }
 }

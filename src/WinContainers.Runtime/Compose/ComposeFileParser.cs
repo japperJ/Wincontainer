@@ -490,8 +490,8 @@ public static class ComposeFileParser
                     diagnostics.Add(new ComposeReviewRow(
                         serviceName,
                         "depends_on",
-                        ComposeReviewOutcome.Blocked,
-                        "Service dependencies are not supported yet."));
+                        ComposeReviewOutcome.Supported,
+                        $"{dependsOn.Count} service dependency(ies) will be started in dependency order."));
                     break;
                 case "networks":
                 {
@@ -520,8 +520,8 @@ public static class ComposeFileParser
                     diagnostics.Add(new ComposeReviewRow(
                         serviceName,
                         "healthcheck",
-                        ComposeReviewOutcome.Blocked,
-                        "Healthchecks are not supported yet."));
+                        ComposeReviewOutcome.Supported,
+                        "The declared healthcheck will be used for dependency health gating."));
                     break;
                 case "include":
                 case "extends":

@@ -32,6 +32,8 @@ public static class ComposeReconciliationPlanner
     public const string BlockedConfigurationCode = "blocked_configuration";
     public const string ContainerNameConflictCode = "container_name_conflict";
     public const string MissingImageCode = "missing_image";
+    public const string MissingDependencyCode = "missing_dependency";
+    public const string DependencyCycleCode = "dependency_cycle";
     public const string AppliedContainerMissingCode = "applied_container_missing";
     public const string RuntimeErrorCode = "runtime_error";
 
@@ -109,9 +111,11 @@ public static class ComposeReconciliationPlanner
             }
         }
 
+        var orderedServices = OrderByDependencies(desiredServices, issues, blockedReasons);
+
         // Duplicate desired container names are a whole-graph conflict.
         var desiredNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var service in desiredServices)
+        foreach (var service in orderedServices)
         {
             var intendedName = IntendedContainerName(desired.ProjectName, service);
             if (desiredNames.TryGetValue(intendedName, out var other))
@@ -127,7 +131,7 @@ public static class ComposeReconciliationPlanner
             }
         }
 
-        foreach (var service in desiredServices)
+        foreach (var service in orderedServices)
         {
             if (string.IsNullOrWhiteSpace(service.Image))
             {
@@ -148,7 +152,7 @@ public static class ComposeReconciliationPlanner
         }
 
         var entries = new List<ComposePlanEntry>();
-        foreach (var service in desiredServices)
+        foreach (var service in orderedServices)
         {
             var appliedService = applied?.Services.GetValueOrDefault(service.Name);
             var existing = FindOwnedContainer(context, service.Name, appliedService, service.ContainerName);
@@ -229,6 +233,88 @@ public static class ComposeReconciliationPlanner
         }
 
         return entries;
+    }
+
+    private static List<ComposeServiceConfig> OrderByDependencies(
+        IReadOnlyList<ComposeServiceConfig> services,
+        List<ComposePreflightIssue> issues,
+        Dictionary<string, string> blockedReasons)
+    {
+        var byName = services.ToDictionary(service => service.Name, StringComparer.Ordinal);
+        var ordered = new List<ComposeServiceConfig>(services.Count);
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var cycleReported = new HashSet<string>(StringComparer.Ordinal);
+
+        void Visit(string serviceName)
+        {
+            if (visited.Contains(serviceName))
+                return;
+            if (!byName.TryGetValue(serviceName, out var service))
+                return;
+            if (!visiting.Add(serviceName))
+            {
+                var message = $"Service dependency cycle includes '{serviceName}'.";
+                if (cycleReported.Add(serviceName))
+                {
+                    issues.Add(new ComposePreflightIssue(serviceName, DependencyCycleCode, message));
+                    blockedReasons.TryAdd(serviceName, message);
+                }
+
+                return;
+            }
+
+            foreach (var dependency in service.DependsOn.Keys.OrderBy(name => name, StringComparer.Ordinal))
+            {
+                if (!byName.ContainsKey(dependency))
+                {
+                    var message = $"Service dependency '{dependency}' is not defined.";
+                    issues.Add(new ComposePreflightIssue(service.Name, MissingDependencyCode, message));
+                    blockedReasons.TryAdd(service.Name, message);
+                    continue;
+                }
+
+                Visit(dependency);
+            }
+
+            visiting.Remove(serviceName);
+            visited.Add(serviceName);
+            ordered.Add(service);
+        }
+
+        foreach (var service in services.OrderBy(service => service.Name, StringComparer.Ordinal))
+            Visit(service.Name);
+
+        // A cycle can be discovered from a downstream node. Mark every member that still has a
+        // cycle edge so no service in the cyclic component is accidentally applied.
+        foreach (var service in services)
+        {
+            if (service.DependsOn.Keys.Any(dependency =>
+                    byName.ContainsKey(dependency)
+                    && HasDependencyPath(byName, dependency, service.Name)))
+            {
+                var message = "Service dependencies contain a cycle and cannot be started safely.";
+                blockedReasons.TryAdd(service.Name, message);
+                if (!issues.Any(issue => issue.Service == service.Name && issue.Code == DependencyCycleCode))
+                    issues.Add(new ComposePreflightIssue(service.Name, DependencyCycleCode, message));
+            }
+        }
+
+        return ordered;
+    }
+
+    private static bool HasDependencyPath(
+        IReadOnlyDictionary<string, ComposeServiceConfig> services,
+        string current,
+        string target,
+        HashSet<string>? seen = null)
+    {
+        if (string.Equals(current, target, StringComparison.Ordinal))
+            return true;
+        seen ??= new HashSet<string>(StringComparer.Ordinal);
+        if (!seen.Add(current) || !services.TryGetValue(current, out var service))
+            return false;
+        return service.DependsOn.Keys.Any(dependency => HasDependencyPath(services, dependency, target, seen));
     }
 
     private static List<ComposePlanEntry> BuildDownEntries(

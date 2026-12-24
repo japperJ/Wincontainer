@@ -85,13 +85,13 @@ public sealed class ComposeDiagnosticsTests
             && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "depends_on"
-            && row.Outcome == ComposeReviewOutcome.Blocked);
+            && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "networks"
             && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "healthcheck"
-            && row.Outcome == ComposeReviewOutcome.Blocked);
+            && row.Outcome == ComposeReviewOutcome.Supported);
 
         var rowsJson = System.Text.Json.JsonSerializer.Serialize(desired.ReviewRows);
         rowsJson.Should().NotContain(SecretValue);
