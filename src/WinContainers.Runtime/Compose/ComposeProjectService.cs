@@ -1212,7 +1212,10 @@ public sealed class ComposeProjectService(
                 container.Name));
         }
 
-        return new ComposeProjectStatus(desired.ProjectName, desired.ConfigHash, services);
+        return new ComposeProjectStatus(desired.ProjectName, desired.ConfigHash, services)
+        {
+            SourcePath = desired.SourcePath
+        };
     }
 
     private async Task<ComposeReconciliationPlan> BuildUpPlanAsync(

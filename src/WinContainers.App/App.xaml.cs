@@ -90,13 +90,14 @@ public partial class App : Application
 
         services.AddTransient<ShellViewModel>();
         services.AddTransient<DashboardViewModel>();
-        services.AddTransient<ContainersViewModel>();
+        services.AddSingleton<ContainersViewModel>();
         services.AddTransient<ContainerDetailViewModel>();
         services.AddTransient<ImagesViewModel>();
         services.AddTransient<SettingsViewModel>();
         services.AddTransient<TerminalViewModel>();
         services.AddSingleton<AiViewModel>();
         services.AddSingleton<QuickActionsViewModel>();
+        services.AddSingleton<StacksViewModel>();
         services.AddTransient<OverviewViewModel>();
         services.AddTransient<OnboardingViewModel>();
 

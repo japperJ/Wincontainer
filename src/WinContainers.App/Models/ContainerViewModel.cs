@@ -59,6 +59,8 @@ public sealed class ContainerViewModel : INotifyPropertyChanged
             if (Labels == null) return null;
             if (Labels.TryGetValue("com.docker.compose.project", out var project))
                 return project;
+            if (Labels.TryGetValue("wincontainer.compose.project", out var composeProject))
+                return composeProject;
             if (Labels.TryGetValue("com.wincontainers.project", out var wcProject))
                 return wcProject;
             return null;
