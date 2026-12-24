@@ -52,11 +52,11 @@ public sealed class ComposeFixturesTests
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "restart" && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>
-            row.Service == "web" && row.Setting == "depends_on" && row.Outcome == ComposeReviewOutcome.Blocked);
+            row.Service == "web" && row.Setting == "depends_on" && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "networks" && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>
-            row.Service == "web" && row.Setting == "healthcheck" && row.Outcome == ComposeReviewOutcome.Blocked);
+            row.Service == "web" && row.Setting == "healthcheck" && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "builder" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().NotContain(row =>

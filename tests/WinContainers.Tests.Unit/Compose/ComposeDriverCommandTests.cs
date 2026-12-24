@@ -84,6 +84,27 @@ public sealed class ComposeDriverCommandTests
     }
 
     [Fact]
+    public void WslcCommands_Run_ContainerRunSpec_ShouldEmitHealthcheckOptions()
+    {
+        var command = WslcCommands.Run(new ContainerRunSpec
+        {
+            Image = "postgres:16",
+            Healthcheck = new ContainerHealthcheckSpec
+            {
+                Test = ["CMD-SHELL", "pg_isready"],
+                Interval = "10s",
+                Timeout = "5s",
+                Retries = 3,
+                StartPeriod = "2s"
+            }
+        });
+
+        command.Should().Be(
+            "run --detach --health-cmd pg_isready --health-interval 10s --health-timeout 5s " +
+            "--health-retries 3 --health-start-period 2s postgres:16");
+    }
+
+    [Fact]
     public void WslcCommands_ContainerRestart_ShouldQuoteId()
     {
         WslcCommands.ContainerRestart("abc123").Should().Be("container restart abc123");
