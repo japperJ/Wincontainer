@@ -1051,6 +1051,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
         public Task<string> GetVersionAsync(CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
+
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => throw new NotSupportedException();

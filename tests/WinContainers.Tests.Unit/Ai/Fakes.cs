@@ -115,6 +115,7 @@ public class FakeDriver : IWslcDriver
 
     public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(Available);
     public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("1.0.0");
+    public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
     public virtual Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult(ContainersJson);
 
     public Task<string> StartContainerAsync(string id, CancellationToken ct)

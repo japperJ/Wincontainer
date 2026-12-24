@@ -7,6 +7,18 @@ public static class WslcCommands
 {
     public static string Version() => "--version";
 
+    public static string RunHelp() => "run --help";
+
+    public static string NetworkCreateHelp() => "network create --help";
+
+    public static string VolumeCreateHelp() => "volume create --help";
+
+    public static string NetworkConnectHelp() => "network connect --help";
+
+    public static string ContainerStopHelp() => "container stop --help";
+
+    public static string ImageBuildHelp() => "image build --help";
+
     public static string ContainerPs() => "container ps --all --format json";
 
     public static string ContainerStart(string id) => $"container start {Quote(id)}";

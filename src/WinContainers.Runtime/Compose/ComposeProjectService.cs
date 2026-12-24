@@ -376,15 +376,49 @@ public sealed class ComposeProjectService(
 
         var originalDesired = project.Desired;
         var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
+        var scopedForCap = ScopeDesired(originalDesired, selectedProfiles);
+        if (scopedForCap.Services.Count > ComposeReconciliationPlanner.MaxPlanEntries)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Up,
+                ComposeReconciliationPlanner.InstanceLimitExceededCode,
+                $"The plan would contain {scopedForCap.Services.Count} service instances, exceeding the maximum of {ComposeReconciliationPlanner.MaxPlanEntries}.");
+        }
+        var inventory = await CollectInventoryAsync(ct);
+        var capabilities = await ProbeCapabilitiesSafeAsync(ct);
         var consumed = reviewStore.Consume(
             reviewToken ?? string.Empty,
             originalDesired.ProjectName,
             originalDesired.ConfigHash,
+            inventory.InventoryFingerprint,
+            inventory.ImageFingerprint,
             selectedProfiles);
         if (!consumed.IsConsumed)
             return RefusalForConsumeStatus(projectName, ComposeOperation.Up, consumed.Status);
 
         var desired = ScopeDesired(originalDesired, selectedProfiles);
+
+        // Re-run the Compatibility Review planner against the same fresh evidence used for
+        // token validation. A capability or inventory regression must refuse before mutation.
+        var freshReviewPlan = ComposeReviewPlanner.Build(
+            originalDesired,
+            capabilities,
+            inventory,
+            selectedProfiles);
+        var hasCompatibilityBlocker = freshReviewPlan.Rows.Any(row =>
+            row.Outcome == ComposeReviewOutcome.Blocked
+            && (row.Setting != "container_name"
+                || (!row.Message.Contains("already used", StringComparison.Ordinal)
+                    && !row.Message.Contains("declared by more than one", StringComparison.Ordinal))));
+        if (hasCompatibilityBlocker)
+        {
+            return ComposeApplyOutcome.Refused(
+                projectName,
+                ComposeOperation.Up,
+                "blocked_configuration",
+                "The Compose Project has blocked settings and cannot be applied.");
+        }
 
         if (desired.ReviewRows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked))
         {
@@ -407,23 +441,11 @@ public sealed class ComposeProjectService(
         var createdResources = new List<string>();
         var serviceOutcomes = new List<ComposeServiceOutcome>();
 
-        var networksOutput = await driver.GetNetworksAsync(ct);
-        if (IsRuntimeError(networksOutput))
-            return FailRuntime(project, ComposeOperation.Up, networksOutput, createdResources, serviceOutcomes);
+        if (!inventory.Available)
+            return FailRuntime(project, ComposeOperation.Up, inventory.ErrorOutput, createdResources, serviceOutcomes);
 
-        var volumesOutput = await driver.GetVolumesAsync(ct);
-        if (IsRuntimeError(volumesOutput))
-            return FailRuntime(project, ComposeOperation.Up, volumesOutput, createdResources, serviceOutcomes);
-
-        var imagesOutput = await driver.GetImagesAsync(ct);
-        if (IsRuntimeError(imagesOutput))
-            return FailRuntime(project, ComposeOperation.Up, imagesOutput, createdResources, serviceOutcomes);
-        var images = WslcContainerParser.ParseImages(imagesOutput);
-
-        var containersOutput = await driver.GetContainersAsync(ct);
-        if (IsRuntimeError(containersOutput))
-            return FailRuntime(project, ComposeOperation.Up, containersOutput, createdResources, serviceOutcomes);
-        var containers = WslcContainerParser.ParseContainers(containersOutput);
+        var images = inventory.Images;
+        var containers = inventory.Containers;
 
         var identities = await ResolveImageIdentitiesAsync(desired, ct);
         var plan = ComposeReconciliationPlanner.Build(new ComposePlanContext
@@ -436,6 +458,16 @@ public sealed class ComposeProjectService(
         });
         if (!plan.CanApply)
         {
+            var nameConflict = plan.PreflightIssues.FirstOrDefault(issue =>
+                string.Equals(issue.Code, ComposeReconciliationPlanner.ContainerNameConflictCode, StringComparison.Ordinal));
+            if (project.Applied is null && nameConflict is not null)
+            {
+                return ComposeApplyOutcome.Refused(
+                    projectName,
+                    ComposeOperation.Up,
+                    ComposeReconciliationPlanner.ContainerNameConflictCode,
+                    nameConflict.Message);
+            }
             return PreflightRefusal(projectName, ComposeOperation.Up, plan);
         }
 
@@ -465,7 +497,7 @@ public sealed class ComposeProjectService(
             }
         }
 
-        var existingNetworks = WslcResourceParser.ParseNetworks(networksOutput)
+        var existingNetworks = inventory.Networks
             .Select(network => network.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var createdNetworkNames = new List<string>();
@@ -481,14 +513,16 @@ public sealed class ComposeProjectService(
             var networkName = ResolveNetworkName(desired, networkKey);
             if (existingNetworks.Contains(networkName))
                 continue;
-            var networkResult = await driver.CreateNetworkAsync(networkName, ComposeLabels.ForNetwork(desired.ProjectName), ct);
+            var networkResult = capabilities.Supports(WslcCapabilityNames.NetworkLabels)
+                ? await driver.CreateNetworkAsync(networkName, ComposeLabels.ForNetwork(desired.ProjectName), ct)
+                : await driver.CreateNetworkAsync(networkName, ct);
             if (IsRuntimeError(networkResult))
                 return FailRuntime(project, ComposeOperation.Up, networkResult, createdResources, serviceOutcomes);
             createdResources.Add($"network:{networkName}");
             createdNetworkNames.Add(networkName);
         }
 
-        var existingVolumes = WslcResourceParser.ParseVolumes(volumesOutput)
+        var existingVolumes = inventory.Volumes
             .Select(volume => volume.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var namedVolumeSources = desired.Services.Values
@@ -507,10 +541,12 @@ public sealed class ComposeProjectService(
             if (existingVolumes.Contains(volumeName))
                 continue;
 
-            var volumeResult = await driver.CreateVolumeAsync(
-                volumeName,
-                ComposeLabels.ForVolume(desired.ProjectName),
-                ct);
+            var volumeResult = capabilities.Supports(WslcCapabilityNames.VolumeLabels)
+                ? await driver.CreateVolumeAsync(
+                    volumeName,
+                    ComposeLabels.ForVolume(desired.ProjectName),
+                    ct)
+                : await driver.CreateVolumeAsync(volumeName, ct);
             if (IsRuntimeError(volumeResult))
                 return FailRuntime(project, ComposeOperation.Up, volumeResult, createdResources, serviceOutcomes);
             createdResources.Add($"volume:{volumeName}");
@@ -757,10 +793,13 @@ public sealed class ComposeProjectService(
         // making ownership-based cleanup depend on reparsing the source file.
         if (project is not null && !blockedOrInvalid && !string.IsNullOrWhiteSpace(reviewToken))
         {
+            var inventory = await CollectInventoryAsync(ct);
             var consumed = reviewStore.Consume(
                 reviewToken,
                 desired!.ProjectName,
                 desired.ConfigHash,
+                inventory.InventoryFingerprint,
+                inventory.ImageFingerprint,
                 ComposeProfiles.NormalizeSelection(profiles));
             if (!consumed.IsConsumed)
                 return RefusalForConsumeStatus(projectName, ComposeOperation.Down, consumed.Status);
@@ -1253,6 +1292,16 @@ public sealed class ComposeProjectService(
                 operation,
                 "config_drift",
                 "The Compose Project configuration changed after the review. Request a new Compatibility Review."),
+            ComposeReviewConsumeStatus.InventoryDrift => ComposeApplyOutcome.Refused(
+                projectName,
+                operation,
+                "inventory_drift",
+                "Runtime container, volume, or network inventory changed after the review. Request a new Compatibility Review."),
+            ComposeReviewConsumeStatus.ImageDrift => ComposeApplyOutcome.Refused(
+                projectName,
+                operation,
+                "image_drift",
+                "Local image inventory changed after the review. Request a new Compatibility Review."),
             _ => ComposeApplyOutcome.Refused(
                 projectName,
                 operation,
@@ -1463,93 +1512,19 @@ public sealed class ComposeProjectService(
     {
         var desired = project.Desired;
         var selectedProfiles = ComposeProfiles.NormalizeSelection(profiles);
-        var scopedDesired = ScopeDesired(desired, selectedProfiles);
-        var plan = await BuildUpPlanAsync(project, selectedProfiles, ct);
-        var rows = new List<ComposeReviewRow>();
-        var services = new List<ComposeServiceSummary>();
-
-        foreach (var pair in desired.Services.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+        var capabilities = await ProbeCapabilitiesSafeAsync(ct);
+        var inventory = await CollectInventoryAsync(ct);
+        var compatibilityPlan = ComposeReviewPlanner.Build(
+            desired,
+            capabilities,
+            inventory,
+            selectedProfiles);
+        var reconciliationPlan = await BuildUpPlanAsync(project, selectedProfiles, ct);
+        var rows = compatibilityPlan.Rows.ToList();
+        foreach (var issue in reconciliationPlan.PreflightIssues)
         {
-            var service = pair.Value;
-            if (!ComposeProfiles.IsServiceActive(service, selectedProfiles))
-            {
-                rows.Add(new ComposeReviewRow(
-                    service.Name,
-                    "profiles",
-                    ComposeReviewOutcome.Ignored,
-                    $"Service is inactive because none of its profiles are selected: {string.Join(", ", service.Profiles)}."));
-                continue;
-            }
-            var environmentNames = service.Environment.Keys
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToList();
-            services.Add(new ComposeServiceSummary(
-                service.Name,
-                service.Image,
-                service.ContainerName,
-                service.Ports.ToList(),
-                environmentNames,
-                service.Volumes.Count));
-
-            services[^1] = services[^1] with { Profiles = service.Profiles.ToList() };
-
-            if (!string.IsNullOrWhiteSpace(service.Image))
-            {
-                rows.Add(new ComposeReviewRow(
-                    service.Name,
-                    "image",
-                    ComposeReviewOutcome.Supported,
-                    $"Image '{service.Image}' will be used for this service."));
-            }
-
-            if (!string.IsNullOrWhiteSpace(service.ContainerName))
-            {
-                rows.Add(new ComposeReviewRow(
-                    service.Name,
-                    "container_name",
-                    ComposeReviewOutcome.Supported,
-                    $"Container name '{service.ContainerName}' will be honored."));
-            }
-
-            if (service.Ports.Count > 0)
-            {
-                rows.Add(new ComposeReviewRow(
-                    service.Name,
-                    "ports",
-                    ComposeReviewOutcome.Supported,
-                    $"{service.Ports.Count} published port(s) will be mapped."));
-            }
-
-            if (service.Volumes.Count > 0)
-            {
-                var namedVolumes = service.Volumes.Count(volume => volume.IsNamedVolume);
-                rows.Add(new ComposeReviewRow(
-                    service.Name,
-                    "volumes",
-                    ComposeReviewOutcome.Supported,
-                    $"{service.Volumes.Count} volume mount(s) will be attached; {namedVolumes} project-owned named volume(s)."));
-            }
-
-            if (environmentNames.Count > 0)
-            {
-                rows.Add(new ComposeReviewRow(
-                    service.Name,
-                    "environment",
-                    ComposeReviewOutcome.Supported,
-                    $"{environmentNames.Count} environment variable(s) configured: {string.Join(", ", environmentNames)}."));
-            }
-        }
-
-        foreach (var network in desired.Networks.Values.Where(network => network.External))
-            rows.Add(new ComposeReviewRow(string.Empty, "networks", ComposeReviewOutcome.Supported,
-                $"External network '{network.RuntimeName}' is referenced and is never created or removed."));
-        foreach (var volume in desired.Volumes.Values.Where(volume => volume.External))
-            rows.Add(new ComposeReviewRow(string.Empty, "volumes", ComposeReviewOutcome.Supported,
-                $"External volume '{volume.RuntimeName}' is referenced and is never created or removed."));
-        rows.AddRange(scopedDesired.ReviewRows);
-        foreach (var issue in plan.PreflightIssues)
-        {
-            if (string.Equals(issue.Code, ComposeReconciliationPlanner.BlockedConfigurationCode, StringComparison.Ordinal))
+            if (string.Equals(issue.Code, ComposeReconciliationPlanner.BlockedConfigurationCode, StringComparison.Ordinal)
+                || string.Equals(issue.Code, ComposeReconciliationPlanner.ContainerNameConflictCode, StringComparison.Ordinal))
                 continue;
             var setting = issue.Code switch
             {
@@ -1563,15 +1538,80 @@ public sealed class ComposeProjectService(
                 issue.Service,
                 setting,
                 ComposeReviewOutcome.Blocked,
-                issue.Message));
+                ComposeRedaction.Redact(issue.Message, desired)));
         }
-
-        return reviewStore.Create(
+        return reviewStore.Create(new ComposeReviewCreateRequest(
             desired.ProjectName,
             desired.ConfigHash,
             rows,
-            services,
+            compatibilityPlan.Services,
+            compatibilityPlan.Engine,
+            compatibilityPlan.Inventory,
+            inventory.InventoryFingerprint,
+            inventory.ImageFingerprint,
             selectedProfiles,
-            plan);
+            reconciliationPlan));
+    }
+
+    private async Task<WslcCapabilities> ProbeCapabilitiesSafeAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await driver.ProbeCapabilitiesAsync(ct) ?? WslcCapabilities.Unavailable();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return WslcCapabilities.Unavailable();
+        }
+    }
+
+    private async Task<ComposeInventorySnapshot> CollectInventoryAsync(CancellationToken ct)
+    {
+        var containersCall = await ReadInventoryTextAsync(token => driver.GetContainersAsync(token), ct);
+        var volumesCall = await ReadInventoryTextAsync(token => driver.GetVolumesAsync(token), ct);
+        var networksCall = await ReadInventoryTextAsync(token => driver.GetNetworksAsync(token), ct);
+        var imagesCall = await ReadInventoryTextAsync(token => driver.GetImagesAsync(token), ct);
+        var containers = containersCall.Available ? WslcContainerParser.ParseContainers(containersCall.Output) : [];
+        var volumes = volumesCall.Available ? WslcResourceParser.ParseVolumes(volumesCall.Output) : [];
+        var networks = networksCall.Available ? WslcResourceParser.ParseNetworks(networksCall.Output) : [];
+        var images = imagesCall.Available ? WslcContainerParser.ParseImages(imagesCall.Output) : [];
+        var errorOutput = new[] { containersCall, volumesCall, networksCall, imagesCall }
+            .Where(call => !call.Available && !string.IsNullOrWhiteSpace(call.Output))
+            .Select(call => call.Output)
+            .FirstOrDefault() ?? "Runtime inventory could not be read.";
+
+        return ComposeReviewPlanner.CreateSnapshot(
+            containers,
+            volumes,
+            networks,
+            images,
+            containersCall.Available,
+            volumesCall.Available,
+            networksCall.Available,
+            imagesCall.Available,
+            errorOutput);
+    }
+
+    private static async Task<(string Output, bool Available)> ReadInventoryTextAsync(
+        Func<CancellationToken, Task<string>> call,
+        CancellationToken ct)
+    {
+        try
+        {
+            var output = await call(ct) ?? string.Empty;
+            return IsRuntimeError(output) ? (output, false) : (output, true);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (ex.Message, false);
+        }
     }
 }

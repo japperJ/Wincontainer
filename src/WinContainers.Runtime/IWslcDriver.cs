@@ -6,6 +6,7 @@ public interface IWslcDriver
 {
     Task<bool> IsAvailableAsync(CancellationToken ct);
     Task<string> GetVersionAsync(CancellationToken ct);
+    Task<WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct);
     Task<string> GetContainersAsync(CancellationToken ct);
     Task<string> StartContainerAsync(string id, CancellationToken ct);
     Task<string> StopContainerAsync(string id, CancellationToken ct);

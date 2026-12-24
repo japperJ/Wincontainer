@@ -814,7 +814,7 @@ public static class ServiceHost
             return Results.Ok(outcome);
         if (string.Equals(outcome.FailureReason, "project_not_found", StringComparison.Ordinal))
             return Results.NotFound(outcome);
-        if (outcome.FailureReason is "invalid_token" or "token_expired" or "token_project_mismatch" or "config_drift" or "blocked_configuration")
+        if (outcome.FailureReason is "invalid_token" or "token_expired" or "token_project_mismatch" or "config_drift" or "inventory_drift" or "image_drift" or "blocked_configuration" or "container_name_conflict")
             return Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
         if (outcome.FailureReason is "blocked_configuration" or "preflight_failed"
             or ComposeReconciliationPlanner.InstanceLimitExceededCode)

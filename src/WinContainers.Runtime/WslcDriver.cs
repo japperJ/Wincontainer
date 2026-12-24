@@ -33,6 +33,35 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     public Task<string> GetVersionAsync(CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.Version(), DefaultTimeoutMs, ct);
 
+    public async Task<WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct)
+    {
+        var versionTask = RunAndCaptureAsync(WslcCommands.Version(), DefaultTimeoutMs, ct);
+        var runHelpTask = RunAndCaptureAsync(WslcCommands.RunHelp(), RuntimeProbeTimeoutMs, ct);
+        var networkCreateHelpTask = RunAndCaptureAsync(WslcCommands.NetworkCreateHelp(), RuntimeProbeTimeoutMs, ct);
+        var volumeCreateHelpTask = RunAndCaptureAsync(WslcCommands.VolumeCreateHelp(), RuntimeProbeTimeoutMs, ct);
+        var networkConnectHelpTask = RunAndCaptureAsync(WslcCommands.NetworkConnectHelp(), RuntimeProbeTimeoutMs, ct);
+        var stopHelpTask = RunAndCaptureAsync(WslcCommands.ContainerStopHelp(), RuntimeProbeTimeoutMs, ct);
+        var imageBuildHelpTask = RunAndCaptureAsync(WslcCommands.ImageBuildHelp(), RuntimeProbeTimeoutMs, ct);
+
+        await Task.WhenAll(
+            versionTask,
+            runHelpTask,
+            networkCreateHelpTask,
+            volumeCreateHelpTask,
+            networkConnectHelpTask,
+            stopHelpTask,
+            imageBuildHelpTask);
+
+        return WslcCapabilityProbe.Parse(
+            await versionTask,
+            await runHelpTask,
+            await networkCreateHelpTask,
+            await volumeCreateHelpTask,
+            await networkConnectHelpTask,
+            await stopHelpTask,
+            await imageBuildHelpTask);
+    }
+
     public Task<string> GetContainersAsync(CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.ContainerPs(), SlowTimeoutMs, ct);
 

@@ -578,6 +578,8 @@ public sealed class ComposeRestTests : ServiceHostTestBase
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("wslc 3.0.5.0");
+        public Task<WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) =>
+            Task.FromResult(WslcCapabilities.AllSupported());
 
         public Task<string> GetContainersAsync(CancellationToken ct)
         {

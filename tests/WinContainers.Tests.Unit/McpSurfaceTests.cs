@@ -28,6 +28,7 @@ public class McpSurfaceTests
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => _inner.IsAvailableAsync(ct);
         public Task<string> GetVersionAsync(CancellationToken ct) => _inner.GetVersionAsync(ct);
+        public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
         public Task<string> GetContainersAsync(CancellationToken ct) => _inner.GetContainersAsync(ct);
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => _inner.StartContainerAsync(id, ct);
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => _inner.StopContainerAsync(id, ct);

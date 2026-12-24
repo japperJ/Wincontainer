@@ -18,6 +18,7 @@ public sealed class RunContainerHealthProbeTests
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("1.0.0");
+        public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
         public Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult("[]");
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult($"started {id}");
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult($"stopped {id}");
