@@ -75,6 +75,24 @@ _Avoid_: Verification script, health command
 A non-secret record linking an installed workload to the exact **Installable Template**, catalog revision, and applied **Install Parameters** from which it was created.
 _Avoid_: Template history, install metadata
 
+## Logging terms
+
+**Log Window**:
+A top-level window that shows one **Log Source**, detached from the main window.
+_Avoid_: Log popup, floating console, log dialog
+
+**Log Source**:
+What a **Log Window** shows: the logs of one container, or the app **Output Pane** feed.
+_Avoid_: Log target, log stream kind
+
+**Log Session**:
+The shared, ref-counted buffer and stream behind one **Log Source**. Every view of that source - in-window or detached - reads the same **Log Session**.
+_Avoid_: Log cache, log stream instance
+
+**Output Pane**:
+The App Output surface at the bottom of the main window, backed by the in-memory output log.
+_Avoid_: Console pane, terminal pane, bottom pane
+
 ## Privilege terms
 
 **Install-Time Elevation**:
@@ -89,16 +107,28 @@ _Avoid_: admin session, user session
 The administrator-owned staging directory under `%ProgramData%` used only by the installer, onboarding prerequisite helper, and consent-gated WSLC update to hand files to an elevated step. It is never used during normal application operation.
 _Avoid_: elevated cache, runtime staging
 
-## Logging terms
+## Compose terms
 
-**Log Source**:
-A feed whose logs can be viewed: one container's logs or the application Output feed.
-_Avoid_: log target. ("Log stream" names the transport that feeds a session, as in `ILogStreamSource`/`ContainerLogStreamSource`, not the source identity.)
+**Compose Project**:
+A named unit of one or more **Compose Services** defined by a Compose file graph, persisted with its **Desired Configuration** and per-service **Applied Snapshot**, and managed as a whole through reviewed lifecycle operations. The UI page label "Stacks" refers to these projects; "Stack" is not a domain synonym.
+_Avoid_: Stack, compose stack, compose app
 
-**Log Session**:
-The shared buffer and stream for one **Log Source**, reference counted by the views attached to it.
-_Avoid_: log window state, log cache
+**Compose Service**:
+One service entry inside a **Compose Project**, mapped to at most one WSLC container and normalized into a runtime configuration fingerprint. It may be backed by an image or a Dockerfile build.
+_Avoid_: Compose container, stack service
 
-**Log Window**:
-A detached top-level window that mirrors one **Log Session**. At most one exists per **Log Source**; closing it detaches its view without discarding the shared buffer, and its source picker retargets the same window instead of opening another.
-_Avoid_: pop-out, detached tab
+**Desired Configuration**:
+The normalized configuration a **Compose Project** should currently have, produced by parsing and merging its file graph, resolving interpolation and profiles, and recording warnings and unsupported settings. Secrets within it are stored locally in protected form and never appear in review or outcome payloads.
+_Avoid_: Compose source, parsed YAML
+
+**Applied Snapshot**:
+The last successfully applied runtime configuration and fingerprint for each **Compose Service** in a **Compose Project**, used to decide keep, start, create, recreate, restart, stop, or remove without blindly recreating unchanged services.
+_Avoid_: Runtime state, live config
+
+**Compatibility Review**:
+A read-only, value-free description of the supported, approximated, ignored-with-warning, and blocked outcomes for a **Compose Project**, backed by real engine capability and inventory evidence, and bound to a single-use expiring review token that apply revalidates against fresh state.
+_Avoid_: Dry run, compatibility check, preview dialog
+
+**Project-Owned Resource**:
+A container, network, or volume created by Wincontainer for a **Compose Project** and identified by Wincontainer ownership labels, so teardown and project removal touch only resources the project owns. Volumes and networks declared as external are never project-owned.
+_Avoid_: Managed resource, stack resource
