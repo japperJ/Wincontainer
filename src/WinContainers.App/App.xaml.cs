@@ -29,6 +29,13 @@ public partial class App : Application
         InitializeComponent();
 
         UnhandledException += OnUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            WriteCrashLog($"AppDomain.UnhandledException: {args.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            WriteCrashLog($"UnobservedTaskException: {args.Exception}");
+            args.SetObserved();
+        };
 
         var services = new ServiceCollection();
 
@@ -297,6 +304,7 @@ public partial class App : Application
         try
         {
             System.Diagnostics.Debug.WriteLine($"UnhandledException: {e.Exception}");
+            WriteCrashLog($"UnhandledException: {e.Exception}");
             OutputService.Instance?.Write($"UnhandledException: {e.Exception}", WinContainers_App.Services.LogLevel.Error);
         }
         catch (Exception logEx)
@@ -304,5 +312,23 @@ public partial class App : Application
             System.Diagnostics.Debug.WriteLine($"UnhandledException logging failed: {logEx}");
         }
         e.Handled = true;
+    }
+
+    private static void WriteCrashLog(string message)
+    {
+        try
+        {
+            var directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WinContainers");
+            Directory.CreateDirectory(directory);
+            File.AppendAllText(
+                Path.Combine(directory, "crash.log"),
+                $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
+        }
+        catch (Exception logEx)
+        {
+            System.Diagnostics.Debug.WriteLine($"Crash log write failed: {logEx}");
+        }
     }
 }
