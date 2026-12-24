@@ -1,4 +1,5 @@
 using WinContainers.Runtime;
+using WinContainers.Core.Compose;
 
 namespace WinContainers_App.Services;
 
@@ -28,4 +29,17 @@ public interface IWslcServiceClient
     Task<string> CreateNetworkAsync(string name);
     Task<string> RemoveNetworkAsync(string name);
     Task<string> ExecContainerAsync(string id, string command, bool useShell = false, string? shell = null);
+
+    Task<IReadOnlyList<ComposeProjectStatus>> ListComposeProjectsAsync();
+    Task<ComposeProjectStatus?> GetComposeProjectStatusAsync(string projectName);
+    Task<ComposeReview?> ReviewComposeProjectAsync(string projectName, IReadOnlyList<string>? profiles = null);
+    Task<ComposeImportResult> ImportComposeProjectAsync(string yaml, string? projectName = null, string? sourcePath = null);
+    Task<ComposeImportResult> UpdateComposeProjectAsync(string projectName, string yaml, string? sourcePath = null);
+    Task<ComposeApplyOutcome> ApplyComposeOperationAsync(
+        string projectName,
+        ComposeOperation operation,
+        string reviewToken,
+        IReadOnlyList<string>? profiles = null);
+    Task<ComposeApplyOutcome> StopComposeProjectAsync(string projectName);
+    Task<ComposeApplyOutcome> RemoveComposeProjectAsync(string projectName);
 }

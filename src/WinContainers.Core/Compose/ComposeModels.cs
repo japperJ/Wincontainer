@@ -350,7 +350,10 @@ public sealed record ComposeServiceStatus(
 public sealed record ComposeProjectStatus(
     string ProjectName,
     string ConfigHash,
-    IReadOnlyList<ComposeServiceStatus> Services);
+    IReadOnlyList<ComposeServiceStatus> Services)
+{
+    public string? SourcePath { get; init; }
+}
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ComposeOperation

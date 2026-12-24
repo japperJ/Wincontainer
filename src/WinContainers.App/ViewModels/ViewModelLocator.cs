@@ -17,6 +17,9 @@ public static class ViewModelLocator
     public static QuickActionsViewModel QuickActionsViewModel =>
         App.Services.GetRequiredService<QuickActionsViewModel>();
 
+    public static StacksViewModel StacksViewModel =>
+        App.Services.GetRequiredService<StacksViewModel>();
+
     public static ImagesViewModel ImagesViewModel =>
         App.Services.GetRequiredService<ImagesViewModel>();
 
