@@ -12,6 +12,19 @@ public sealed record ContainerRunSpec
     public IReadOnlyList<string> Volumes { get; init; } = [];
     public IReadOnlyList<string> Environment { get; init; } = [];
     public string? Network { get; init; }
+    public IReadOnlyList<string> NetworkAliases { get; init; } = [];
+    public IReadOnlyList<string> Tmpfs { get; init; } = [];
+    public IReadOnlyList<string> Dns { get; init; } = [];
+    public IReadOnlyList<string> DnsSearch { get; init; } = [];
+    public IReadOnlyList<string> DnsOptions { get; init; } = [];
+    public string? RestartPolicy { get; init; }
+    public string? StopSignal { get; init; }
+    public int? StopTimeoutSeconds { get; init; }
+    public string? CpuLimit { get; init; }
+    public string? MemoryLimit { get; init; }
+    public int? PidsLimit { get; init; }
+    public IReadOnlyDictionary<string, string> ExtraHosts { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
     public string? Entrypoint { get; init; }
     public string? Command { get; init; }
     public ContainerHealthcheckSpec? Healthcheck { get; init; }
@@ -19,7 +32,7 @@ public sealed record ContainerRunSpec
         new Dictionary<string, string>(StringComparer.Ordinal);
 }
 
-/// <summary>Typed healthcheck flags passed to the WSLC run command.</summary>
+/// <summary>Typed health-check options passed to the WSLC run command.</summary>
 public sealed record ContainerHealthcheckSpec
 {
     public IReadOnlyList<string> Test { get; init; } = [];

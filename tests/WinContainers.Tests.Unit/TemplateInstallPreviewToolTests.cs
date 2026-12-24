@@ -1005,6 +1005,19 @@ public class TemplateInstallPreviewToolTests
 
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+
+        public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+
+            Task.FromResult(string.Empty);
+
+
+        public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+
+            Task.FromResult(string.Empty);
+
+
         public Task<string> RunContainerAsync(
             string image,
             string? name = null,

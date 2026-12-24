@@ -44,6 +44,7 @@ public static class WslcCapabilityProbe
             AddIfFlag(supported, runHelp, "--add-host", WslcCapabilityNames.ExtraHosts);
             if (HasFlag(runHelp, "--cpus") && HasFlag(runHelp, "--memory"))
                 supported.Add(WslcCapabilityNames.ResourceLimits);
+            AddIfFlag(supported, runHelp, "--pids-limit", WslcCapabilityNames.PidsLimit);
         }
 
         if (networkCreateOk)

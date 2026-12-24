@@ -16,6 +16,7 @@ public static class WslcCapabilityNames
     public const string Tmpfs = "tmpfs";
     public const string Dns = "dns";
     public const string ResourceLimits = "resource_limits";
+    public const string PidsLimit = "pids_limit";
     public const string NetworkAlias = "network_alias";
     public const string ExtraHosts = "extra_hosts";
     public const string NetworkCreate = "network_create";
@@ -41,6 +42,7 @@ public static class WslcCapabilityNames
         Tmpfs,
         Dns,
         ResourceLimits,
+        PidsLimit,
         NetworkAlias,
         ExtraHosts,
         NetworkCreate,

@@ -2685,6 +2685,14 @@ public class RuntimeContractTests
         public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+        public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+            Task.FromResult(string.Empty);
+
+        public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+            Task.FromResult(string.Empty);
+
         public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null) => Task.FromResult(string.Empty);
         public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult(string.Empty);

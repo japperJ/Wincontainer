@@ -50,11 +50,9 @@ public sealed class ComposeFixturesTests
         builder.Image.Should().Be("realworld-builder:latest");
 
         desired.ReviewRows.Should().Contain(row =>
-            row.Service == "web" && row.Setting == "restart" && row.Outcome == ComposeReviewOutcome.Blocked);
-        desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "depends_on" && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>
-            row.Service == "web" && row.Setting == "networks" && row.Outcome == ComposeReviewOutcome.Blocked);
+            row.Service == "web" && row.Setting == "networks" && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "healthcheck" && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>

@@ -82,6 +82,99 @@ public sealed class ComposeLifecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplyUp_ProjectsTypedServiceSettingsAndPostStartMemberships()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: demo
+            services:
+              api:
+                image: nginx:alpine
+                container_name: demo-api
+                ports:
+                  - target: 8080
+                    published: 18080
+                    host_ip: 127.0.0.1
+                    protocol: udp
+                volumes:
+                  - data:/var/lib/data:ro
+                tmpfs:
+                  - /run:rw
+                dns: [1.1.1.1]
+                dns_search: [example.test]
+                dns_opt: [ndots:2]
+                extra_hosts:
+                  gateway.local: 172.18.0.1
+                labels:
+                  com.example.role: api
+                restart: unless-stopped
+                stop_grace_period: 1500ms
+                stop_signal: SIGINT
+                deploy:
+                  resources:
+                    limits:
+                      cpus: "0.50"
+                      memory: 256M
+                      pids: 64
+                healthcheck:
+                  test: [CMD-SHELL, wget -qO- http://localhost:8080/health]
+                  interval: 10s
+                  timeout: 2s
+                  retries: 3
+                networks:
+                  frontend:
+                    aliases: [api, public-api]
+                  backend:
+                    aliases: [internal-api]
+            networks:
+              frontend: {}
+              backend: {}
+            volumes:
+              data: {}
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        imported.Review.HasBlockers.Should().BeFalse();
+
+        var reloaded = new ComposeProjectStore(_directory, harness.Protector).Get("demo")!;
+        var reloadedService = reloaded.Desired.Services["api"];
+        reloadedService.Networks.Keys.Should().BeEquivalentTo("frontend", "backend");
+        reloadedService.ExtraHosts["gateway.local"].Should().Be("172.18.0.1");
+        reloadedService.Labels["com.example.role"].Should().Be("api");
+        reloadedService.DeployResources!.PidsLimit.Should().Be(64);
+        reloadedService.Volumes.Should().ContainSingle(volume => volume.IsNamedVolume);
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeTrue(outcome.Message);
+        var spec = harness.Driver.RunSpecs.Should().ContainSingle().Which;
+        spec.Ports.Should().ContainSingle().Which.Should().Be("127.0.0.1:18080:8080/udp");
+        spec.Volumes.Should().ContainSingle().Which.Should().Be("demo_data:/var/lib/data:ro");
+        spec.Tmpfs.Should().ContainSingle().Which.Should().Be("/run:rw");
+        spec.Dns.Should().Equal("1.1.1.1");
+        spec.DnsSearch.Should().Equal("example.test");
+        spec.DnsOptions.Should().Equal("ndots:2");
+        spec.Labels.Should().Contain(new KeyValuePair<string, string>("com.example.role", "api"));
+        spec.RestartPolicy.Should().Be("unless-stopped");
+        spec.StopSignal.Should().Be("SIGINT");
+        spec.StopTimeoutSeconds.Should().Be(2);
+        spec.CpuLimit.Should().Be("0.50");
+        spec.MemoryLimit.Should().Be("256M");
+        spec.PidsLimit.Should().Be(64);
+        spec.Healthcheck.Should().NotBeNull();
+        spec.Network.Should().Be("demo_backend");
+        spec.NetworkAliases.Should().Equal("internal-api");
+        harness.Driver.NetworkConnections.Should().ContainSingle(call =>
+            call.Network == "demo_frontend"
+            && call.Container == "id-demo-api"
+            && call.Aliases.SequenceEqual(new[] { "api", "public-api" }));
+        harness.Driver.HostEntries.Should().ContainSingle(call =>
+            call.Container == "id-demo-api"
+            && call.Hostname == "gateway.local"
+            && call.Ip == "172.18.0.1");
+    }
+
+    [Fact]
     public async Task AppliedSnapshotFingerprints_PersistAndDriveClassificationAfterReload()
     {
         var harness = new Harness(_directory);
@@ -389,6 +482,8 @@ public sealed class ComposeLifecycleTests : IDisposable
     }
 
     private sealed record ResourceCreateCall(string Name, IReadOnlyDictionary<string, string> Labels);
+    private sealed record NetworkConnectCall(string Network, string Container, IReadOnlyList<string> Aliases);
+    private sealed record HostEntryCall(string Container, string Hostname, string Ip);
 
     private sealed class FakeContainer
     {
@@ -410,6 +505,8 @@ public sealed class ComposeLifecycleTests : IDisposable
         public List<string> MutatingCalls { get; } = [];
         public List<ResourceCreateCall> NetworkCreates { get; } = [];
         public List<ResourceCreateCall> VolumeCreates { get; } = [];
+        public List<NetworkConnectCall> NetworkConnections { get; } = [];
+        public List<HostEntryCall> HostEntries { get; } = [];
         public List<ContainerRunSpec> RunSpecs { get; } = [];
         public List<string> PulledImages { get; } = [];
         public List<string> RemovedContainers { get; } = [];
@@ -432,6 +529,8 @@ public sealed class ComposeLifecycleTests : IDisposable
             MutatingCalls.Clear();
             NetworkCreates.Clear();
             VolumeCreates.Clear();
+            NetworkConnections.Clear();
+            HostEntries.Clear();
             RunSpecs.Clear();
             PulledImages.Clear();
             RemovedContainers.Clear();
@@ -628,6 +727,23 @@ public sealed class ComposeLifecycleTests : IDisposable
             _networks.Remove(name);
             return Task.FromResult("ok");
         }
+
+        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+
+        public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct)
+        {
+            NetworkConnections.Add(new NetworkConnectCall(network, container, aliases?.ToList() ?? []));
+            return Task.FromResult("ok");
+        }
+
+
+        public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct)
+        {
+            HostEntries.Add(new HostEntryCall(container, hostname, ip));
+            return Task.FromResult("ok");
+        }
+
 
         public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null) =>
             RunContainerAsync(new ContainerRunSpec

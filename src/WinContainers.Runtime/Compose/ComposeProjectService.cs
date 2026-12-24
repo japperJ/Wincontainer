@@ -209,7 +209,14 @@ public sealed class ComposeProjectService(
                 continue;
             }
 
-            var stopResult = await driver.StopContainerAsync(container.Id, ct);
+            var service = desired?.Services.GetValueOrDefault(serviceName);
+            var stopResult = service is null
+                ? await driver.StopContainerAsync(container.Id, ct)
+                : await driver.StopContainerAsync(
+                    container.Id,
+                    service.StopSignal,
+                    ParseStopTimeoutSeconds(service.StopGracePeriod),
+                    ct);
             if (IsRuntimeError(stopResult))
             {
                 serviceOutcomes.Add(new ComposeServiceOutcome(
@@ -734,6 +741,24 @@ public sealed class ComposeProjectService(
                     }
 
                     var recreatedId = string.IsNullOrWhiteSpace(recreateResult) ? null : recreateResult.Trim();
+                    if (recreatedId is not null)
+                    {
+                        var projectionError = await ConfigureStartedContainerAsync(
+                            recreatedId,
+                            desired,
+                            service,
+                            ct);
+                        if (projectionError is not null)
+                        {
+                            serviceOutcomes.Add(new ComposeServiceOutcome(
+                                service.Name,
+                                "configure",
+                                "failed",
+                                recreatedId,
+                                ComposeRedaction.Redact(projectionError, desired)));
+                            return FailRuntime(project, ComposeOperation.Up, projectionError, createdResources, serviceOutcomes);
+                        }
+                    }
                     serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "recreated", "created", recreatedId));
                     if (!string.IsNullOrWhiteSpace(recreatedId))
                         containerIds[service.Name] = recreatedId;
@@ -780,6 +805,24 @@ public sealed class ComposeProjectService(
                     }
 
                     var containerId = string.IsNullOrWhiteSpace(runResult) ? null : runResult.Trim();
+                    if (containerId is not null)
+                    {
+                        var projectionError = await ConfigureStartedContainerAsync(
+                            containerId,
+                            desired,
+                            service,
+                            ct);
+                        if (projectionError is not null)
+                        {
+                            serviceOutcomes.Add(new ComposeServiceOutcome(
+                                service.Name,
+                                "configure",
+                                "failed",
+                                containerId,
+                                ComposeRedaction.Redact(projectionError, desired)));
+                            return FailRuntime(project, ComposeOperation.Up, projectionError, createdResources, serviceOutcomes);
+                        }
+                    }
                     serviceOutcomes.Add(new ComposeServiceOutcome(service.Name, "created", "created", containerId));
                     if (!string.IsNullOrWhiteSpace(containerId))
                         containerIds[service.Name] = containerId;
@@ -1634,7 +1677,7 @@ public sealed class ComposeProjectService(
         ComposeDesiredConfiguration desired,
         ComposeServiceConfig service)
     {
-        var volumes = service.Volumes.Select(volume =>
+        var volumes = service.Volumes.Where(volume => !volume.IsTmpfs).Select(volume =>
         {
             var source = volume.IsNamedVolume
                 ? ResolveVolumeName(desired, volume.Source)
@@ -1649,6 +1692,16 @@ public sealed class ComposeProjectService(
             .Select(entry => $"{entry.Key}={entry.Value}")
             .ToList();
 
+        var tmpfs = service.Tmpfs
+            .Concat(service.Volumes.Where(volume => volume.IsTmpfs).Select(volume =>
+                string.IsNullOrWhiteSpace(volume.Mode) ? volume.Target : $"{volume.Target}:{volume.Mode}"))
+            .ToList();
+        var labels = new Dictionary<string, string>(service.Labels, StringComparer.Ordinal);
+        foreach (var ownershipLabel in ComposeLabels.ForContainer(desired.ProjectName, service.Name, desired.ConfigHash))
+            labels[ownershipLabel.Key] = ownershipLabel.Value;
+        var primaryNetworkKey = ServiceNetworkKey(service);
+        var primaryMembership = service.Networks.GetValueOrDefault(primaryNetworkKey);
+
         return new ContainerRunSpec
         {
             Image = service.Image,
@@ -1657,6 +1710,18 @@ public sealed class ComposeProjectService(
             Volumes = volumes,
             Environment = environment,
             Network = ResolveServiceNetworkName(desired, service),
+            NetworkAliases = primaryMembership?.Aliases ?? [],
+            Tmpfs = tmpfs,
+            Dns = service.Dns,
+            DnsSearch = service.DnsSearch,
+            DnsOptions = service.DnsOptions,
+            RestartPolicy = service.Restart,
+            StopSignal = service.StopSignal,
+            StopTimeoutSeconds = ParseStopTimeoutSeconds(service.StopGracePeriod),
+            CpuLimit = service.DeployResources?.Cpus,
+            MemoryLimit = service.DeployResources?.Memory,
+            PidsLimit = service.DeployResources?.PidsLimit,
+            ExtraHosts = service.ExtraHosts,
             Healthcheck = service.Healthcheck is { } healthcheck
                 ? new ContainerHealthcheckSpec
                 {
@@ -1668,8 +1733,50 @@ public sealed class ComposeProjectService(
                     Disabled = healthcheck.Disabled
                 }
                 : null,
-            Labels = ComposeLabels.ForContainer(desired.ProjectName, service.Name, desired.ConfigHash)
+            Labels = labels
         };
+    }
+
+    private async Task<string?> ConfigureStartedContainerAsync(
+        string containerId,
+        ComposeDesiredConfiguration desired,
+        ComposeServiceConfig service,
+        CancellationToken ct)
+    {
+        var primaryNetwork = ServiceNetworkKey(service);
+        foreach (var networkKey in service.Networks.Keys
+                     .Where(key => !string.Equals(key, primaryNetwork, StringComparison.Ordinal))
+                     .OrderBy(key => key, StringComparer.Ordinal))
+        {
+            var membership = service.Networks[networkKey];
+            var result = await driver.ConnectNetworkAsync(
+                ResolveNetworkName(desired, networkKey),
+                containerId,
+                membership.Aliases,
+                ct);
+            if (IsRuntimeError(result))
+                return result;
+        }
+
+        foreach (var host in service.ExtraHosts.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            var result = await driver.AddHostEntryAsync(containerId, host.Key, host.Value, ct);
+            if (IsRuntimeError(result))
+                return result;
+        }
+
+        return null;
+    }
+
+    private static int? ParseStopTimeoutSeconds(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var duration = ParseComposeDuration(value, TimeSpan.Zero);
+        if (duration <= TimeSpan.Zero)
+            return null;
+        var seconds = (int)Math.Ceiling(duration.TotalSeconds);
+        return seconds > 0 ? seconds : null;
     }
 
     private static bool HasImage(IReadOnlyList<ImageEntryData> images, string image)

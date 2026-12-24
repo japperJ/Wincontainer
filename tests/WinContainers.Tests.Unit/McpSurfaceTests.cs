@@ -54,6 +54,14 @@ public class McpSurfaceTests
         public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => _inner.CreateNetworkAsync(name, labels, ct);
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => _inner.InspectNetworkAsync(name, ct);
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => _inner.RemoveNetworkAsync(name, ct);
+        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+        public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+            Task.FromResult(string.Empty);
+
+        public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+            Task.FromResult(string.Empty);
+
         public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null)
             => _inner.RunContainerAsync(image, name, ports, volumes, env, ct, network, entrypoint, command);
         public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) => _inner.RunContainerAsync(spec, ct);

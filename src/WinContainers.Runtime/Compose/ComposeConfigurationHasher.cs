@@ -36,7 +36,8 @@ public static class ComposeConfigurationHasher
                         source = volume.Source,
                         target = volume.Target,
                         mode = volume.Mode,
-                        named = volume.IsNamedVolume
+                        named = volume.IsNamedVolume,
+                        tmpfs = volume.IsTmpfs
                     }),
                     environment = pair.Value.Environment
                         .OrderBy(entry => entry.Key, StringComparer.Ordinal)
@@ -64,7 +65,19 @@ public static class ComposeConfigurationHasher
                             startPeriod = healthcheck.StartPeriod,
                             disabled = healthcheck.Disabled
                         }
-                        : null
+                        : null,
+                    tmpfs = pair.Value.Tmpfs,
+                    dns = pair.Value.Dns,
+                    dnsSearch = pair.Value.DnsSearch,
+                    dnsOptions = pair.Value.DnsOptions,
+                    extraHosts = pair.Value.ExtraHosts
+                        .OrderBy(entry => entry.Key, StringComparer.Ordinal),
+                    labels = pair.Value.Labels
+                        .OrderBy(entry => entry.Key, StringComparer.Ordinal),
+                    restart = pair.Value.Restart,
+                    stopGracePeriod = pair.Value.StopGracePeriod,
+                    stopSignal = pair.Value.StopSignal,
+                    deployResources = pair.Value.DeployResources
                 }),
             networks = desired.Networks.Values
                 .OrderBy(network => network.Name, StringComparer.Ordinal)
@@ -106,11 +119,29 @@ public static class ComposeConfigurationHasher
                 source = volume.Source,
                 target = volume.Target,
                 mode = volume.Mode,
-                named = volume.IsNamedVolume
+                named = volume.IsNamedVolume,
+                tmpfs = volume.IsTmpfs
             }),
             environment = service.Environment
                 .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                .Select(entry => new { name = entry.Key, value = entry.Value })
+                .Select(entry => new { name = entry.Key, value = entry.Value }),
+            profiles = service.Profiles,
+            envFiles = service.EnvFiles,
+            dependsOn = service.DependsOn.OrderBy(entry => entry.Key, StringComparer.Ordinal),
+            networks = service.Networks.OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry => new { name = entry.Key, aliases = entry.Value.Aliases }),
+            healthcheck = service.Healthcheck,
+            tmpfs = service.Tmpfs,
+            dns = service.Dns,
+            dnsSearch = service.DnsSearch,
+            dnsOptions = service.DnsOptions,
+            extraHosts = service.ExtraHosts.OrderBy(entry => entry.Key, StringComparer.Ordinal),
+            labels = service.Labels.OrderBy(entry => entry.Key, StringComparer.Ordinal),
+            restart = service.Restart,
+            stopGracePeriod = service.StopGracePeriod,
+            stopSignal = service.StopSignal,
+            deployResources = service.DeployResources,
+            hasBuild = service.HasBuild
         };
 
         return Hash(canonical);
