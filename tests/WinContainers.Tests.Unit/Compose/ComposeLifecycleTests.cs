@@ -417,6 +417,146 @@ public sealed class ComposeLifecycleTests : IDisposable
             JsonSerializer.Serialize(payload).Should().NotContain("private-volume-source");
     }
 
+    [Fact]
+    public async Task ApplyUp_PostStartConfigurationFailure_RetainsContainerAndRetryReconfigures()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: demo
+            services:
+              web:
+                image: nginx:alpine
+                container_name: demo-web
+                extra_hosts:
+                  gateway.local: 172.18.0.1
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        harness.Driver.AddHostEntryError = "wslc error (1): hosts update failed";
+
+        var failed = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        failed.Success.Should().BeFalse();
+        failed.Services.Should().Contain(entry => entry.Service == "web" && entry.Action == "configure" && entry.Status == "failed");
+        failed.RetainedResources.Should().Contain("container:demo-web");
+        failed.RetainedResources.Should().Contain("network:demo_default");
+        var partial = harness.Store.Get("demo")!.Applied;
+        partial.Should().NotBeNull();
+        partial!.Services["web"].ConfigurationPending.Should().BeTrue();
+
+        harness.Driver.AddHostEntryError = null;
+        harness.Driver.ClearCalls();
+        var retryReview = await harness.Service.ReviewAsync("demo");
+        retryReview!.Plan!.Entries.Should().ContainSingle(entry => entry.Action == ComposeServiceAction.Configure);
+        var retried = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, retryReview.ReviewToken);
+
+        retried.Success.Should().BeTrue(retried.Message);
+        retried.Services.Should().ContainSingle(entry => entry.Action == "configured");
+        harness.Driver.RunSpecs.Should().BeEmpty();
+        harness.Driver.RemovedContainers.Should().BeEmpty();
+        harness.Driver.HostEntries.Should().ContainSingle(call =>
+            call.Container == "id-demo-web" && call.Hostname == "gateway.local");
+        harness.Store.Get("demo")!.Applied!.Services["web"].ConfigurationPending.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ApplyRestart_WhenNeverApplied_RefusesInsteadOfReportingFalseSuccess()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(BuildYaml(("web", "nginx:alpine", "demo-web", "value"))));
+        _ = imported;
+        var review = await harness.Service.ReviewAsync("demo", ComposeOperation.Restart, Array.Empty<string>());
+        review.Should().NotBeNull();
+        review!.Plan!.Operation.Should().Be(ComposeOperation.Restart);
+
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Restart, review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("not_applied");
+        harness.Driver.RestartedContainers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyUp_DuplicateHostPortAcrossServices_FailsWholeGraphPreflightBeforeMutation()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: demo
+            services:
+              web:
+                image: nginx:alpine
+                ports: ["8080:80"]
+              api:
+                image: nginx:alpine
+                ports: ["8080:8080"]
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        imported.Review.HasBlockers.Should().BeTrue();
+        imported.Review.Plan!.CanApply.Should().BeFalse();
+        imported.Review.Plan.PreflightIssues.Should().Contain(issue =>
+            issue.Code == ComposeReconciliationPlanner.PortConflictCode);
+        imported.Review.Rows.Should().Contain(row =>
+            row.Setting == "ports" && row.Outcome == ComposeReviewOutcome.Blocked);
+
+        harness.Driver.ClearCalls();
+        var outcome = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("preflight_failed");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyDown_AfterMidApplyFailure_RemovesLabelOwnedImplicitNetwork()
+    {
+        var harness = new Harness(_directory);
+        var yaml = BuildYaml(
+            ("web", "nginx:alpine", "demo-web", "value"),
+            ("api", "nginx:alpine", "demo-api", "value"));
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        harness.Driver.RunErrorForContainerName = "demo-web";
+
+        var failed = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        failed.Success.Should().BeFalse();
+        harness.Driver.RemainingNetworks.Should().Contain("demo_default");
+        harness.Driver.ContainerNames.Should().Contain("demo-api");
+
+        harness.Driver.RunErrorForContainerName = null;
+        var review = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
+        var down = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, review!.ReviewToken);
+
+        down.Success.Should().BeTrue(down.Message);
+        harness.Driver.RemovedNetworks.Should().Contain("demo_default");
+        harness.Driver.RemovedContainers.Should().Contain("id-demo-api");
+    }
+
+    [Fact]
+    public async Task ApplyStop_WithReviewToken_UsesStopSignalAndGracePeriod()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: demo
+            services:
+              web:
+                image: nginx:alpine
+                container_name: demo-web
+                stop_signal: SIGINT
+                stop_grace_period: 1500ms
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+        var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        harness.Driver.ClearCalls();
+        var review = await harness.Service.ReviewAsync("demo", ComposeOperation.Stop, Array.Empty<string>());
+        review!.Plan!.Operation.Should().Be(ComposeOperation.Stop);
+
+        var stop = await harness.Service.ApplyAsync("demo", ComposeOperation.Stop, review.ReviewToken);
+
+        stop.Success.Should().BeTrue(stop.Message);
+        harness.Driver.StopOptions.Should().ContainSingle(call =>
+            call.Id == "id-demo-web" && call.Signal == "SIGINT" && call.Timeout == 2);
+    }
+
     private static string BuildYaml(params (string Service, string Image, string ContainerName, string EnvValue)[] services)
     {
         var builder = new StringBuilder("name: demo\nservices:\n");
@@ -517,8 +657,11 @@ public sealed class ComposeLifecycleTests : IDisposable
         public List<string> RestartedContainers { get; } = [];
         public Dictionary<string, string> ImageIdentities { get; } = new(StringComparer.Ordinal);
         public string? RunError { get; set; }
+        public string? RunErrorForContainerName { get; set; }
         public string? PullError { get; set; }
         public string? RestartError { get; set; }
+        public string? AddHostEntryError { get; set; }
+        public List<(string Id, string? Signal, int? Timeout)> StopOptions { get; } = [];
         public IReadOnlyCollection<string> ContainerNames => _containers.Select(container => container.Name).ToList();
         public IReadOnlyCollection<string> RemainingNetworks => _networks;
         public IReadOnlyCollection<string> RemainingVolumes => _volumes;
@@ -539,6 +682,7 @@ public sealed class ComposeLifecycleTests : IDisposable
             StartedContainers.Clear();
             StoppedContainers.Clear();
             RestartedContainers.Clear();
+            StopOptions.Clear();
         }
 
         public void SetContainerStatus(string name, string status)
@@ -728,7 +872,11 @@ public sealed class ComposeLifecycleTests : IDisposable
             return Task.FromResult("ok");
         }
 
-        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct)
+        {
+            StopOptions.Add((id, signal, timeoutSeconds));
+            return StopContainerAsync(id, ct);
+        }
 
 
         public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct)
@@ -740,6 +888,8 @@ public sealed class ComposeLifecycleTests : IDisposable
 
         public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct)
         {
+            if (AddHostEntryError is not null)
+                return Task.FromResult(AddHostEntryError);
             HostEntries.Add(new HostEntryCall(container, hostname, ip));
             return Task.FromResult("ok");
         }
@@ -765,6 +915,11 @@ public sealed class ComposeLifecycleTests : IDisposable
             RunSpecs.Add(spec);
             if (RunError is not null)
                 return Task.FromResult(RunError);
+            if (RunErrorForContainerName is not null
+                && string.Equals(spec.Name, RunErrorForContainerName, StringComparison.Ordinal))
+            {
+                return Task.FromResult("wslc error (1): simulated run failure");
+            }
 
             var id = $"id-{spec.Name ?? spec.Image}".Replace(':', '-');
             _containers.Add(new FakeContainer

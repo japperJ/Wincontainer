@@ -17,6 +17,37 @@ public interface IComposeProjectService
         IReadOnlyList<string> profiles,
         CancellationToken ct = default);
 
+    Task<ComposeReview?> ReviewAsync(
+        string projectName,
+        ComposeOperation operation,
+        IReadOnlyList<string> profiles,
+        CancellationToken ct = default)
+        => ReviewAsync(projectName, profiles, ct);
+
+    /// <summary>
+    /// Parses and reviews an import request without saving the project or mutating the runtime.
+    /// Used by approval-gated import-and-apply flows.
+    /// </summary>
+    Task<ComposeImportResult> ReviewImportAsync(
+        ComposeImportRequest request,
+        IReadOnlyList<string> profiles,
+        CancellationToken ct = default)
+        => ImportAsync(request, ct);
+
+    /// <summary>
+    /// Saves and applies a previously reviewed import only after the review token is validated.
+    /// </summary>
+    Task<ComposeApplyOutcome> ApplyImportAsync(
+        ComposeImportRequest request,
+        string? reviewToken,
+        IReadOnlyList<string> profiles,
+        CancellationToken ct = default)
+        => ApplyAsync(request.Name ?? string.Empty, ComposeOperation.Up, reviewToken, profiles, ct);
+
+    void DiscardReview(string reviewToken)
+    {
+    }
+
     Task<ComposeReconciliationPlan?> PlanAsync(
         string projectName,
         ComposeOperation operation,

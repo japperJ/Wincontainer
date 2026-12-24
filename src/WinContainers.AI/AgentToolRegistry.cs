@@ -52,6 +52,12 @@ public sealed class AgentToolRegistry
         _tools = [];
         foreach (var method in methods)
         {
+            if (string.Equals(method.Name, "deploy_compose_stack", StringComparison.Ordinal)
+                && composeProjectService is null)
+            {
+                continue;
+            }
+
             var function = AIFunctionFactory.Create(method, _implementations, new AIFunctionFactoryOptions
             {
                 Name = method.Name,
@@ -325,13 +331,10 @@ public sealed class ToolImplementations
 
         try
         {
-            var imported = await _composeProjectService.ImportAsync(
-                new ComposeImportRequest(yaml, name),
-                ct);
+            var request = new ComposeImportRequest(yaml, name);
             var selectedProfiles = ParseProfiles(profiles);
-            var review = selectedProfiles.Count == 0
-                ? imported.Review
-                : await _composeProjectService.ReviewAsync(imported.Project.ProjectName, selectedProfiles, ct);
+            var imported = await _composeProjectService.ReviewImportAsync(request, selectedProfiles, ct);
+            var review = imported.Review;
             if (review is null)
                 return ComposeAgentResult.Failure("review_unavailable", "The Compose compatibility review could not be created.");
 
@@ -342,20 +345,16 @@ public sealed class ToolImplementations
             };
             var approved = await _composeApprovalHandler(review, approvalStep, ct);
             if (!approved)
+            {
+                _composeProjectService.DiscardReview(review.ReviewToken);
                 return ComposeAgentResult.Failure("approval_required", "Deployment was not approved after the redacted Compatibility Review.");
+            }
 
-            var outcome = selectedProfiles.Count == 0
-                ? await _composeProjectService.ApplyAsync(
-                    imported.Project.ProjectName,
-                    ComposeOperation.Up,
-                    review.ReviewToken,
-                    ct)
-                : await _composeProjectService.ApplyAsync(
-                    imported.Project.ProjectName,
-                    ComposeOperation.Up,
-                    review.ReviewToken,
-                    selectedProfiles,
-                    ct);
+            var outcome = await _composeProjectService.ApplyImportAsync(
+                request,
+                review.ReviewToken,
+                selectedProfiles,
+                ct);
             return ComposeAgentResult.Outcome(outcome);
         }
         catch (OperationCanceledException)
@@ -387,19 +386,20 @@ internal static class ComposeAgentResult
         "runtime_error", "blocked_configuration", "preflight_failed", "project_not_found",
         "invalid_token", "token_expired", "config_drift", "inventory_drift", "image_drift",
         "compose_unavailable", "invalid_request", "review_unavailable", "approval_required",
-        "compose_deployment_failed"
+        "compose_deployment_failed", "not_applied", "staging_cleanup_failed", "preflight_failed"
     };
 
     private static readonly IReadOnlySet<string> ServiceActions = new HashSet<string>(StringComparer.Ordinal)
     {
         "create", "created", "recreate", "recreated", "start", "started", "stop", "stopped",
-        "remove", "removed", "restart", "restarted", "kept", "keep", "wait", "configure", "pull"
+        "remove", "removed", "restart", "restarted", "kept", "keep", "wait", "configure",
+        "configured", "pull"
     };
 
     private static readonly IReadOnlySet<string> ServiceStatuses = new HashSet<string>(StringComparer.Ordinal)
     {
         "running", "stopped", "created", "started", "removed", "missing", "failed",
-        "blocked", "not_created", "restarted", "already_stopped"
+        "blocked", "not_created", "restarted", "already_stopped", "configured"
     };
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -415,7 +415,37 @@ internal static class ComposeAgentResult
             .OrderBy(group => group.Key)
             .Select(group => $"{group.Key.ToString().ToLowerInvariant()}={group.Count()}");
         var services = string.Join(", ", review.Services.Select(service => service.Service));
-        return $"Review Compose Project '{review.ProjectName}': {review.Services.Count} service(s) [{services}]. Outcomes: {string.Join(", ", counts)}.";
+        var lines = new List<string>
+        {
+            $"Review Compose Project '{review.ProjectName}': {review.Services.Count} service(s) [{services}]. Outcomes: {string.Join(", ", counts)}."
+        };
+        if (review.Engine is { } engine)
+        {
+            lines.Add($"Engine: {engine.Version} (minimum met: {engine.MeetsMinimumVersion}, probed: {engine.Probed}).");
+            if (engine.MissingCapabilities.Count > 0)
+                lines.Add($"Missing capabilities: {string.Join(", ", engine.MissingCapabilities)}.");
+        }
+        if (review.Inventory is { } inventory)
+        {
+            lines.Add($"Inventory: {inventory.Containers} container(s), {inventory.Volumes} volume(s), {inventory.Networks} network(s), {inventory.Images} image(s); available: {inventory.Available}.");
+        }
+        if (review.Plan is { } plan)
+        {
+            lines.Add($"Plan ({plan.Operation}): " + string.Join(", ", plan.Entries.Select(entry =>
+                $"{entry.Service}={entry.Action} ({entry.Reason})")));
+        }
+        foreach (var service in review.Services)
+        {
+            lines.Add(
+                $"- service {service.Service}: image={service.Image}, container={service.ContainerName ?? "(default)"}, " +
+                $"ports=[{string.Join(", ", service.Ports)}], env names=[{string.Join(", ", service.EnvironmentVariables)}], volumes={service.VolumeCount}");
+        }
+        foreach (var row in review.Rows.Where(row => row.Outcome != ComposeReviewOutcome.Supported))
+        {
+            var service = string.IsNullOrWhiteSpace(row.Service) ? "project" : row.Service;
+            lines.Add($"- {service} {row.Setting}: {row.Outcome.ToString().ToLowerInvariant()} — {row.Message}");
+        }
+        return string.Join("\n", lines);
     }
 
     public static string Outcome(ComposeApplyOutcome outcome)
@@ -434,9 +464,33 @@ internal static class ComposeAgentResult
             }).ToList(),
             serviceCount = outcome.Services.Count,
             createdResourceCount = outcome.CreatedResources.Count,
-            retainedResourceCount = outcome.RetainedResources.Count
+            retainedResourceCount = outcome.RetainedResources.Count,
+            createdResources = SafeResourceNames(outcome.CreatedResources, outcome),
+            retainedResources = SafeResourceNames(outcome.RetainedResources, outcome)
         };
         return JsonSerializer.Serialize(projection, JsonOptions);
+    }
+
+    private static IReadOnlyList<string> SafeResourceNames(
+        IReadOnlyList<string> resources,
+        ComposeApplyOutcome outcome)
+    {
+        var anchors = new List<string> { outcome.ProjectName };
+        anchors.AddRange(outcome.Services.Select(service => service.Service));
+        var result = new List<string>();
+        foreach (var resource in resources)
+        {
+            if (string.IsNullOrWhiteSpace(resource))
+                continue;
+            var separator = resource.IndexOf(':', StringComparison.Ordinal);
+            var kind = separator > 0 ? resource[..separator] : "resource";
+            var name = separator > 0 ? resource[(separator + 1)..] : resource;
+            var safe = name.Length > 0
+                && anchors.Any(anchor => !string.IsNullOrWhiteSpace(anchor)
+                    && name.Contains(anchor, StringComparison.OrdinalIgnoreCase));
+            result.Add(safe ? $"{kind}:{name}" : $"{kind}:<redacted>");
+        }
+        return result;
     }
 
     private static string? SafeFailureReason(string? value) =>

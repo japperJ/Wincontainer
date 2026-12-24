@@ -31,6 +31,7 @@ public static class ComposeReconciliationPlanner
     public const string InstanceLimitExceededCode = "instance_limit_exceeded";
     public const string BlockedConfigurationCode = "blocked_configuration";
     public const string ContainerNameConflictCode = "container_name_conflict";
+    public const string PortConflictCode = "port_conflict";
     public const string MissingImageCode = "missing_image";
     public const string MissingDependencyCode = "missing_dependency";
     public const string DependencyCycleCode = "dependency_cycle";
@@ -131,6 +132,31 @@ public static class ComposeReconciliationPlanner
             }
         }
 
+        // Duplicate host port bindings are a whole-graph conflict so no service is recreated
+        // or removed before the doomed binding is discovered mid-apply.
+        var boundPorts = new List<(string Service, ComposePortBinding Binding, string Entry)>();
+        foreach (var service in orderedServices)
+        {
+            foreach (var entry in service.Ports)
+            {
+                if (!ComposePortBinding.TryParse(entry, out var binding, out _) || binding is null)
+                    continue;
+                foreach (var existing in boundPorts)
+                {
+                    if (!binding.ConflictsWith(existing.Binding))
+                        continue;
+                    if (string.Equals(existing.Service, service.Name, StringComparison.Ordinal))
+                        continue;
+                    var message = $"Published host port '{FormatPublishedPort(binding)}' is bound by more than one service ('{existing.Service}' and '{service.Name}').";
+                    issues.Add(new ComposePreflightIssue(service.Name, PortConflictCode, message));
+                    blockedReasons.TryAdd(service.Name, message);
+                    blockedReasons.TryAdd(existing.Service, message);
+                }
+
+                boundPorts.Add((service.Name, binding, entry));
+            }
+        }
+
         foreach (var service in orderedServices)
         {
             if (string.IsNullOrWhiteSpace(service.Image))
@@ -191,6 +217,18 @@ public static class ComposeReconciliationPlanner
                     service.Name,
                     ComposeServiceAction.Recreate,
                     changeReason,
+                    existing.Id,
+                    existing.Name,
+                    service.Image));
+                continue;
+            }
+
+            if (appliedService?.ConfigurationPending == true)
+            {
+                entries.Add(new ComposePlanEntry(
+                    service.Name,
+                    ComposeServiceAction.Configure,
+                    "Post-start container configuration did not complete during the previous apply.",
                     existing.Id,
                     existing.Name,
                     service.Image));
@@ -607,15 +645,15 @@ public static class ComposeReconciliationPlanner
     }
 
     private static bool IsOwnedByProject(ContainerCardData container, string project) =>
-        container.Labels is not null
-        && container.Labels.TryGetValue(ComposeLabels.Project, out var owner)
-        && string.Equals(owner, project, StringComparison.Ordinal);
+        ComposeSharedHelpers.IsOwnedByProject(container, project);
 
     private static bool IsOwnedByService(ContainerCardData container, string project, string service) =>
-        IsOwnedByProject(container, project)
-        && container.Labels is not null
-        && container.Labels.TryGetValue(ComposeLabels.Service, out var owner)
-        && string.Equals(owner, service, StringComparison.Ordinal);
+        ComposeSharedHelpers.IsOwnedContainer(container, project, service);
+
+    private static string FormatPublishedPort(ComposePortBinding binding) =>
+        binding.PublishedStart == binding.PublishedEnd
+            ? $"{binding.PublishedStart}/{binding.Protocol}"
+            : $"{binding.PublishedStart}-{binding.PublishedEnd}/{binding.Protocol}";
 
     private static string ResolveServiceName(ContainerCardData container)
     {

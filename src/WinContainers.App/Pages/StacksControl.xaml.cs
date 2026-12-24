@@ -62,60 +62,33 @@ public sealed partial class StacksControl : UserControl
         => await ReviewAndApplyAsync(sender, ComposeOperation.Down);
 
     private async void Stop_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: StackProjectViewModel project } button)
-            return;
-        using var guard = new ButtonGuard(button);
-        if (!await ConfirmAsync($"Stop {project.ProjectName}?", "This stops all Project-Owned containers.", "Stop"))
-            return;
-        await _viewModel.StopAsync(project);
-    }
+        => await ReviewAndApplyAsync(sender, ComposeOperation.Stop);
 
     private async void Remove_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: StackProjectViewModel project } button)
-            return;
-        using var guard = new ButtonGuard(button);
-        if (!await ConfirmAsync($"Remove {project.ProjectName}?", "This removes only Project-Owned resources and forgets the saved project.", "Remove"))
-            return;
-        await _viewModel.RemoveAsync(project);
-    }
+        => await ReviewAndApplyAsync(sender, ComposeOperation.Remove);
 
     private async Task ReviewAndApplyAsync(object sender, ComposeOperation operation)
     {
         if (sender is not Button { DataContext: StackProjectViewModel project } button)
             return;
         using var guard = new ButtonGuard(button);
-        var review = await _viewModel.ReviewAsync(project);
-        if (review is null || string.IsNullOrWhiteSpace(project.ReviewToken)
-            || review.HasBlockers || review.Plan?.CanApply == false)
+        var review = await _viewModel.ReviewAsync(project, operation);
+        if (review is null)
             return;
 
+        var canApply = _viewModel.CanApplyReview(project, operation);
         var result = await new ContentDialog
         {
             Title = $"Review {operation} for {project.ProjectName}",
             Content = BuildReviewContent(review),
             PrimaryButtonText = "Apply reviewed plan",
+            IsPrimaryButtonEnabled = canApply,
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
+            DefaultButton = canApply ? ContentDialogButton.Primary : ContentDialogButton.Close,
             XamlRoot = XamlRoot
         }.ShowAsync();
         if (result == ContentDialogResult.Primary)
             await _viewModel.ApplyReviewedAsync(project, operation);
-    }
-
-    private async Task<bool> ConfirmAsync(string title, string message, string action)
-    {
-        var result = await new ContentDialog
-        {
-            Title = title,
-            Content = message,
-            PrimaryButtonText = action,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot
-        }.ShowAsync();
-        return result == ContentDialogResult.Primary;
     }
 
     private static object BuildReviewContent(ComposeReview review)
@@ -133,6 +106,17 @@ public sealed partial class StacksControl : UserControl
                 Text = $"{row.Service}: {row.Setting} — {row.Outcome}: {row.Message}",
                 TextWrapping = TextWrapping.Wrap
             });
+        }
+        if (review.Plan is { } plan)
+        {
+            foreach (var entry in plan.Entries)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = $"Plan: {entry.Service} — {entry.Action}: {entry.Reason}",
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
         }
         return panel;
     }

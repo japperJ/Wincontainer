@@ -73,10 +73,10 @@ public sealed class ComposeDiagnosticsTests
             && row.Outcome == ComposeReviewOutcome.Ignored);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "logging"
-            && row.Outcome == ComposeReviewOutcome.Ignored);
-         desired.ReviewRows.Should().Contain(row =>
-             row.Service == "web" && row.Setting == "deploy"
-             && row.Outcome == ComposeReviewOutcome.Ignored);
+            && row.Outcome == ComposeReviewOutcome.Blocked);
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "deploy.replicas"
+            && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build"
             && row.Outcome == ComposeReviewOutcome.Blocked);
@@ -97,6 +97,120 @@ public sealed class ComposeDiagnosticsTests
         desired.Services["web"].DependsOn["db"].Should().Be("service_healthy");
         desired.Services["web"].Networks["backend"].Aliases.Should().Equal("web");
         desired.Services["web"].Healthcheck!.Interval.Should().Be("10s");
+    }
+
+    [Fact]
+    public void Parse_UnsupportedLongFormSubkeysAndBehaviorKeys_AreBlockedOrIgnoredWithWarning()
+    {
+        const string yaml = """
+            name: subkeys
+            services:
+              web:
+                image: nginx
+                privileged: true
+                ports:
+                  - target: 80
+                    published: 8080
+                    mode: host
+                    name: web-http
+                volumes:
+                  - type: volume
+                    source: data
+                    target: /data
+                    consistency: cached
+                deploy:
+                  resources:
+                    limits:
+                      cpus: "0.5"
+                      memory: 128M
+                      devices: []
+                depends_on:
+                  db:
+                    condition: service_started
+                    restart: true
+                networks:
+                  backend:
+                    aliases: [web]
+                    ipv4_address: 172.20.0.5
+              db:
+                image: postgres:16
+            """;
+
+        var desired = ComposeFileParser.Parse(yaml, new ComposeParseOptions { DefaultProjectName = "subkeys" });
+
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "privileged" && row.Outcome == ComposeReviewOutcome.Blocked);
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "ports.mode" && row.Outcome == ComposeReviewOutcome.Blocked);
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "ports.name" && row.Outcome == ComposeReviewOutcome.Ignored);
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "volumes.consistency" && row.Outcome == ComposeReviewOutcome.Blocked);
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "deploy.resources.limits.devices" && row.Outcome == ComposeReviewOutcome.Blocked);
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "depends_on.restart" && row.Outcome == ComposeReviewOutcome.Blocked);
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "networks.ipv4_address" && row.Outcome == ComposeReviewOutcome.Blocked);
+    }
+
+    [Fact]
+    public void Parse_UnsupportedVolumeType_IsBlockedInsteadOfTreatedAsBind()
+    {
+        const string yaml = """
+            name: volumetype
+            services:
+              web:
+                image: nginx
+                volumes:
+                  - type: npipe
+                    source: ignored
+                    target: /data
+            """;
+
+        var desired = ComposeFileParser.Parse(yaml, new ComposeParseOptions { DefaultProjectName = "volumetype" });
+
+        desired.ReviewRows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "volumes.type" && row.Outcome == ComposeReviewOutcome.Blocked);
+        desired.Services["web"].Volumes.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("70000:80")]
+    [InlineData("8080:70000")]
+    [InlineData("abc:80")]
+    [InlineData("9000-9001:80")]
+    [InlineData("80/icmp")]
+    [InlineData("1:2:3:4")]
+    public void Parse_InvalidPortEntries_FailClosed(string port)
+    {
+        var yaml = $"services:\n  web:\n    image: nginx\n    ports:\n      - \"{port}\"\n";
+        var act = () => ComposeFileParser.Parse(yaml, new ComposeParseOptions { DefaultProjectName = "badport" });
+
+        act.Should().Throw<ComposeParseException>().WithMessage("*port*");
+    }
+
+    [Theory]
+    [InlineData("abc", "256M")]
+    [InlineData("0", "256M")]
+    [InlineData("-1", "256M")]
+    [InlineData("0.5", "not-a-size")]
+    [InlineData("0.5", "0")]
+    public void Parse_InvalidDeployResourceValues_FailClosed(string cpus, string memory)
+    {
+        var yaml = $"""
+            services:
+              web:
+                image: nginx
+                deploy:
+                  resources:
+                    limits:
+                      cpus: "{cpus}"
+                      memory: "{memory}"
+            """;
+        var act = () => ComposeFileParser.Parse(yaml, new ComposeParseOptions { DefaultProjectName = "badresources" });
+
+        act.Should().Throw<ComposeParseException>();
     }
 
     [Theory]

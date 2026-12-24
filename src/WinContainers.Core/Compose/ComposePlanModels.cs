@@ -9,6 +9,7 @@ namespace WinContainers.Core.Compose;
 public enum ComposeServiceAction
 {
     Keep,
+    Configure,
     Start,
     Create,
     Recreate,

@@ -75,24 +75,6 @@ _Avoid_: Verification script, health command
 A non-secret record linking an installed workload to the exact **Installable Template**, catalog revision, and applied **Install Parameters** from which it was created.
 _Avoid_: Template history, install metadata
 
-## Logging terms
-
-**Log Window**:
-A top-level window that shows one **Log Source**, detached from the main window.
-_Avoid_: Log popup, floating console, log dialog
-
-**Log Source**:
-What a **Log Window** shows: the logs of one container, or the app **Output Pane** feed.
-_Avoid_: Log target, log stream kind
-
-**Log Session**:
-The shared, ref-counted buffer and stream behind one **Log Source**. Every view of that source - in-window or detached - reads the same **Log Session**.
-_Avoid_: Log cache, log stream instance
-
-**Output Pane**:
-The App Output surface at the bottom of the main window, backed by the in-memory output log.
-_Avoid_: Console pane, terminal pane, bottom pane
-
 ## Privilege terms
 
 **Install-Time Elevation**:
@@ -106,6 +88,20 @@ _Avoid_: admin session, user session
 **Elevated Installer Staging**:
 The administrator-owned staging directory under `%ProgramData%` used only by the installer, onboarding prerequisite helper, and consent-gated WSLC update to hand files to an elevated step. It is never used during normal application operation.
 _Avoid_: elevated cache, runtime staging
+
+## Logging terms
+
+**Log Source**:
+A feed whose logs can be viewed: one container's logs or the application Output feed.
+_Avoid_: log target. ("Log stream" names the transport that feeds a session, as in `ILogStreamSource`/`ContainerLogStreamSource`, not the source identity.)
+
+**Log Session**:
+The shared buffer and stream for one **Log Source**, reference counted by the views attached to it.
+_Avoid_: log window state, log cache
+
+**Log Window**:
+A detached top-level window that mirrors one **Log Session**. At most one exists per **Log Source**; closing it detaches its view without discarding the shared buffer, and its source picker retargets the same window instead of opening another.
+_Avoid_: pop-out, detached tab
 
 ## Compose terms
 

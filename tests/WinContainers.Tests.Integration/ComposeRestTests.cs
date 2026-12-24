@@ -335,9 +335,15 @@ public sealed class ComposeRestTests : ServiceHostTestBase
                     {
                         ElicitationHandler = (request, _) =>
                         {
-                            (request?.Message ?? string.Empty).Should().NotContain(SecretValue);
-                            (request?.Message ?? string.Empty).Should().NotContain("hello");
-                            (request?.Message ?? string.Empty).Should().NotContain("/usr/share/nginx/html");
+                            var message = request?.Message ?? string.Empty;
+                            message.Should().NotContain(SecretValue);
+                            message.Should().NotContain("hello");
+                            message.Should().NotContain("/usr/share/nginx/html");
+                            message.Should().Contain("compose_restart");
+                            message.Should().Contain("rows");
+                            message.Should().Contain("plan");
+                            message.Should().Contain("Restart");
+                            message.Should().Contain("8080:80");
                             return ValueTask.FromResult(new ElicitResult
                             {
                                 Action = "accept",

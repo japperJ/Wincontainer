@@ -614,23 +614,26 @@ internal static class ComposeReviewPlanner
 
         if (service.Dns.Count > 0 || service.DnsSearch.Count > 0 || service.DnsOptions.Count > 0)
         {
-            var outcome = capabilities.Supports(WslcCapabilityNames.Dns)
-                ? ComposeReviewOutcome.Supported
-                : ComposeReviewOutcome.Blocked;
-            rows.Add(new ComposeReviewRow(service.Name, "dns", outcome,
-                outcome == ComposeReviewOutcome.Supported
+            var missing = new List<string>();
+            if (service.Dns.Count > 0 && !capabilities.Supports(WslcCapabilityNames.Dns))
+                missing.Add("--dns");
+            if (service.DnsSearch.Count > 0 && !capabilities.Supports(WslcCapabilityNames.DnsSearch))
+                missing.Add("--dns-search");
+            if (service.DnsOptions.Count > 0 && !capabilities.Supports(WslcCapabilityNames.DnsOptions))
+                missing.Add("--dns-option");
+            var supported = missing.Count == 0;
+            rows.Add(new ComposeReviewRow(service.Name, "dns",
+                supported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                supported
                     ? "DNS servers, search domains, and options will be applied."
-                    : "DNS settings require engine support for custom DNS configuration."));
+                    : $"DNS settings require unsupported engine flags: {string.Join(", ", missing)}."));
         }
 
         if (service.ExtraHosts.Count > 0)
         {
-            var native = capabilities.Supports(WslcCapabilityNames.ExtraHosts);
             rows.Add(new ComposeReviewRow(service.Name, "extra_hosts",
-                native ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Approximated,
-                native
-                    ? "Extra host entries will be applied by the engine."
-                    : "The engine has no --add-host flag; extra host entries will be appended to /etc/hosts after start."));
+                ComposeReviewOutcome.Approximated,
+                "Extra host entries will be appended to /etc/hosts after start because the engine lacks native --add-host support."));
         }
 
         if (service.Restart is not null)
@@ -666,11 +669,35 @@ internal static class ComposeReviewPlanner
         }
 
         if (service.Healthcheck is not null)
+        {
+            var health = service.Healthcheck;
+            var missing = new List<string>();
+            if (health.Disabled)
+            {
+                if (!capabilities.Supports(WslcCapabilityNames.HealthcheckDisable))
+                    missing.Add("--no-healthcheck");
+            }
+            else
+            {
+                if (health.Test.Count > 0 && !capabilities.Supports(WslcCapabilityNames.Healthcheck))
+                    missing.Add("--health-cmd");
+                if (!string.IsNullOrWhiteSpace(health.Interval) && !capabilities.Supports(WslcCapabilityNames.HealthcheckInterval))
+                    missing.Add("--health-interval");
+                if (!string.IsNullOrWhiteSpace(health.Timeout) && !capabilities.Supports(WslcCapabilityNames.HealthcheckTimeout))
+                    missing.Add("--health-timeout");
+                if (health.Retries is not null && !capabilities.Supports(WslcCapabilityNames.HealthcheckRetries))
+                    missing.Add("--health-retries");
+                if (!string.IsNullOrWhiteSpace(health.StartPeriod) && !capabilities.Supports(WslcCapabilityNames.HealthcheckStartPeriod))
+                    missing.Add("--health-start-period");
+            }
+
+            var supported = missing.Count == 0;
             rows.Add(new ComposeReviewRow(service.Name, "healthcheck.options",
-                capabilities.Supports(WslcCapabilityNames.Healthcheck) ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
-                capabilities.Supports(WslcCapabilityNames.Healthcheck)
+                supported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                supported
                     ? "The native healthcheck options will be applied."
-                    : "Healthchecks require native healthcheck support."));
+                    : $"Healthcheck options require unsupported engine flags: {string.Join(", ", missing)}."));
+        }
 
         if (service.Labels.Count > 0)
         {
@@ -687,11 +714,14 @@ internal static class ComposeReviewPlanner
             var names = string.Join(", ", service.Secrets.Select(secret => secret.Source)
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal));
+            var supported = capabilities.Supports(WslcCapabilityNames.Volumes);
             rows.Add(new ComposeReviewRow(
                 service.Name,
                 "secrets",
-                ComposeReviewOutcome.Supported,
-                $"{service.Secrets.Count} secret mount(s) will be staged and bind-mounted read-only: {names}."));
+                supported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                supported
+                    ? $"{service.Secrets.Count} secret mount(s) will be staged and bind-mounted read-only: {names}."
+                    : "Secret mounts require engine support for read-only bind mounts (--volume)."));
         }
 
         if (service.Configs.Count > 0)
@@ -699,61 +729,28 @@ internal static class ComposeReviewPlanner
             var names = string.Join(", ", service.Configs.Select(config => config.Source)
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(name => name, StringComparer.Ordinal));
+            var supported = capabilities.Supports(WslcCapabilityNames.Volumes);
             rows.Add(new ComposeReviewRow(
                 service.Name,
                 "configs",
-                ComposeReviewOutcome.Supported,
-                $"{service.Configs.Count} config mount(s) will be staged and bind-mounted read-only: {names}."));
+                supported ? ComposeReviewOutcome.Supported : ComposeReviewOutcome.Blocked,
+                supported
+                    ? $"{service.Configs.Count} config mount(s) will be staged and bind-mounted read-only: {names}."
+                    : "Config mounts require engine support for read-only bind mounts (--volume)."));
         }
     }
 
     private static string ResolveVolumeName(ComposeDesiredConfiguration desired, string source) =>
-        desired.Volumes.TryGetValue(source, out var config)
-            ? ComposeResourceNaming.Volume(desired.ProjectName, config)
-            : ComposeResourceNaming.Volume(desired.ProjectName, source);
+        ComposeSharedHelpers.ResolveVolumeName(desired, source);
 
     private static bool IsOwnedByProject(ContainerCardData container, string projectName) =>
-        container.Labels is not null
-        && container.Labels.TryGetValue(ComposeLabels.Project, out var owner)
-        && string.Equals(owner, projectName, StringComparison.Ordinal)
-        && container.Labels.TryGetValue(ComposeLabels.Managed, out var managed)
-        && string.Equals(managed, ComposeLabels.ManagedValue, StringComparison.Ordinal);
+        ComposeSharedHelpers.IsOwnedByProject(container, projectName);
 
     private static bool IsOwnedContainer(ContainerCardData container, string projectName, string serviceName) =>
-        IsOwnedByProject(container, projectName)
-        && container.Labels is not null
-        && container.Labels.TryGetValue(ComposeLabels.Service, out var service)
-        && string.Equals(service, serviceName, StringComparison.Ordinal);
+        ComposeSharedHelpers.IsOwnedContainer(container, projectName, serviceName);
 
-    private static bool HasImage(IReadOnlyList<ImageEntryData> images, string image)
-    {
-        if (images.Count == 0)
-            return false;
-
-        var reference = image;
-        var digestIndex = reference.IndexOf('@');
-        if (digestIndex > 0)
-            reference = reference[..digestIndex];
-
-        var slashIndex = reference.LastIndexOf('/');
-        var colonIndex = reference.LastIndexOf(':');
-        string repository;
-        string tag;
-        if (colonIndex > slashIndex)
-        {
-            repository = reference[..colonIndex];
-            tag = reference[(colonIndex + 1)..];
-        }
-        else
-        {
-            repository = reference;
-            tag = "latest";
-        }
-
-        return images.Any(entry =>
-            string.Equals(entry.Repository, repository, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(entry.Tag, tag, StringComparison.OrdinalIgnoreCase));
-    }
+    private static bool HasImage(IReadOnlyList<ImageEntryData> images, string image) =>
+        ComposeSharedHelpers.HasImage(images, image);
 
     private static string ComputeFingerprint<T>(T value)
     {

@@ -595,6 +595,174 @@ public sealed class ComposeReviewContractTests : IDisposable
         harness.Store.Get("demo")!.Applied.Should().BeNull();
     }
 
+    [Fact]
+    public async Task Apply_OldEngineWithoutResourceLabelSupport_RemoveDeletesSavedUnlabeledResources()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = new WslcCapabilities
+        {
+            Version = "2.9.3.0",
+            ParsedVersion = new Version(2, 9, 3, 0),
+            ProbeSucceeded = true,
+            MeetsMinimumVersion = true,
+            SupportedCapabilities = WslcCapabilityNames.All
+                .Where(name => name is not WslcCapabilityNames.NetworkLabels and not WslcCapabilityNames.VolumeLabels)
+                .ToList(),
+            MissingCapabilities = [WslcCapabilityNames.NetworkLabels, WslcCapabilityNames.VolumeLabels]
+        };
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        harness.Driver.AddNetwork("unowned_network");
+        harness.Driver.AddVolume("unowned_volume");
+
+        var remove = await harness.Service.RemoveAsync("demo");
+
+        remove.Success.Should().BeTrue(remove.Message);
+        harness.Driver.MutatingCalls.Should().Contain("rm-network demo_default");
+        harness.Driver.MutatingCalls.Should().Contain("rm-volume demo_data");
+        harness.Driver.MutatingCalls.Should().NotContain("rm-network unowned_network");
+        harness.Driver.MutatingCalls.Should().NotContain("rm-volume unowned_volume");
+        harness.Store.Get("demo").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Import_MissingDnsOptionOrHealthFlagCapability_BlocksAffectedRows()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = MissingCapability(WslcCapabilityNames.DnsOptions);
+        const string dnsYaml = """
+            name: demo
+            services:
+              web:
+                image: nginx:alpine
+                dns_opt: [ndots:1]
+            """;
+        var dns = await harness.Service.ImportAsync(new ComposeImportRequest(dnsYaml));
+        dns.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "dns" && row.Outcome == ComposeReviewOutcome.Blocked
+            && row.Message.Contains("--dns-option", StringComparison.Ordinal));
+
+        var healthHarness = new Harness(_directory);
+        healthHarness.Driver.Capabilities = MissingCapability(WslcCapabilityNames.HealthcheckTimeout);
+        const string healthYaml = """
+            name: demo
+            services:
+              web:
+                image: nginx:alpine
+                healthcheck:
+                  test: [CMD, "true"]
+                  timeout: 2s
+            """;
+        var health = await healthHarness.Service.ImportAsync(new ComposeImportRequest(healthYaml));
+        health.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "healthcheck.options" && row.Outcome == ComposeReviewOutcome.Blocked
+            && row.Message.Contains("--health-timeout", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Import_MissingVolumeCapability_BlocksSecretAndConfigMounts()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(Path.Combine(_directory, "secret.txt"), "secret-sentinel");
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = MissingCapability(WslcCapabilityNames.Volumes);
+        const string yaml = """
+            name: demo
+            secrets:
+              api_key:
+                file: ./secret.txt
+            configs:
+              app_cfg:
+                content: config-sentinel
+            services:
+              web:
+                image: nginx:alpine
+                secrets: [api_key]
+                configs: [app_cfg]
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml)
+        {
+            SourcePath = Path.Combine(_directory, "docker-compose.yml")
+        });
+
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "secrets" && row.Outcome == ComposeReviewOutcome.Blocked);
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "configs" && row.Outcome == ComposeReviewOutcome.Blocked);
+        JsonSerializer.Serialize(imported.Review).Should().NotContain("secret-sentinel");
+        JsonSerializer.Serialize(imported.Review).Should().NotContain("config-sentinel");
+    }
+
+    [Fact]
+    public async Task Review_ProducesOperationSpecificPlans()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+
+        var restart = await harness.Service.ReviewAsync("demo", ComposeOperation.Restart, Array.Empty<string>());
+        restart!.Plan!.Operation.Should().Be(ComposeOperation.Restart);
+        restart.Plan.Entries.Should().Contain(entry => entry.Action == ComposeServiceAction.Restart);
+
+        var stop = await harness.Service.ReviewAsync("demo", ComposeOperation.Stop, Array.Empty<string>());
+        stop!.Plan!.Operation.Should().Be(ComposeOperation.Stop);
+        stop.Plan.Entries.Should().Contain(entry => entry.Action == ComposeServiceAction.Stop);
+
+        var down = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
+        down!.Plan!.Operation.Should().Be(ComposeOperation.Down);
+        down.Plan.Entries.Should().Contain(entry => entry.Action == ComposeServiceAction.Remove);
+    }
+
+    [Fact]
+    public async Task ApplyStopAndRestart_WhenInventoryOrImageDriftsAfterReview_RejectsStaleWithoutMutation()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+
+        var stopReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Stop, Array.Empty<string>());
+        harness.Driver.AddNetwork("external-network");
+        var mutationsBefore = harness.Driver.MutatingCalls.Count;
+        var stop = await harness.Service.ApplyAsync("demo", ComposeOperation.Stop, stopReview!.ReviewToken);
+        stop.Success.Should().BeFalse();
+        stop.FailureReason.Should().Be("inventory_drift");
+        harness.Driver.MutatingCalls.Should().HaveCount(mutationsBefore);
+
+        var restartReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Restart, Array.Empty<string>());
+        harness.Driver.AddImage("nginx", "alpine", "img-changed");
+        var restart = await harness.Service.ApplyAsync("demo", ComposeOperation.Restart, restartReview!.ReviewToken);
+        restart.Success.Should().BeFalse();
+        restart.FailureReason.Should().Be("image_drift");
+        harness.Driver.MutatingCalls.Should().HaveCount(mutationsBefore);
+    }
+
+    [Fact]
+    public async Task ApplyDown_OnHealthyProject_RequiresTokenAndRejectsConfigDrift()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml));
+        var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        harness.Driver.MutatingCalls.Clear();
+
+        var noToken = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, null);
+        noToken.Success.Should().BeFalse();
+        noToken.FailureReason.Should().Be("invalid_token");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+
+        var downReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
+        await harness.Service.ImportAsync(new ComposeImportRequest(RichYaml.Replace("8080:80", "8081:80", StringComparison.Ordinal)));
+        var drifted = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, downReview!.ReviewToken);
+        drifted.Success.Should().BeFalse();
+        drifted.FailureReason.Should().Be("config_drift");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
     private static WslcCapabilities MissingCapability(string missing)
     {
         var all = WslcCapabilities.AllSupported();

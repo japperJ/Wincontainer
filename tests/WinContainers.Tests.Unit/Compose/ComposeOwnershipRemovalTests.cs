@@ -80,7 +80,8 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
         var outcomeJson = JsonSerializer.Serialize(outcome);
         outcomeJson.Should().NotContain(SecretValue);
 
-        var down = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, null);
+        var downReview = await harness.Service.ReviewAsync("demo", ComposeOperation.Down, Array.Empty<string>());
+        var down = await harness.Service.ApplyAsync("demo", ComposeOperation.Down, downReview!.ReviewToken);
         down.Success.Should().BeTrue(down.Message);
         harness.Driver.RemovedNetworks.Should().BeEmpty();
         harness.Driver.RemovedVolumes.Should().BeEmpty();
@@ -128,7 +129,8 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
         run.Volumes.Should().Contain("override_data:/data");
         run.Volumes.Should().Contain("shared-data:/shared");
 
-        var down = await harness.Service.ApplyAsync("override", ComposeOperation.Down, null);
+        var downReview = await harness.Service.ReviewAsync("override", ComposeOperation.Down, Array.Empty<string>());
+        var down = await harness.Service.ApplyAsync("override", ComposeOperation.Down, downReview!.ReviewToken);
         down.Success.Should().BeTrue(down.Message);
         harness.Driver.RemovedNetworks.Should().BeEmpty();
         harness.Driver.RemainingNetworks.Should().Contain("shared-backend");
@@ -191,7 +193,8 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
 
         await SeedForeignResourcesAsync(harness);
 
-        var down = await harness.Service.ApplyAsync("alpha", ComposeOperation.Down, null);
+        var downReview = await harness.Service.ReviewAsync("alpha", ComposeOperation.Down, Array.Empty<string>());
+        var down = await harness.Service.ApplyAsync("alpha", ComposeOperation.Down, downReview!.ReviewToken);
 
         down.Success.Should().BeTrue(down.Message);
         harness.Driver.RemovedContainers.Should().BeEquivalentTo(["id-alpha-web", "id-alpha-proxy"]);
@@ -278,7 +281,8 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
         await reparse.Should().ThrowAsync<ComposeParseException>();
         harness.Store.Get("alpha")!.Applied.Should().NotBeNull();
 
-        var down = await harness.Service.ApplyAsync("alpha", ComposeOperation.Down, null);
+        var downReview = await harness.Service.ReviewAsync("alpha", ComposeOperation.Down, Array.Empty<string>());
+        var down = await harness.Service.ApplyAsync("alpha", ComposeOperation.Down, downReview!.ReviewToken);
         down.Success.Should().BeTrue(down.Message);
         harness.Driver.RemovedContainers.Should().BeEquivalentTo(["id-alpha-web", "id-alpha-proxy"]);
         harness.Driver.RemovedNetworks.Should().Equal("alpha_default");
@@ -314,6 +318,71 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
         harness.Driver.RemovedVolumes.Should().Equal("orphan_data");
         harness.Driver.RemainingVolumes.Should().Contain("unowned_volume");
         harness.Driver.RemainingNetworks.Should().Contain("unowned_network");
+    }
+
+    [Fact]
+    public async Task GetStatus_DoesNotClaimUnownedContainerByExpectedName()
+    {
+        var harness = new Harness(_directory);
+        await harness.Service.ImportAsync(new ComposeImportRequest(AlphaYaml));
+        harness.Driver.SeedContainer("unowned-id", "alpha-web");
+
+        var status = await harness.Service.GetStatusAsync("alpha");
+
+        status.Should().NotBeNull();
+        status!.Services.Single(service => service.Service == "web").State.Should().Be("missing");
+    }
+
+    [Fact]
+    public async Task DownAndRemove_WhenContainerRemovalFails_ReportRetainedResourcesHonestly()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(AlphaYaml));
+        var up = await harness.Service.ApplyAsync("alpha", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        await SeedForeignResourcesAsync(harness);
+
+        var review = await harness.Service.ReviewAsync("alpha", ComposeOperation.Down, Array.Empty<string>());
+        harness.Driver.RemoveContainerError = "wslc error (1): removal denied";
+        var down = await harness.Service.ApplyAsync("alpha", ComposeOperation.Down, review!.ReviewToken);
+
+        down.Success.Should().BeFalse();
+        down.RetainedResources.Should().Contain("container:alpha-web");
+        down.RetainedResources.Should().Contain("container:alpha-proxy");
+        down.RetainedResources.Should().Contain("network:alpha_default");
+        down.RetainedResources.Should().Contain("volume:alpha_data");
+        down.RetainedResources.Should().NotContain(entry => entry.Contains("shared", StringComparison.Ordinal));
+        down.RetainedResources.Should().NotContain(entry => entry.Contains("beta", StringComparison.Ordinal));
+        harness.Driver.RemovedNetworks.Should().BeEmpty();
+
+        var remove = await harness.Service.RemoveAsync("alpha");
+        remove.Success.Should().BeFalse();
+        remove.RetainedResources.Should().Contain("container:alpha-web");
+        remove.RetainedResources.Should().Contain("container:alpha-proxy");
+        remove.RetainedResources.Should().Contain("network:alpha_default");
+        remove.RetainedResources.Should().Contain("volume:alpha_data");
+        harness.Driver.RemovedVolumes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Remove_WhenNetworkRemovalFails_ReportsRemainingNetworkAndVolumes()
+    {
+        var harness = new Harness(_directory);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(AlphaYaml));
+        var up = await harness.Service.ApplyAsync("alpha", ComposeOperation.Up, imported.Review.ReviewToken);
+        up.Success.Should().BeTrue(up.Message);
+        await SeedForeignResourcesAsync(harness);
+        harness.Driver.RemoveNetworkError = "wslc error (1): network busy";
+
+        var remove = await harness.Service.RemoveAsync("alpha");
+
+        remove.Success.Should().BeFalse();
+        remove.RetainedResources.Should().Contain("network:alpha_default");
+        remove.RetainedResources.Should().Contain("volume:alpha_data");
+        remove.RetainedResources.Should().NotContain(entry => entry.Contains("shared", StringComparison.Ordinal));
+        remove.RetainedResources.Should().NotContain(entry => entry.Contains("beta", StringComparison.Ordinal));
+        harness.Driver.RemovedVolumes.Should().BeEmpty();
+        harness.Store.Get("alpha").Should().NotBeNull();
     }
 
     [Fact]

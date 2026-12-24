@@ -812,7 +812,7 @@ public static class ComposeFileParser
                     ParseConfigMounts(serviceName, pair.Value, serviceConfigs, diagnostics, configs);
                     break;
                 case "depends_on":
-                    dependsOn = ParseDependsOn(serviceName, pair.Value);
+                    dependsOn = ParseDependsOn(serviceName, pair.Value, diagnostics);
                     diagnostics.Add(new ComposeReviewRow(
                         serviceName,
                         "depends_on",
@@ -821,7 +821,7 @@ public static class ComposeFileParser
                     break;
                 case "networks":
                 {
-                    networks = ParseServiceNetworks(serviceName, pair.Value);
+                    networks = ParseServiceNetworks(serviceName, pair.Value, diagnostics);
                     diagnostics.Add(new ComposeReviewRow(
                         serviceName,
                         "networks",
@@ -876,8 +876,12 @@ public static class ComposeFileParser
                     diagnostics.Add(new ComposeReviewRow(
                         serviceName,
                         key,
-                        ComposeReviewOutcome.Ignored,
-                        $"Service setting '{key}' is not supported yet and was ignored with a warning."));
+                        key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
+                            ? ComposeReviewOutcome.Ignored
+                            : ComposeReviewOutcome.Blocked,
+                        key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
+                            ? $"Extension setting '{key}' is ignored with a warning."
+                            : $"Service setting '{key}' is not supported yet and may change runtime behavior; it must be removed before apply."));
                     break;
             }
         }
@@ -959,10 +963,48 @@ public static class ComposeFileParser
         {
             if (item is Dictionary<string, object?> mapping)
             {
+                foreach (var key in mapping.Keys)
+                {
+                    switch (key)
+                    {
+                        case "target":
+                        case "published":
+                        case "host_ip":
+                        case "protocol":
+                            break;
+                        case "name":
+                            diagnostics.Add(new ComposeReviewRow(
+                                serviceName,
+                                "ports.name",
+                                ComposeReviewOutcome.Ignored,
+                                "Port name metadata is cosmetic and was ignored with a warning."));
+                            break;
+                        case "mode":
+                        case "app_protocol":
+                            diagnostics.Add(new ComposeReviewRow(
+                                serviceName,
+                                $"ports.{key}",
+                                ComposeReviewOutcome.Blocked,
+                                $"Port setting '{key}' changes runtime behavior and is not supported."));
+                            break;
+                        default:
+                            diagnostics.Add(new ComposeReviewRow(
+                                serviceName,
+                                $"ports.{key}",
+                                key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
+                                    ? ComposeReviewOutcome.Ignored
+                                    : ComposeReviewOutcome.Blocked,
+                                $"Port setting '{key}' is not supported{(key.StartsWith("x-", StringComparison.OrdinalIgnoreCase) ? " and was ignored with a warning." : ".")}"));
+                            break;
+                    }
+                }
+
                 var target = RequireScalar(GetValue(mapping, "target"), $"Service '{serviceName}' port target");
                 var published = GetScalar(mapping, "published");
                 var hostIp = GetScalar(mapping, "host_ip");
                 var protocol = GetScalar(mapping, "protocol");
+                if (!string.IsNullOrWhiteSpace(hostIp) && hostIp.Contains(':') && !hostIp.StartsWith('['))
+                    hostIp = $"[{hostIp}]";
                 var longValue = string.IsNullOrWhiteSpace(published)
                     ? target
                     : string.IsNullOrWhiteSpace(hostIp)
@@ -970,6 +1012,7 @@ public static class ComposeFileParser
                         : $"{hostIp}:{published}:{target}";
                 if (!string.IsNullOrWhiteSpace(protocol) && !string.Equals(protocol, "tcp", StringComparison.OrdinalIgnoreCase))
                     longValue += $"/{protocol}";
+                ValidatePortEntry(serviceName, longValue);
                 ports.Add(longValue);
                 continue;
             }
@@ -977,8 +1020,15 @@ public static class ComposeFileParser
             var value = RequireScalar(item, $"Service '{serviceName}' setting 'ports'");
             if (string.IsNullOrWhiteSpace(value))
                 throw new ComposeParseException($"Service '{serviceName}' has an empty port entry.");
+            ValidatePortEntry(serviceName, value);
             ports.Add(value);
         }
+    }
+
+    private static void ValidatePortEntry(string serviceName, string value)
+    {
+        if (!ComposePortBinding.TryParse(value, out _, out var error))
+            throw new ComposeParseException($"Service '{serviceName}' has an invalid port entry: {error}");
     }
 
     private static void ParseVolumes(
@@ -994,11 +1044,104 @@ public static class ComposeFileParser
         {
             if (item is Dictionary<string, object?> mapping)
             {
+                var hasUnsupportedType = false;
+                var type = GetScalar(mapping, "type") ?? "volume";
+                if (type is not ("volume" or "bind" or "tmpfs"))
+                {
+                    hasUnsupportedType = true;
+                    diagnostics.Add(new ComposeReviewRow(
+                        serviceName,
+                        "volumes.type",
+                        ComposeReviewOutcome.Blocked,
+                        "This long-form volume type is not supported; only volume, bind, and tmpfs mounts are supported."));
+                }
+
+                foreach (var key in mapping.Keys)
+                {
+                    switch (key)
+                    {
+                        case "type":
+                        case "source":
+                        case "target":
+                        case "read_only":
+                        case "readonly":
+                        case "mode":
+                        case "volume.nocopy":
+                            break;
+                        case "volume":
+                            if (mapping[key] is Dictionary<string, object?> volumeOptions)
+                            {
+                                foreach (var optionKey in volumeOptions.Keys)
+                                {
+                                    diagnostics.Add(new ComposeReviewRow(
+                                        serviceName,
+                                        $"volumes.volume.{optionKey}",
+                                        optionKey == "nocopy"
+                                            ? ComposeReviewOutcome.Supported
+                                            : ComposeReviewOutcome.Blocked,
+                                        optionKey == "nocopy"
+                                            ? "Volume nocopy behavior is applied."
+                                            : $"Volume option '{optionKey}' is not supported."));
+                                }
+                            }
+                            else if (mapping[key] is not null)
+                            {
+                                throw new ComposeParseException($"Service '{serviceName}' long-form volume 'volume' must be a mapping.");
+                            }
+                            break;
+                        case "tmpfs":
+                            if (mapping[key] is Dictionary<string, object?> tmpfsOptions)
+                            {
+                                foreach (var optionKey in tmpfsOptions.Keys)
+                                {
+                                    diagnostics.Add(new ComposeReviewRow(
+                                        serviceName,
+                                        $"volumes.tmpfs.{optionKey}",
+                                        ComposeReviewOutcome.Blocked,
+                                        $"Long-form tmpfs option '{optionKey}' is not supported on this volume entry."));
+                                }
+                            }
+                            else if (mapping[key] is not null)
+                            {
+                                throw new ComposeParseException($"Service '{serviceName}' long-form volume 'tmpfs' must be a mapping.");
+                            }
+                            break;
+                        case "bind":
+                            if (mapping[key] is Dictionary<string, object?> bindOptions)
+                            {
+                                foreach (var optionKey in bindOptions.Keys)
+                                {
+                                    diagnostics.Add(new ComposeReviewRow(
+                                        serviceName,
+                                        $"volumes.bind.{optionKey}",
+                                        ComposeReviewOutcome.Blocked,
+                                        $"Bind mount option '{optionKey}' is not supported."));
+                                }
+                            }
+                            else if (mapping[key] is not null)
+                            {
+                                throw new ComposeParseException($"Service '{serviceName}' long-form volume 'bind' must be a mapping.");
+                            }
+                            break;
+                        default:
+                            diagnostics.Add(new ComposeReviewRow(
+                                serviceName,
+                                $"volumes.{key}",
+                                key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
+                                    ? ComposeReviewOutcome.Ignored
+                                    : ComposeReviewOutcome.Blocked,
+                                $"Volume option '{key}' is not supported."));
+                            break;
+                    }
+                }
+
+                if (hasUnsupportedType)
+                    continue;
+
                 var target = GetScalar(mapping, "target");
                 if (string.IsNullOrWhiteSpace(target))
                     throw new ComposeParseException($"Service '{serviceName}' long-form volume must define a target.");
                 var source = GetScalar(mapping, "source") ?? string.Empty;
-                var type = GetScalar(mapping, "type") ?? "volume";
                 var mode = ParseVolumeMode(mapping);
                 if (string.Equals(type, "tmpfs", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1013,6 +1156,16 @@ public static class ComposeFileParser
                 }
                 else
                 {
+                    if (string.Equals(type, "volume", StringComparison.OrdinalIgnoreCase)
+                        && string.IsNullOrWhiteSpace(source))
+                    {
+                        diagnostics.Add(new ComposeReviewRow(
+                            serviceName,
+                            "volumes.source",
+                            ComposeReviewOutcome.Blocked,
+                            "Anonymous long-form volumes are not supported; declare a source."));
+                    }
+
                     volumes.Add(new ComposeVolumeMount
                     {
                         Source = source,
@@ -1058,10 +1211,15 @@ public static class ComposeFileParser
         var readOnly = GetBoolean(mapping, "read_only") || GetBoolean(mapping, "readonly");
         if (readOnly && (string.IsNullOrWhiteSpace(mode) || !mode.Contains("ro", StringComparison.OrdinalIgnoreCase)))
             mode = string.IsNullOrWhiteSpace(mode) ? "ro" : $"{mode},ro";
-        if (GetBoolean(mapping, "volume.nocopy"))
+        if (GetBoolean(mapping, "volume.nocopy") || GetNestedBoolean(mapping, "volume", "nocopy"))
             mode = string.IsNullOrWhiteSpace(mode) ? "nocopy" : $"{mode},nocopy";
         return mode;
     }
+
+    private static bool GetNestedBoolean(Dictionary<string, object?> mapping, string section, string key) =>
+        mapping.TryGetValue(section, out var node)
+        && node is Dictionary<string, object?> nested
+        && GetBoolean(nested, key);
 
     private static void ParseTmpfs(string serviceName, object? node, List<string> tmpfs)
     {
@@ -1162,30 +1320,163 @@ public static class ComposeFileParser
     {
         if (node is not Dictionary<string, object?> mapping)
             throw new ComposeParseException($"Service '{serviceName}' deploy must be a mapping.");
-        if (!mapping.TryGetValue("resources", out var resourcesNode) || resourcesNode is not Dictionary<string, object?> resources)
+
+        var hasBlocked = false;
+        void AddBlocked(string setting, string message)
         {
-            diagnostics.Add(new ComposeReviewRow(serviceName, "deploy", ComposeReviewOutcome.Ignored,
-                "Deploy settings without resource limits are ignored with a warning."));
+            hasBlocked = true;
+            diagnostics.Add(new ComposeReviewRow(serviceName, setting, ComposeReviewOutcome.Blocked, message));
+        }
+
+        foreach (var key in mapping.Keys)
+        {
+            switch (key)
+            {
+                case "resources":
+                    break;
+                default:
+                    if (key.StartsWith("x-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        diagnostics.Add(new ComposeReviewRow(
+                            serviceName,
+                            $"deploy.{key}",
+                            ComposeReviewOutcome.Ignored,
+                            $"Deploy extension setting '{key}' is ignored with a warning."));
+                    }
+                    else
+                    {
+                        AddBlocked(
+                            $"deploy.{key}",
+                            $"Deploy setting '{key}' changes runtime behavior and is not supported.");
+                    }
+                    break;
+            }
+        }
+
+        if (!mapping.TryGetValue("resources", out var resourcesNode) || resourcesNode is null)
+        {
+            if (!hasBlocked)
+            {
+                diagnostics.Add(new ComposeReviewRow(serviceName, "deploy", ComposeReviewOutcome.Ignored,
+                    "Deploy settings without resource limits are ignored with a warning."));
+            }
             return null;
         }
-        if (!resources.TryGetValue("limits", out var limitsNode) || limitsNode is not Dictionary<string, object?> limits)
+
+        if (resourcesNode is not Dictionary<string, object?> resources)
+            throw new ComposeParseException($"Service '{serviceName}' deploy.resources must be a mapping.");
+
+        foreach (var key in resources.Keys)
         {
-            diagnostics.Add(new ComposeReviewRow(serviceName, "deploy.resources", ComposeReviewOutcome.Ignored,
-                "Deploy resource settings without limits are ignored with a warning."));
+            switch (key)
+            {
+                case "limits":
+                    break;
+                default:
+                    if (key.StartsWith("x-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        diagnostics.Add(new ComposeReviewRow(
+                            serviceName,
+                            $"deploy.resources.{key}",
+                            ComposeReviewOutcome.Ignored,
+                            $"Deploy resource extension setting '{key}' is ignored with a warning."));
+                    }
+                    else
+                    {
+                        AddBlocked(
+                            $"deploy.resources.{key}",
+                            $"Deploy resource setting '{key}' changes runtime behavior and is not supported.");
+                    }
+                    break;
+            }
+        }
+
+        if (!resources.TryGetValue("limits", out var limitsNode) || limitsNode is null)
+        {
+            if (!hasBlocked)
+            {
+                diagnostics.Add(new ComposeReviewRow(serviceName, "deploy.resources", ComposeReviewOutcome.Ignored,
+                    "Deploy resource settings without limits are ignored with a warning."));
+            }
             return null;
         }
+
+        if (limitsNode is not Dictionary<string, object?> limits)
+            throw new ComposeParseException($"Service '{serviceName}' deploy.resources.limits must be a mapping.");
+
+        foreach (var key in limits.Keys)
+        {
+            switch (key)
+            {
+                case "cpus":
+                case "memory":
+                case "pids":
+                    break;
+                default:
+                    if (key.StartsWith("x-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        diagnostics.Add(new ComposeReviewRow(
+                            serviceName,
+                            $"deploy.resources.limits.{key}",
+                            ComposeReviewOutcome.Ignored,
+                            $"Deploy limit extension setting '{key}' is ignored with a warning."));
+                    }
+                    else
+                    {
+                        AddBlocked(
+                            $"deploy.resources.limits.{key}",
+                            $"Deploy limit setting '{key}' changes runtime behavior and is not supported.");
+                    }
+                    break;
+            }
+        }
+
         int? pids = null;
         var pidsValue = GetScalar(limits, "pids");
         if (!string.IsNullOrWhiteSpace(pidsValue)
             && (!int.TryParse(pidsValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) || parsed < 0))
             throw new ComposeParseException($"Service '{serviceName}' deploy resource pids limit must be a non-negative integer.");
         if (!string.IsNullOrWhiteSpace(pidsValue)) pids = int.Parse(pidsValue, CultureInfo.InvariantCulture);
+
+        var cpus = GetScalar(limits, "cpus");
+        if (!string.IsNullOrWhiteSpace(cpus)
+            && (!double.TryParse(cpus, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedCpus)
+                || double.IsNaN(parsedCpus)
+                || double.IsInfinity(parsedCpus)
+                || parsedCpus <= 0))
+        {
+            throw new ComposeParseException($"Service '{serviceName}' deploy resource cpus limit must be a positive number.");
+        }
+
+        var memory = GetScalar(limits, "memory");
+        if (!string.IsNullOrWhiteSpace(memory) && !IsValidMemorySize(memory))
+            throw new ComposeParseException($"Service '{serviceName}' deploy resource memory limit is invalid.");
+
         return new ComposeDeployResources
         {
-            Cpus = GetScalar(limits, "cpus"),
-            Memory = GetScalar(limits, "memory"),
+            Cpus = cpus,
+            Memory = memory,
             PidsLimit = pids
         };
+    }
+
+    private static bool IsValidMemorySize(string value)
+    {
+        var match = Regex.Match(
+            value.Trim(),
+            @"^(?<number>[0-9]+(?:\.[0-9]+)?)\s*(?<unit>[kmgtpe]?i?b?)?$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!match.Success)
+            return false;
+        if (!double.TryParse(match.Groups["number"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+            || double.IsNaN(number)
+            || double.IsInfinity(number)
+            || number <= 0)
+        {
+            return false;
+        }
+
+        return true;
     }
 
     private static object? GetValue(Dictionary<string, object?> mapping, string key) =>
@@ -1375,7 +1666,10 @@ public static class ComposeFileParser
         return new EnvFileSpec(path.Trim(), required, raw);
     }
 
-    private static Dictionary<string, string> ParseDependsOn(string serviceName, object? node)
+    private static Dictionary<string, string> ParseDependsOn(
+        string serviceName,
+        object? node,
+        List<ComposeReviewRow> diagnostics)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         if (node is List<object?> sequence)
@@ -1399,22 +1693,43 @@ public static class ComposeFileParser
                     throw new ComposeParseException($"Service '{serviceName}' has an empty depends_on entry.");
 
                 var condition = "service_started";
-                if (pair.Value is Dictionary<string, object?> details)
-                {
-                    foreach (var detail in details)
-                    {
-                        if (detail.Key != "condition")
-                            continue;
-                        condition = RequireScalar(detail.Value, $"Service '{serviceName}' depends_on condition");
-                    }
-
-                    if (!AllowedHealthcheckConditions.Contains(condition))
-                        throw new ComposeParseException($"Service '{serviceName}' depends_on has an unsupported condition.");
-                }
-                else if (pair.Value is string value && !string.IsNullOrWhiteSpace(value))
+                if (pair.Value is null)
                 {
                     throw new ComposeParseException($"Service '{serviceName}' depends_on entry must be a mapping.");
                 }
+
+                if (pair.Value is not Dictionary<string, object?> details)
+                    throw new ComposeParseException($"Service '{serviceName}' depends_on entry must be a mapping.");
+
+                foreach (var detail in details)
+                {
+                    switch (detail.Key)
+                    {
+                        case "condition":
+                            condition = RequireScalar(detail.Value, $"Service '{serviceName}' depends_on condition");
+                            break;
+                        case "restart":
+                        case "required":
+                            diagnostics.Add(new ComposeReviewRow(
+                                serviceName,
+                                $"depends_on.{detail.Key}",
+                                ComposeReviewOutcome.Blocked,
+                                $"depends_on setting '{detail.Key}' changes runtime behavior and is not supported."));
+                            break;
+                        default:
+                            diagnostics.Add(new ComposeReviewRow(
+                                serviceName,
+                                $"depends_on.{detail.Key}",
+                                detail.Key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
+                                    ? ComposeReviewOutcome.Ignored
+                                    : ComposeReviewOutcome.Blocked,
+                                $"depends_on setting '{detail.Key}' is not supported."));
+                            break;
+                    }
+                }
+
+                if (!AllowedHealthcheckConditions.Contains(condition))
+                    throw new ComposeParseException($"Service '{serviceName}' depends_on has an unsupported condition.");
 
                 result[pair.Key] = condition;
             }
@@ -1425,7 +1740,10 @@ public static class ComposeFileParser
         throw new ComposeParseException($"Service '{serviceName}' depends_on must be a list or mapping.");
     }
 
-    private static Dictionary<string, ComposeServiceNetwork> ParseServiceNetworks(string serviceName, object? node)
+    private static Dictionary<string, ComposeServiceNetwork> ParseServiceNetworks(
+        string serviceName,
+        object? node,
+        List<ComposeReviewRow> diagnostics)
     {
         var result = new Dictionary<string, ComposeServiceNetwork>(StringComparer.Ordinal);
         if (node is List<object?> sequence)
@@ -1448,28 +1766,41 @@ public static class ComposeFileParser
                 if (string.IsNullOrWhiteSpace(pair.Key))
                     throw new ComposeParseException($"Service '{serviceName}' has an empty networks entry.");
 
+                if (pair.Value is null)
+                {
+                    result[pair.Key] = new ComposeServiceNetwork();
+                    continue;
+                }
+
                 if (pair.Value is Dictionary<string, object?> details)
                 {
                     var aliases = new List<string>();
                     foreach (var detail in details)
                     {
-                        if (detail.Key != "aliases")
-                            continue;
-                        var aliasList = RequireStringList(
-                            detail.Value,
-                            $"Service '{serviceName}' networks aliases");
-                        aliases.AddRange(aliasList);
+                        switch (detail.Key)
+                        {
+                            case "aliases":
+                                aliases.AddRange(RequireStringList(
+                                    detail.Value,
+                                    $"Service '{serviceName}' networks aliases"));
+                                break;
+                            default:
+                                diagnostics.Add(new ComposeReviewRow(
+                                    serviceName,
+                                    $"networks.{detail.Key}",
+                                    detail.Key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
+                                        ? ComposeReviewOutcome.Ignored
+                                        : ComposeReviewOutcome.Blocked,
+                                    $"Service network setting '{detail.Key}' changes runtime behavior and is not supported."));
+                                break;
+                        }
                     }
 
                     result[pair.Key] = new ComposeServiceNetwork { Aliases = aliases };
                 }
-                else if (pair.Value is string value && !string.IsNullOrWhiteSpace(value))
-                {
-                    throw new ComposeParseException($"Service '{serviceName}' networks entry must be a mapping.");
-                }
                 else
                 {
-                    result[pair.Key] = new ComposeServiceNetwork();
+                    throw new ComposeParseException($"Service '{serviceName}' networks entry must be a mapping.");
                 }
             }
 

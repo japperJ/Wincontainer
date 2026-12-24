@@ -33,14 +33,13 @@ public sealed class StackServiceStatusViewModel : ObservableObject
 
 public sealed class StackProjectViewModel : ObservableObject
 {
-    private string _configHash;
     private string? _reviewToken;
     private ComposeReview? _review;
+    private string _profiles = string.Empty;
 
     public StackProjectViewModel(ComposeProjectStatus status)
     {
         ProjectName = status.ProjectName;
-        _configHash = status.ConfigHash;
         SourcePath = status.SourcePath;
         Services = new ObservableCollection<StackServiceStatusViewModel>(
             status.Services.Select(service => new StackServiceStatusViewModel(service)));
@@ -48,21 +47,25 @@ public sealed class StackProjectViewModel : ObservableObject
 
     public string ProjectName { get; }
     public string? SourcePath { get; private set; }
-    public string ConfigHash => _configHash;
+    public string Profiles
+    {
+        get => _profiles;
+        set => SetProperty(ref _profiles, value);
+    }
     public ObservableCollection<StackServiceStatusViewModel> Services { get; }
     public ComposeReview? Review => _review;
     public string? ReviewToken => _reviewToken;
-    public bool HasReview => _review is not null && !string.IsNullOrWhiteSpace(_reviewToken);
-    public bool ReviewIsBlocked => _review?.HasBlockers == true || _review?.Plan?.CanApply == false;
     public string ServiceSummary => Services.Count == 0
         ? "No services"
         : string.Join(" · ", Services.Select(service => $"{service.Service}: {service.State}"));
 
+    public IReadOnlyList<string> SelectedProfiles() =>
+        ComposeProfiles.NormalizeSelection(
+            Profiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
     public void Update(ComposeProjectStatus status)
     {
-        _configHash = status.ConfigHash;
         SourcePath = status.SourcePath;
-        OnPropertyChanged(nameof(ConfigHash));
         OnPropertyChanged(nameof(SourcePath));
         foreach (var existing in Services.ToList())
         {
@@ -88,8 +91,6 @@ public sealed class StackProjectViewModel : ObservableObject
         _reviewToken = review.ReviewToken;
         OnPropertyChanged(nameof(Review));
         OnPropertyChanged(nameof(ReviewToken));
-        OnPropertyChanged(nameof(HasReview));
-        OnPropertyChanged(nameof(ReviewIsBlocked));
     }
 
     public void ClearReview()
@@ -98,7 +99,5 @@ public sealed class StackProjectViewModel : ObservableObject
         _reviewToken = null;
         OnPropertyChanged(nameof(Review));
         OnPropertyChanged(nameof(ReviewToken));
-        OnPropertyChanged(nameof(HasReview));
-        OnPropertyChanged(nameof(ReviewIsBlocked));
     }
 }
