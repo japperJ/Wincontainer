@@ -485,6 +485,8 @@ public sealed class TemplateReadinessProbeTests
 
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => throw new NotSupportedException();
+
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => throw new NotSupportedException();
@@ -492,6 +494,8 @@ public sealed class TemplateReadinessProbeTests
         public Task<string> GetNetworksAsync(CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
@@ -507,6 +511,8 @@ public sealed class TemplateReadinessProbeTests
             string? network = null,
             string? entrypoint = null,
             string? command = null) => throw new NotSupportedException();
+
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => throw new NotSupportedException();
 

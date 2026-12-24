@@ -42,14 +42,17 @@ public class McpSurfaceTests
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult(ImageInspect);
         public Task<string> GetVolumesAsync(CancellationToken ct) => _inner.GetVolumesAsync(ct);
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => _inner.CreateVolumeAsync(name, ct);
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => _inner.CreateVolumeAsync(name, labels, ct);
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => _inner.RemoveVolumeAsync(name, ct);
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => _inner.InspectVolumeAsync(name, ct);
         public Task<string> GetNetworksAsync(CancellationToken ct) => _inner.GetNetworksAsync(ct);
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => _inner.CreateNetworkAsync(name, ct);
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => _inner.CreateNetworkAsync(name, labels, ct);
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => _inner.InspectNetworkAsync(name, ct);
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => _inner.RemoveNetworkAsync(name, ct);
         public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null)
             => _inner.RunContainerAsync(image, name, ports, volumes, env, ct, network, entrypoint, command);
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) => _inner.RunContainerAsync(spec, ct);
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => _inner.ExecCommandAsync(id, command, ct);
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => _inner.ExecShellAsync(id, shellCommand, shell, ct);
     }

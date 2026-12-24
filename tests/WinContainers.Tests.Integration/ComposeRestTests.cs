@@ -1,0 +1,391 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using FluentAssertions;
+using WinContainers.Core;
+using WinContainers.Core.Compose;
+using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
+using WinContainers.Service.Host;
+
+namespace WinContainers.Tests.Integration;
+
+[Collection(ServiceHostCollection.Name)]
+public sealed class ComposeRestTests : ServiceHostTestBase
+{
+    private const string SecretValue = "compose-http-secret-do-not-leak";
+    private const string MinimalYaml = """
+        name: demo
+        services:
+          web:
+            image: nginx:alpine
+            container_name: demo-web
+            ports:
+              - "8080:80"
+            volumes:
+              - data:/usr/share/nginx/html
+            environment:
+              GREETING: hello
+              API_TOKEN: compose-http-secret-do-not-leak
+        """;
+
+    [Fact]
+    public async Task ComposeEndpoints_ShouldImportReviewUpStatusListAndDown()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var importBody = await importResponse.Content.ReadAsStringAsync();
+            importBody.Should().NotContain(SecretValue);
+            importBody.Should().NotContain("hello");
+            importBody.Should().NotContain("/usr/share/nginx/html");
+            importBody.Should().Contain("API_TOKEN");
+            using var importDoc = JsonDocument.Parse(importBody);
+            importDoc.RootElement.GetProperty("project").GetProperty("projectName").GetString().Should().Be("demo");
+            var reviewToken = importDoc.RootElement.GetProperty("review").GetProperty("reviewToken").GetString();
+            reviewToken.Should().NotBeNullOrWhiteSpace();
+
+            using var listResponse = await client.GetAsync("/api/compose/projects");
+            listResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var listBody = await listResponse.Content.ReadAsStringAsync();
+            listBody.Should().NotContain(SecretValue);
+            listBody.Should().NotContain("/usr/share/nginx/html");
+            listBody.Should().NotContain("demo_data");
+            using var listDoc = JsonDocument.Parse(listBody);
+            listDoc.RootElement.GetProperty("projects").GetArrayLength().Should().Be(1);
+            listDoc.RootElement.GetProperty("projects")[0].GetProperty("projectName").GetString().Should().Be("demo");
+
+            using var upResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken });
+            upResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var upBody = await upResponse.Content.ReadAsStringAsync();
+            upBody.Should().NotContain(SecretValue);
+            upBody.Should().NotContain("hello");
+            upBody.Should().NotContain("/usr/share/nginx/html");
+            using var upDoc = JsonDocument.Parse(upBody);
+            upDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(upBody);
+
+            var network = driver.NetworkCreates.Should().ContainSingle().Subject;
+            network.Name.Should().Be("demo_default");
+            network.Labels[ComposeLabels.Project].Should().Be("demo");
+            var volume = driver.VolumeCreates.Should().ContainSingle().Subject;
+            volume.Name.Should().Be("demo_data");
+            volume.Labels[ComposeLabels.Project].Should().Be("demo");
+            var run = driver.RunSpecs.Should().ContainSingle().Subject;
+            run.Image.Should().Be("nginx:alpine");
+            run.Name.Should().Be("demo-web");
+            run.Network.Should().Be("demo_default");
+            run.Labels[ComposeLabels.Project].Should().Be("demo");
+            run.Labels[ComposeLabels.Service].Should().Be("web");
+            run.Labels[ComposeLabels.ConfigHash].Should().Be(importDoc.RootElement.GetProperty("review").GetProperty("configHash").GetString());
+            run.Labels[ComposeLabels.Managed].Should().Be("true");
+
+            using var statusResponse = await client.GetAsync("/api/compose/projects/demo");
+            statusResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var statusBody = await statusResponse.Content.ReadAsStringAsync();
+            statusBody.Should().NotContain(SecretValue);
+            statusBody.Should().NotContain("hello");
+            statusBody.Should().NotContain("/usr/share/nginx/html");
+            statusBody.Should().NotContain("demo_data");
+            using var statusDoc = JsonDocument.Parse(statusBody);
+            statusDoc.RootElement.GetProperty("projectName").GetString().Should().Be("demo");
+            statusDoc.RootElement.GetProperty("services")[0].GetProperty("service").GetString().Should().Be("web");
+            statusDoc.RootElement.GetProperty("services")[0].GetProperty("state").GetString().Should().Be("running");
+
+            using var reviewResponse = await client.PostAsync("/api/compose/projects/demo/review", null);
+            reviewResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var reviewBody = await reviewResponse.Content.ReadAsStringAsync();
+            reviewBody.Should().NotContain(SecretValue);
+            using var reviewDoc = JsonDocument.Parse(reviewBody);
+            var downToken = reviewDoc.RootElement.GetProperty("reviewToken").GetString();
+
+            using var downResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/down",
+                new { reviewToken = downToken });
+            downResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            var downBody = await downResponse.Content.ReadAsStringAsync();
+            downBody.Should().NotContain(SecretValue);
+            downBody.Should().NotContain("/usr/share/nginx/html");
+            using var downDoc = JsonDocument.Parse(downBody);
+            downDoc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(downBody);
+
+            driver.RemovedContainers.Should().Contain("id-demo-web");
+            driver.RemovedNetworks.Should().Equal("demo_default");
+            driver.RemovedVolumes.Should().BeEmpty();
+            driver.RemainingVolumes.Should().Contain("demo_data");
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ComposeUp_WithInvalidOrExpiredToken_ShouldReturnConflictAndTouchNothing()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var importResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = MinimalYaml });
+            importResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            using var invalidResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = "not-a-token" });
+            invalidResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            driver.MutatingCalls.Should().BeEmpty();
+
+            using var reviewResponse = await client.PostAsync("/api/compose/projects/demo/review", null);
+            using var reviewDoc = JsonDocument.Parse(await reviewResponse.Content.ReadAsStringAsync());
+            var token = reviewDoc.RootElement.GetProperty("reviewToken").GetString();
+            clock.Advance(TimeSpan.FromMinutes(10));
+
+            using var expiredResponse = await client.PostAsJsonAsync(
+                "/api/compose/projects/demo/up",
+                new { reviewToken = token });
+            expiredResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            var expiredBody = await expiredResponse.Content.ReadAsStringAsync();
+            expiredBody.Should().Contain("token_expired");
+            driver.MutatingCalls.Should().BeEmpty();
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ComposeImport_WithInvalidYaml_ShouldBeRejectedBeforeStoreOrRuntimeMutation()
+    {
+        var tempDirectory = Path.Combine(AppContext.BaseDirectory, "compose-rest-tests", Guid.NewGuid().ToString("N"));
+        var driver = new ComposeRestDriver();
+        var store = new ComposeProjectStore(tempDirectory, new Base64Protector());
+        var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
+
+        await WithHostAsync(driver, store, clock, async client =>
+        {
+            using var response = await client.PostAsJsonAsync(
+                "/api/compose/projects",
+                new { yaml = "services:\n  web:\n    image: [unterminated" });
+
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var body = await response.Content.ReadAsStringAsync();
+            body.Should().Contain("error");
+            driver.AllCalls.Should().BeEmpty();
+            store.List().Should().BeEmpty();
+
+            using var listResponse = await client.GetAsync("/api/compose/projects");
+            using var listDoc = JsonDocument.Parse(await listResponse.Content.ReadAsStringAsync());
+            listDoc.RootElement.GetProperty("projects").GetArrayLength().Should().Be(0);
+        });
+
+        if (Directory.Exists(tempDirectory))
+            Directory.Delete(tempDirectory, recursive: true);
+    }
+
+    private static async Task WithHostAsync(
+        ComposeRestDriver driver,
+        ComposeProjectStore store,
+        TimeProvider clock,
+        Func<HttpClient, Task> test)
+    {
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
+
+        var app = ServiceHost.Build(
+            [],
+            null,
+            driver,
+            composeProjectStore: store,
+            timeProvider: clock);
+        try
+        {
+            await app.StartAsync();
+            using var client = new HttpClient { BaseAddress = CreateLoopbackUri(app.Urls.First()) };
+            await test(client);
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+        }
+    }
+
+    private sealed class Base64Protector : IContainerConfigProtector
+    {
+        public string ProtectionScheme => "test-base64";
+        public string Protect(string plaintext) => "protected:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(plaintext));
+        public string Unprotect(string protectedValue) =>
+            Encoding.UTF8.GetString(Convert.FromBase64String(protectedValue["protected:".Length..]));
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset _now = now;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now += delta;
+    }
+
+    private sealed record ResourceCreateCall(string Name, IReadOnlyDictionary<string, string> Labels);
+
+    private sealed class FakeContainer
+    {
+        public required string Id { get; init; }
+        public required string Name { get; init; }
+        public IReadOnlyDictionary<string, string> Labels { get; init; } = new Dictionary<string, string>();
+    }
+
+    private sealed class ComposeRestDriver : IWslcDriver
+    {
+        private readonly List<FakeContainer> _containers = [];
+        private readonly HashSet<string> _networks = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _volumes = new(StringComparer.Ordinal);
+
+        public List<string> AllCalls { get; } = [];
+        public List<string> MutatingCalls { get; } = [];
+        public List<ResourceCreateCall> NetworkCreates { get; } = [];
+        public List<ResourceCreateCall> VolumeCreates { get; } = [];
+        public List<ContainerRunSpec> RunSpecs { get; } = [];
+        public List<string> RemovedContainers { get; } = [];
+        public List<string> RemovedNetworks { get; } = [];
+        public List<string> RemovedVolumes { get; } = [];
+        public IReadOnlyCollection<string> RemainingVolumes => _volumes;
+
+        public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
+        public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("wslc 3.0.5.0");
+
+        public Task<string> GetContainersAsync(CancellationToken ct)
+        {
+            AllCalls.Add("ps");
+            var json = JsonSerializer.Serialize(_containers.Select(container => new
+            {
+                ID = container.Id,
+                Names = container.Name,
+                Status = "Up 1 minute",
+                Labels = string.Join(",", container.Labels.Select(pair => $"{pair.Key}={pair.Value}"))
+            }));
+            return Task.FromResult(json);
+        }
+
+        public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult("ok");
+        public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult("ok");
+        public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult("ok");
+
+        public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
+        {
+            MutatingCalls.Add($"rm {id}");
+            RemovedContainers.Add(id);
+            _containers.RemoveAll(container => container.Id == id || container.Name == id);
+            return Task.FromResult("ok");
+        }
+
+        public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+        public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct) => Task.FromResult("");
+        public Task<string> GetImagesAsync(CancellationToken ct) { AllCalls.Add("images"); return Task.FromResult("[]"); }
+        public Task<string> PullImageAsync(string image, CancellationToken ct) { MutatingCalls.Add($"pull {image}"); return Task.FromResult("ok"); }
+        public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult("ok");
+        public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult("ok");
+        public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+
+        public Task<string> GetVolumesAsync(CancellationToken ct)
+        {
+            AllCalls.Add("volumes");
+            return Task.FromResult(JsonSerializer.Serialize(_volumes.Select(name => new { Name = name })));
+        }
+
+        public Task<string> CreateVolumeAsync(string name, CancellationToken ct) =>
+            CreateVolumeAsync(name, new Dictionary<string, string>(), ct);
+
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct)
+        {
+            MutatingCalls.Add($"volume {name}");
+            VolumeCreates.Add(new ResourceCreateCall(name, labels));
+            _volumes.Add(name);
+            return Task.FromResult($"created {name}");
+        }
+
+        public Task<string> RemoveVolumeAsync(string name, CancellationToken ct)
+        {
+            MutatingCalls.Add($"rm-volume {name}");
+            RemovedVolumes.Add(name);
+            _volumes.Remove(name);
+            return Task.FromResult("ok");
+        }
+
+        public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult("{}");
+
+        public Task<string> GetNetworksAsync(CancellationToken ct)
+        {
+            AllCalls.Add("networks");
+            return Task.FromResult(JsonSerializer.Serialize(_networks.Select(name => new { Name = name })));
+        }
+
+        public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult("[]");
+
+        public Task<string> CreateNetworkAsync(string name, CancellationToken ct) =>
+            CreateNetworkAsync(name, new Dictionary<string, string>(), ct);
+
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct)
+        {
+            MutatingCalls.Add($"network {name}");
+            NetworkCreates.Add(new ResourceCreateCall(name, labels));
+            _networks.Add(name);
+            return Task.FromResult($"created {name}");
+        }
+
+        public Task<string> RemoveNetworkAsync(string name, CancellationToken ct)
+        {
+            MutatingCalls.Add($"rm-network {name}");
+            RemovedNetworks.Add(name);
+            _networks.Remove(name);
+            return Task.FromResult("ok");
+        }
+
+        public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null) =>
+            RunContainerAsync(new ContainerRunSpec
+            {
+                Image = image,
+                Name = name,
+                Ports = ports?.ToList() ?? [],
+                Volumes = volumes?.ToList() ?? [],
+                Environment = env?.ToList() ?? [],
+                Network = network,
+                Entrypoint = entrypoint,
+                Command = command
+            }, ct);
+
+        public Task<string> RunContainerAsync(ContainerRunSpec spec, CancellationToken ct)
+        {
+            MutatingCalls.Add($"run {spec.Image}");
+            RunSpecs.Add(spec);
+            var id = $"id-{spec.Name ?? spec.Image}".Replace(':', '-');
+            _containers.Add(new FakeContainer
+            {
+                Id = id,
+                Name = spec.Name ?? id,
+                Labels = spec.Labels
+            });
+            return Task.FromResult(id);
+        }
+
+        public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult("ok");
+        public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult("ok");
+    }
+}

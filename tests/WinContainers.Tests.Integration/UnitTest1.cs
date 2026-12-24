@@ -876,6 +876,7 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
         return Task.FromResult($"created {name}");
     }
+    public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => CreateVolumeAsync(name, ct);
     public Task<string> RemoveVolumeAsync(string name, CancellationToken ct)
     {
         _createdVolumes.Remove(name);
@@ -884,6 +885,7 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
     public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult("{}");
     public Task<string> GetNetworksAsync(CancellationToken ct) => Task.FromResult("[]");
     public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"created {name}");
+    public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult($"created {name}");
     public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"{{ \"Name\": \"{name}\" }}");
     public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"removed {name}");
     public Task<string> RunContainerAsync(
@@ -912,6 +914,8 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
         return Task.FromResult($"ran {image}");
     }
+    public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) =>
+        RunContainerAsync(spec.Image, spec.Name, spec.Ports, spec.Volumes, spec.Environment, ct, spec.Network, spec.Entrypoint, spec.Command);
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult(string.Empty);
 
     public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default)

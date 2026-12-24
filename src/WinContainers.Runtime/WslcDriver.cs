@@ -125,6 +125,9 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     public Task<string> CreateVolumeAsync(string name, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.VolumeCreate(name), DefaultTimeoutMs, ct);
 
+    public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) =>
+        RunAndCaptureAsync(WslcCommands.VolumeCreate(name, labels), DefaultTimeoutMs, ct);
+
     public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.VolumeRemove(name), DefaultTimeoutMs, ct);
 
@@ -140,11 +143,21 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     public Task<string> CreateNetworkAsync(string name, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.NetworkCreate(name), DefaultTimeoutMs, ct);
 
+    public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) =>
+        RunAndCaptureAsync(WslcCommands.NetworkCreate(name, labels), DefaultTimeoutMs, ct);
+
     public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.NetworkRemove(name), DefaultTimeoutMs, ct);
 
     public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null) =>
         RunAndCaptureAsync(WslcCommands.Run(image, name, PortBindingConverter.NormalizeDefaultLocalBindings(ports), volumes, env, network, entrypoint, command), DefaultTimeoutMs, ct);
+
+    public Task<string> RunContainerAsync(ContainerRunSpec spec, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        var normalized = spec with { Ports = PortBindingConverter.NormalizeDefaultLocalBindings(spec.Ports) };
+        return RunAndCaptureAsync(WslcCommands.Run(normalized), DefaultTimeoutMs, ct);
+    }
 
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default)
     {

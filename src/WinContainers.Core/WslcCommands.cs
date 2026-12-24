@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace WinContainers.Core;
 
@@ -52,7 +53,13 @@ public static class WslcCommands
 
     public static string VolumeLs() => "volume ls --format json";
 
-    public static string VolumeCreate(string name) => $"volume create {Quote(name)}";
+    public static string VolumeCreate(string name, IReadOnlyDictionary<string, string>? labels = null)
+    {
+        var sb = new StringBuilder("volume create");
+        AppendLabels(sb, labels);
+        sb.Append($" {Quote(name)}");
+        return sb.ToString();
+    }
 
     public static string VolumeRemove(string name) => $"volume rm {Quote(name)}";
 
@@ -60,7 +67,13 @@ public static class WslcCommands
 
     public static string NetworkLs() => "network ls --format json";
 
-    public static string NetworkCreate(string name) => $"network create {Quote(name)}";
+    public static string NetworkCreate(string name, IReadOnlyDictionary<string, string>? labels = null)
+    {
+        var sb = new StringBuilder("network create");
+        AppendLabels(sb, labels);
+        sb.Append($" {Quote(name)}");
+        return sb.ToString();
+    }
 
     public static string NetworkRemove(string name) => $"network rm {Quote(name)}";
 
@@ -97,6 +110,47 @@ public static class WslcCommands
                 sb.Append($" {Quote(token)}");
         }
         return sb.ToString();
+    }
+
+    public static string Run(ContainerRunSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+
+        var sb = new StringBuilder("run --detach");
+        if (!string.IsNullOrWhiteSpace(spec.Name))
+            sb.Append($" --name {Quote(spec.Name)}");
+        foreach (var port in spec.Ports.Where(port => !string.IsNullOrWhiteSpace(port)))
+            sb.Append($" --publish {Quote(port)}");
+        foreach (var volume in spec.Volumes.Where(volume => !string.IsNullOrWhiteSpace(volume)))
+            sb.Append($" --volume {Quote(volume)}");
+        foreach (var env in spec.Environment.Where(entry => !string.IsNullOrWhiteSpace(entry)))
+            sb.Append($" --env {Quote(env)}");
+        if (!string.IsNullOrWhiteSpace(spec.Network))
+            sb.Append($" --network {Quote(spec.Network)}");
+        AppendLabels(sb, spec.Labels);
+        if (!string.IsNullOrWhiteSpace(spec.Entrypoint))
+            sb.Append($" --entrypoint {Quote(spec.Entrypoint)}");
+        sb.Append($" {Quote(spec.Image)}");
+        if (!string.IsNullOrWhiteSpace(spec.Command))
+        {
+            foreach (var token in spec.Command.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                sb.Append($" {Quote(token)}");
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AppendLabels(StringBuilder sb, IReadOnlyDictionary<string, string>? labels)
+    {
+        if (labels is null || labels.Count == 0)
+            return;
+
+        foreach (var pair in labels.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key))
+                continue;
+            sb.Append($" --label {Quote($"{pair.Key}={pair.Value}")}");
+        }
     }
 
     /// <summary>

@@ -987,6 +987,9 @@ public sealed class TemplateInstallationServiceTests : IDisposable
             return Task.FromResult(name);
         }
 
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) =>
+            CreateVolumeAsync(name, ct);
+
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct)
         {
             RemoveVolumeCalls.Add(name);
@@ -1026,6 +1029,18 @@ public sealed class TemplateInstallationServiceTests : IDisposable
             return Task.FromResult(RunFailure ?? name ?? image);
         }
 
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) =>
+            RunContainerAsync(
+                spec.Image,
+                spec.Name,
+                spec.Ports,
+                spec.Volumes,
+                spec.Environment,
+                ct,
+                spec.Network,
+                spec.Entrypoint,
+                spec.Command);
+
         public Task<string> InspectContainerAsync(string id, CancellationToken ct)
             => Task.FromResult(Inspect);
 
@@ -1058,6 +1073,8 @@ public sealed class TemplateInstallationServiceTests : IDisposable
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
