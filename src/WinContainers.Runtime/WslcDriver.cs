@@ -300,6 +300,26 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     }
 
     private static async Task<RunResult> RunAsync(string arguments, int timeoutMs, CancellationToken ct)
+        => await ExecuteProcessAsync(arguments, timeoutMs, ct, preserveOutputOnTimeout: false);
+
+    private static async Task<ImageBuildExecutionResult> RunRawAsync(string arguments, int timeoutMs, CancellationToken ct)
+    {
+        try
+        {
+            var result = await ExecuteProcessAsync(arguments, timeoutMs, ct, preserveOutputOnTimeout: true);
+            return new ImageBuildExecutionResult(result.ExitCode, result.Stdout, result.Stderr, result.TimedOut);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
+        {
+            return new ImageBuildExecutionResult(-1, string.Empty, FormatStartFailure(ex), TimedOut: false);
+        }
+    }
+
+    private static async Task<RunResult> ExecuteProcessAsync(
+        string arguments,
+        int timeoutMs,
+        CancellationToken ct,
+        bool preserveOutputOnTimeout)
     {
         using var process = new Process
         {
@@ -321,71 +341,25 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
             return new RunResult(
                 process.ExitCode,
                 (await stdoutTask).Trim(),
-                (await stderrTask).Trim());
+                (await stderrTask).Trim(),
+                TimedOut: false);
         }
         catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
         {
             TryKill(process);
             await DrainOutputAsync(stdoutTask, stderrTask);
-            return new RunResult(-1, string.Empty, $"Command timed out after {timeoutMs}ms.");
+            if (preserveOutputOnTimeout)
+            {
+                return new RunResult(
+                    -1,
+                    await TryGetOutputAsync(stdoutTask),
+                    await TryGetOutputAsync(stderrTask),
+                    TimedOut: true);
+            }
+
+            return new RunResult(-1, string.Empty, $"Command timed out after {timeoutMs}ms.", TimedOut: true);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested && !timeoutCts.IsCancellationRequested)
-        {
-            TryKill(process);
-            await DrainOutputAsync(stdoutTask, stderrTask);
-            throw;
-        }
-    }
-
-    private static async Task<ImageBuildExecutionResult> RunRawAsync(string arguments, int timeoutMs, CancellationToken ct)
-    {
-        ProcessStartInfo startInfo;
-        try
-        {
-            startInfo = BuildStartInfo(arguments);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
-        {
-            return new ImageBuildExecutionResult(-1, string.Empty, FormatStartFailure(ex), TimedOut: false);
-        }
-
-        using var process = new Process
-        {
-            StartInfo = startInfo,
-            EnableRaisingEvents = true
-        };
-
-        try
-        {
-            process.Start();
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
-        {
-            return new ImageBuildExecutionResult(-1, string.Empty, FormatStartFailure(ex), TimedOut: false);
-        }
-
-        var stdoutTask = process.StandardOutput.ReadToEndAsync();
-        var stderrTask = process.StandardError.ReadToEndAsync();
-
-        using var timeoutCts = new CancellationTokenSource(timeoutMs);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
-
-        try
-        {
-            await process.WaitForExitAsync(linkedCts.Token);
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            return new ImageBuildExecutionResult(process.ExitCode, stdout.Trim(), stderr.Trim(), TimedOut: false);
-        }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            TryKill(process);
-            await DrainOutputAsync(stdoutTask, stderrTask);
-            var stdout = await TryGetOutputAsync(stdoutTask);
-            var stderr = await TryGetOutputAsync(stderrTask);
-            return new ImageBuildExecutionResult(-1, stdout, stderr, TimedOut: true);
-        }
-        catch (OperationCanceledException)
         {
             TryKill(process);
             await DrainOutputAsync(stdoutTask, stderrTask);
@@ -493,7 +467,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         };
     }
 
-    private readonly record struct RunResult(int ExitCode, string Stdout, string Stderr);
+    private readonly record struct RunResult(int ExitCode, string Stdout, string Stderr, bool TimedOut = false);
 }
 
 public sealed record WslcProcessStats(

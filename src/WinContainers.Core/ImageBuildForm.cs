@@ -20,10 +20,12 @@ public sealed record ImageBuildFormParseResult(ImageBuildRequest? Request, strin
     public bool IsValid => Request is not null && Error is null;
 }
 
+/// <summary>Result of applying an edit to masked display text, including the new caret position.</summary>
+public sealed record MaskedSelectionEditResult(string ActualText, int CaretIndex);
+
 /// <summary>
-/// Pure parsing, validation, masking, and value-free formatting for the Images page
-/// Build from Dockerfile dialog. Build Arguments values stay inside the request and are never
-/// included in errors or Output Pane summaries.
+/// Pure parsing, validation, and masking for the Images page Build from Dockerfile dialog.
+/// Build Arguments values stay inside the request and are never included in errors.
 /// </summary>
 public static class ImageBuildForm
 {
@@ -85,7 +87,7 @@ public static class ImageBuildForm
     /// newly inserted characters from the proposed display text. Each displayed character other
     /// than line breaks maps 1:1 to one real character.
     /// </summary>
-    public static string ApplyMaskedSelectionEdit(
+    public static MaskedSelectionEditResult ApplyMaskedSelectionEdit(
         string? actualText,
         int selectionStart,
         int selectionLength,
@@ -104,82 +106,12 @@ public static class ImageBuildForm
         insertedLength = Math.Min(insertedLength, proposed.Length - insertedStart);
         var inserted = proposed.Substring(insertedStart, insertedLength);
 
-        return string.Concat(
+        var updated = string.Concat(
             actual.AsSpan(0, safeStart),
             inserted,
             actual.AsSpan(safeStart + safeRemoved));
-    }
-
-    /// <summary>
-    /// Formats the only line written to the Output Pane for a build result. It contains the tag
-    /// and outcome classification, never captured output or Build Arguments values.
-    /// </summary>
-    public static string FormatOutputPaneSummary(ImageBuildResult result)
-    {
-        ArgumentNullException.ThrowIfNull(result);
-        return result.Success
-            ? $"Built image {result.Tag}"
-            : FormatFailureSummary(result.Tag, result.FailureKind, result.ExitCode);
-    }
-
-    /// <summary>
-    /// Formats a value-free Output Pane summary for failures that never produced a build result,
-    /// such as validation or policy responses.
-    /// </summary>
-    public static string FormatOutputPaneSummary(string tag, string? failureKind) =>
-        FormatFailureSummary(tag, failureKind, exitCode: null);
-
-    public static string? FormatDialogError(ImageBuildResult result)
-    {
-        ArgumentNullException.ThrowIfNull(result);
-        if (result.Success)
-            return null;
-
-        return result.FailureKind switch
-        {
-            ImageBuildFailureKinds.PolicyBlocked =>
-                "The image build was blocked by WSLC registry policy. Add the base image registry to "
-                + "WSLContainerRegistryAllowlist or use an allowlisted base image.",
-            ImageBuildFailureKinds.Timeout =>
-                "The image build timed out and was stopped. Partial output is shown below.",
-            _ => $"The image build failed with exit code {result.ExitCode}. See the output below for details."
-        };
-    }
-
-    public static string? FormatDialogErrorTitle(string? failureKind)
-    {
-        if (failureKind is null)
-            return null;
-
-        return failureKind switch
-        {
-            ImageBuildFailureKinds.PolicyBlocked => "Blocked by policy",
-            ImageBuildFailureKinds.Timeout => "Build timed out",
-            _ => "Build failed"
-        };
-    }
-
-    public static string FormatDialogOutput(ImageBuildResult result)
-    {
-        ArgumentNullException.ThrowIfNull(result);
-        if (!result.Truncated)
-            return result.Output;
-
-        const string notice = "(output truncated to the last 256 KiB)";
-        return string.IsNullOrEmpty(result.Output)
-            ? notice
-            : $"{notice}\n{result.Output}";
-    }
-
-    private static string FormatFailureSummary(string tag, string? failureKind, int? exitCode)
-    {
-        return failureKind switch
-        {
-            ImageBuildFailureKinds.PolicyBlocked => $"Image build blocked by policy for {tag}",
-            ImageBuildFailureKinds.Timeout => $"Image build timed out for {tag}",
-            _ when exitCode is not null => $"Image build failed for {tag} (exit code {exitCode.Value})",
-            _ => $"Image build failed for {tag}"
-        };
+        var caret = Math.Clamp(safeStart + inserted.Length, 0, updated.Length);
+        return new MaskedSelectionEditResult(updated, caret);
     }
 
     private static ImageBuildFormParseResult Invalid(string error) => new(null, error);

@@ -215,29 +215,37 @@ public sealed class ImageBuildFormTests
     }
 
     [Fact]
-    public void ApplyMaskedSelectionEdit_ShouldReconstructActualTextFromDisplayedEdits()
+    public void ApplyMaskedSelectionEdit_ShouldReconstructActualTextAndCaretFromDisplayedEdits()
     {
         var actual = string.Empty;
         var oldDisplayed = ImageBuildForm.MaskBuildArguments(actual);
         var proposed = "TOKEN=secret";
-        actual = ImageBuildForm.ApplyMaskedSelectionEdit(actual, 0, 0, oldDisplayed, proposed);
+        var edited = ImageBuildForm.ApplyMaskedSelectionEdit(actual, 0, 0, oldDisplayed, proposed);
+        actual = edited.ActualText;
         actual.Should().Be("TOKEN=secret");
+        edited.CaretIndex.Should().Be(actual.Length);
 
         oldDisplayed = ImageBuildForm.MaskBuildArguments(actual);
         proposed = oldDisplayed + "\r\nKEY=value";
-        actual = ImageBuildForm.ApplyMaskedSelectionEdit(
+        edited = ImageBuildForm.ApplyMaskedSelectionEdit(
             actual, oldDisplayed.Length, 0, oldDisplayed, proposed);
+        actual = edited.ActualText;
         actual.Should().Be("TOKEN=secret\r\nKEY=value");
+        edited.CaretIndex.Should().Be(actual.Length);
 
         oldDisplayed = ImageBuildForm.MaskBuildArguments(actual);
         proposed = oldDisplayed.Remove(2, 1);
-        actual = ImageBuildForm.ApplyMaskedSelectionEdit(actual, 2, 1, oldDisplayed, proposed);
+        edited = ImageBuildForm.ApplyMaskedSelectionEdit(actual, 2, 1, oldDisplayed, proposed);
+        actual = edited.ActualText;
         actual.Should().Be("TOEN=secret\r\nKEY=value");
+        edited.CaretIndex.Should().Be(2);
 
         oldDisplayed = ImageBuildForm.MaskBuildArguments(actual);
         proposed = "NEW" + oldDisplayed[4..];
-        actual = ImageBuildForm.ApplyMaskedSelectionEdit(actual, 0, 4, oldDisplayed, proposed);
+        edited = ImageBuildForm.ApplyMaskedSelectionEdit(actual, 0, 4, oldDisplayed, proposed);
+        actual = edited.ActualText;
         actual.Should().Be("NEW=secret\r\nKEY=value");
+        edited.CaretIndex.Should().Be(3);
     }
 
     [Fact]
@@ -250,7 +258,7 @@ public sealed class ImageBuildFormTests
             Truncated: false,
             ExitCode: 0);
 
-        var summary = ImageBuildForm.FormatOutputPaneSummary(result);
+        var summary = ImageBuildPresentation.FormatOutputPaneSummary(result);
 
         summary.Should().Be("Built image myapp:latest");
         summary.Should().NotContain("super-secret-value");
@@ -273,8 +281,8 @@ public sealed class ImageBuildFormTests
             ExitCode: exitCode,
             FailureKind: failureKind);
 
-        ImageBuildForm.FormatOutputPaneSummary(result).Should().Be(expected);
-        ImageBuildForm.FormatOutputPaneSummary("myapp:latest", failureKind)
+        ImageBuildPresentation.FormatOutputPaneSummary(result).Should().Be(expected);
+        ImageBuildPresentation.FormatOutputPaneSummary("myapp:latest", failureKind)
             .Should().NotContain("super-secret-value");
     }
 
@@ -283,11 +291,11 @@ public sealed class ImageBuildFormTests
     {
         const string secret = "super-secret-value";
 
-        var summary = ImageBuildForm.FormatOutputPaneSummary("myapp:latest", failureKind: null);
+        var summary = ImageBuildPresentation.FormatOutputPaneSummary("myapp:latest", failureKind: null);
 
         summary.Should().Be("Image build failed for myapp:latest");
         summary.Should().NotContain(secret);
-        ImageBuildForm.FormatOutputPaneSummary("myapp:latest", ImageBuildFailureKinds.PolicyBlocked)
+        ImageBuildPresentation.FormatOutputPaneSummary("myapp:latest", ImageBuildFailureKinds.PolicyBlocked)
             .Should().Be("Image build blocked by policy for myapp:latest");
     }
 
@@ -295,28 +303,28 @@ public sealed class ImageBuildFormTests
     public void FormatDialogError_ShouldProvideClearMessagesForFailureKinds()
     {
         var success = new ImageBuildResult(true, "app:latest", "output", false, 0);
-        ImageBuildForm.FormatDialogError(success).Should().BeNull();
-        ImageBuildForm.FormatDialogErrorTitle(null).Should().BeNull();
+        ImageBuildPresentation.FormatDialogError(success).Should().BeNull();
+        ImageBuildPresentation.FormatDialogErrorTitle(null).Should().BeNull();
 
         var policy = new ImageBuildResult(
             false, "app:latest", "redacted output", false, 1, ImageBuildFailureKinds.PolicyBlocked);
-        ImageBuildForm.FormatDialogError(policy)
+        ImageBuildPresentation.FormatDialogError(policy)
             .Should().Contain("WSLContainerRegistryAllowlist")
             .And.Contain("allowlisted base image");
-        ImageBuildForm.FormatDialogErrorTitle(policy.FailureKind).Should().Be("Blocked by policy");
+        ImageBuildPresentation.FormatDialogErrorTitle(policy.FailureKind).Should().Be("Blocked by policy");
 
         var timeout = new ImageBuildResult(
             false, "app:latest", "partial output", true, -1, ImageBuildFailureKinds.Timeout);
-        ImageBuildForm.FormatDialogError(timeout)
+        ImageBuildPresentation.FormatDialogError(timeout)
             .Should().Contain("timed out");
-        ImageBuildForm.FormatDialogErrorTitle(timeout.FailureKind).Should().Be("Build timed out");
+        ImageBuildPresentation.FormatDialogErrorTitle(timeout.FailureKind).Should().Be("Build timed out");
 
         var failed = new ImageBuildResult(
             false, "app:latest", "error output", false, 9, ImageBuildFailureKinds.BuildFailed);
-        ImageBuildForm.FormatDialogError(failed)
+        ImageBuildPresentation.FormatDialogError(failed)
             .Should().Contain("failed")
             .And.Contain("9");
-        ImageBuildForm.FormatDialogErrorTitle(failed.FailureKind).Should().Be("Build failed");
+        ImageBuildPresentation.FormatDialogErrorTitle(failed.FailureKind).Should().Be("Build failed");
     }
 
     [Fact]
@@ -329,7 +337,7 @@ public sealed class ImageBuildFormTests
             Truncated: true,
             ExitCode: 0);
 
-        var output = ImageBuildForm.FormatDialogOutput(result);
+        var output = ImageBuildPresentation.FormatDialogOutput(result);
 
         output.Should().Contain("truncated");
         output.Should().EndWith("tail output");

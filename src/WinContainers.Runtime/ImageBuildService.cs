@@ -6,6 +6,16 @@ namespace WinContainers.Runtime;
 /// <summary>Thrown when an Image Build request fails validation before the engine is invoked.</summary>
 public sealed class ImageBuildValidationException(string message) : Exception(message);
 
+public sealed record ImageBuildPathIssue(string Setting, string Message);
+
+public sealed record ImageBuildPathValidation(
+    string ContextPath,
+    string? Dockerfile,
+    IReadOnlyList<ImageBuildPathIssue> Issues)
+{
+    public bool IsValid => Issues.Count == 0;
+}
+
 /// <summary>
 /// Shared Runtime path for building an image from a Dockerfile. It owns path validation,
 /// Build Arguments redaction, bounded output capture, timeout/cancellation handling, and
@@ -15,13 +25,6 @@ public sealed class ImageBuildService
 {
     public const int MaxOutputBytes = 256 * 1024;
     public const string RedactionPlaceholder = "***";
-
-    public const string PolicyGuidance =
-        "The image build was blocked by WSLC registry policy. Add the base image registry to "
-        + "WSLContainerRegistryAllowlist or use an allowlisted base image.";
-
-    public const string TimeoutGuidance =
-        "The image build timed out after 30 minutes and was stopped.";
 
     private static readonly string[] PolicyIndicators =
     [
@@ -55,14 +58,14 @@ public sealed class ImageBuildService
         if (execution.TimedOut)
         {
             failureKind = ImageBuildFailureKinds.Timeout;
-            redacted = AppendLine(redacted, TimeoutGuidance);
+            redacted = AppendLine(redacted, ImageBuildFailureGuidance.Timeout);
         }
         else if (execution.ExitCode != 0)
         {
             if (IsPolicyDenial(combined))
             {
                 failureKind = ImageBuildFailureKinds.PolicyBlocked;
-                redacted = AppendLine(redacted, PolicyGuidance);
+                redacted = AppendLine(redacted, ImageBuildFailureGuidance.PolicyBlocked);
             }
             else
             {
@@ -94,7 +97,133 @@ public sealed class ImageBuildService
         if (string.IsNullOrWhiteSpace(request.Tag))
             throw new ImageBuildValidationException("An image build tag is required.");
 
-        var rawContext = request.ContextPath;
+        var contextPath = NormalizeContextPath(request.ContextPath);
+        var resolvedDockerfile = ResolveDockerfilePath(request.Dockerfile, contextPath);
+
+        if (request.BuildArgs is not null)
+        {
+            foreach (var pair in request.BuildArgs)
+            {
+                if (string.IsNullOrWhiteSpace(pair.Key))
+                    throw new ImageBuildValidationException("Build argument names must not be blank.");
+                if (pair.Key.Contains('=', StringComparison.Ordinal))
+                    throw new ImageBuildValidationException("Build argument names must not contain '='.");
+            }
+        }
+
+        return request with
+        {
+            ContextPath = contextPath,
+            Dockerfile = resolvedDockerfile
+        };
+    }
+
+    /// <summary>
+    /// Resolves a Compose build context (relative to <paramref name="projectDirectory"/> when
+    /// known) and optional Dockerfile with the same rules as <see cref="ValidateAndNormalize"/>,
+    /// returning best-effort normalized model paths plus any path diagnostics instead of throwing.
+    /// </summary>
+    public static ImageBuildPathValidation ResolveBuildPaths(
+        string? rawContext,
+        string? rawDockerfile = null,
+        string? projectDirectory = null)
+    {
+        var issues = new List<ImageBuildPathIssue>();
+        var contextPath = ResolveContextPath(rawContext, projectDirectory, issues);
+        var contextValid = issues.Count == 0;
+        var dockerfile = rawDockerfile;
+
+        if (!string.IsNullOrWhiteSpace(rawDockerfile))
+        {
+            if (contextValid)
+            {
+                try
+                {
+                    dockerfile = ResolveDockerfilePath(rawDockerfile, contextPath);
+                }
+                catch (ImageBuildValidationException ex)
+                {
+                    issues.Add(new ImageBuildPathIssue("build.dockerfile", ex.Message));
+                    dockerfile = TryResolveDockerfilePath(rawDockerfile, contextPath);
+                }
+            }
+            else
+            {
+                dockerfile = TryResolveDockerfilePath(rawDockerfile, contextPath);
+            }
+        }
+        else
+        {
+            dockerfile = null;
+        }
+
+        return new ImageBuildPathValidation(contextPath, dockerfile, issues);
+    }
+
+    private static string ResolveContextPath(
+        string? rawContext,
+        string? projectDirectory,
+        List<ImageBuildPathIssue> issues)
+    {
+        if (string.IsNullOrWhiteSpace(rawContext))
+        {
+            issues.Add(new ImageBuildPathIssue("build.context", "A build context path is required."));
+            return rawContext ?? string.Empty;
+        }
+
+        try
+        {
+            if (IsStdin(rawContext))
+                throw new ImageBuildValidationException("The build context cannot be '-' because stdin builds are not supported.");
+            RejectControlCharacters(rawContext, "build context path");
+            RejectDevicePath(rawContext, "build context path");
+        }
+        catch (ImageBuildValidationException ex)
+        {
+            issues.Add(new ImageBuildPathIssue("build.context", ex.Message));
+            return rawContext;
+        }
+
+        string candidate;
+        if (Path.IsPathFullyQualified(rawContext))
+        {
+            candidate = rawContext;
+        }
+        else if (string.IsNullOrWhiteSpace(projectDirectory))
+        {
+            issues.Add(new ImageBuildPathIssue(
+                "build.context",
+                "The relative build context cannot be resolved because no Compose project directory is known."));
+            return rawContext;
+        }
+        else
+        {
+            try
+            {
+                candidate = Path.GetFullPath(rawContext, projectDirectory);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                issues.Add(new ImageBuildPathIssue(
+                    "build.context",
+                    "The build context path is not a valid filesystem path."));
+                return rawContext;
+            }
+        }
+
+        try
+        {
+            return NormalizeContextPath(candidate);
+        }
+        catch (ImageBuildValidationException ex)
+        {
+            issues.Add(new ImageBuildPathIssue("build.context", ex.Message));
+            return candidate;
+        }
+    }
+
+    private static string NormalizeContextPath(string rawContext)
+    {
         if (string.IsNullOrWhiteSpace(rawContext))
             throw new ImageBuildValidationException("A build context path is required.");
         if (IsStdin(rawContext))
@@ -117,46 +246,49 @@ public sealed class ImageBuildService
         if (!Directory.Exists(contextPath))
             throw new ImageBuildValidationException("The build context path must be an existing directory.");
 
-        string? resolvedDockerfile = null;
-        if (!string.IsNullOrWhiteSpace(request.Dockerfile))
+        return contextPath;
+    }
+
+    private static string? ResolveDockerfilePath(string? rawDockerfile, string contextPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawDockerfile))
+            return null;
+
+        if (IsStdin(rawDockerfile))
+            throw new ImageBuildValidationException("The Dockerfile cannot be '-' because stdin Dockerfiles are not supported.");
+        RejectControlCharacters(rawDockerfile, "Dockerfile path");
+        RejectDevicePath(rawDockerfile, "Dockerfile path");
+
+        string resolvedDockerfile;
+        try
         {
-            var rawDockerfile = request.Dockerfile;
-            if (IsStdin(rawDockerfile))
-                throw new ImageBuildValidationException("The Dockerfile cannot be '-' because stdin Dockerfiles are not supported.");
-            RejectControlCharacters(rawDockerfile, "Dockerfile path");
-            RejectDevicePath(rawDockerfile, "Dockerfile path");
-
-            try
-            {
-                resolvedDockerfile = Path.IsPathFullyQualified(rawDockerfile)
-                    ? Path.GetFullPath(rawDockerfile)
-                    : Path.GetFullPath(rawDockerfile, contextPath);
-            }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                throw new ImageBuildValidationException("The Dockerfile path is not a valid filesystem path.");
-            }
-
-            if (!File.Exists(resolvedDockerfile))
-                throw new ImageBuildValidationException("The Dockerfile must resolve to an existing file.");
+            resolvedDockerfile = Path.IsPathFullyQualified(rawDockerfile)
+                ? Path.GetFullPath(rawDockerfile)
+                : Path.GetFullPath(rawDockerfile, contextPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new ImageBuildValidationException("The Dockerfile path is not a valid filesystem path.");
         }
 
-        if (request.BuildArgs is not null)
-        {
-            foreach (var pair in request.BuildArgs)
-            {
-                if (string.IsNullOrWhiteSpace(pair.Key))
-                    throw new ImageBuildValidationException("Build argument names must not be blank.");
-                if (pair.Key.Contains('=', StringComparison.Ordinal))
-                    throw new ImageBuildValidationException("Build argument names must not contain '='.");
-            }
-        }
+        if (!File.Exists(resolvedDockerfile))
+            throw new ImageBuildValidationException("The Dockerfile must resolve to an existing file.");
 
-        return request with
+        return resolvedDockerfile;
+    }
+
+    private static string TryResolveDockerfilePath(string rawDockerfile, string contextPath)
+    {
+        try
         {
-            ContextPath = contextPath,
-            Dockerfile = resolvedDockerfile
-        };
+            return Path.IsPathFullyQualified(rawDockerfile)
+                ? Path.GetFullPath(rawDockerfile)
+                : Path.GetFullPath(rawDockerfile, contextPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return rawDockerfile;
+        }
     }
 
     /// <summary>

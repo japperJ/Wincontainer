@@ -22,7 +22,7 @@ single-use, expiring token store mirroring the template preview pattern; apply
 re-plans against fresh inventory and image evidence, and drift makes the review
 stale. Invalid YAML or unresolved required variables fail closed, unsupported
 settings are reported as blocked or ignored-with-warning rows, and property values
-for env, secrets, configs, and build arguments never cross review, API, MCP, or AI
+for env, secrets, configs, and **Build Arguments** never cross review, API, MCP, or AI
 boundaries. Mutations requested through MCP or the In-App Assistant require an
 explicit human approval on the redacted review, with existing destructive-tool
 elicitation for teardown; the UI click on a reviewed plan is that approval. The

@@ -1,4 +1,3 @@
-using System.Net;
 using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
@@ -276,12 +275,14 @@ public sealed partial class ImagesPage : Page
             Header = "Dockerfile path (optional)",
             PlaceholderText = "Dockerfile (relative to build context)"
         };
+        AutomationProperties.SetName(dockerfileBox, "Dockerfile path");
 
         var tagBox = new TextBox
         {
             Header = "Image tag",
             PlaceholderText = "e.g. my-app:latest"
         };
+        AutomationProperties.SetName(tagBox, "Image tag");
 
         var buildArgumentsBox = new TextBox
         {
@@ -306,6 +307,7 @@ public sealed partial class ImagesPage : Page
             Header = "Target (optional)",
             PlaceholderText = "e.g. runtime"
         };
+        AutomationProperties.SetName(targetBox, "Target");
 
         var labelsBox = new TextBox
         {
@@ -316,9 +318,12 @@ public sealed partial class ImagesPage : Page
             Height = 64,
             IsSpellCheckEnabled = false
         };
+        AutomationProperties.SetName(labelsBox, "Labels");
 
         var noCacheCheckBox = new CheckBox { Content = "No cache" };
+        AutomationProperties.SetName(noCacheCheckBox, "No cache");
         var pullCheckBox = new CheckBox { Content = "Pull base image" };
+        AutomationProperties.SetName(pullCheckBox, "Pull base image");
         var checkboxPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
         checkboxPanel.Children.Add(noCacheCheckBox);
         checkboxPanel.Children.Add(pullCheckBox);
@@ -388,10 +393,54 @@ public sealed partial class ImagesPage : Page
             }
         };
 
-        var isBuilding = false;
+        var inputControls = new Control[]
+        {
+            contextBox,
+            browseButton,
+            dockerfileBox,
+            tagBox,
+            buildArgumentsBox,
+            targetBox,
+            labelsBox,
+            noCacheCheckBox,
+            pullCheckBox
+        };
+
+        var presenter = new ImageBuildDialogPresenter(_viewModel.BuildImageAsync);
+
+        void ApplyState()
+        {
+            dialog.IsPrimaryButtonEnabled = presenter.CanSubmit;
+            foreach (var control in inputControls)
+                control.IsEnabled = presenter.CanSubmit;
+
+            progressBar.Visibility = presenter.IsBuilding ? Visibility.Visible : Visibility.Collapsed;
+            progressText.Text = presenter.ProgressText;
+            progressText.Visibility = presenter.IsBuilding ? Visibility.Visible : Visibility.Collapsed;
+
+            outputBox.Text = presenter.OutputText ?? string.Empty;
+            outputScroll.Visibility = presenter.OutputText is null ? Visibility.Collapsed : Visibility.Visible;
+
+            if (presenter.Status is { } status)
+            {
+                statusBar.Severity = status.Kind == ImageBuildDialogStatusKind.Success
+                    ? InfoBarSeverity.Success
+                    : InfoBarSeverity.Error;
+                statusBar.Title = status.Title;
+                statusBar.Message = status.Message;
+                statusBar.IsOpen = true;
+            }
+            else
+            {
+                statusBar.IsOpen = false;
+            }
+        }
+
+        presenter.StateChanged += ApplyState;
+
         dialog.Closing += (_, args) =>
         {
-            if (isBuilding)
+            if (presenter.IsBuilding)
                 args.Cancel = true;
         };
 
@@ -410,34 +459,13 @@ public sealed partial class ImagesPage : Page
             }
         };
 
-        var inputControls = new Control[]
-        {
-            contextBox,
-            browseButton,
-            dockerfileBox,
-            tagBox,
-            buildArgumentsBox,
-            targetBox,
-            labelsBox,
-            noCacheCheckBox,
-            pullCheckBox
-        };
-
-        void ShowStatus(InfoBarSeverity severity, string title, string message)
-        {
-            statusBar.Severity = severity;
-            statusBar.Title = title;
-            statusBar.Message = message;
-            statusBar.IsOpen = true;
-        }
-
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             args.Cancel = true;
-            if (isBuilding)
+            if (!presenter.CanSubmit)
                 return;
 
-            var parsed = ImageBuildForm.Parse(new ImageBuildFormInput(
+            var input = new ImageBuildFormInput(
                 ContextPath: contextBox.Text,
                 Dockerfile: dockerfileBox.Text,
                 Tag: tagBox.Text,
@@ -445,74 +473,8 @@ public sealed partial class ImagesPage : Page
                 Target: targetBox.Text,
                 Labels: labelsBox.Text,
                 NoCache: noCacheCheckBox.IsChecked == true,
-                Pull: pullCheckBox.IsChecked == true));
-            if (!parsed.IsValid)
-            {
-                ShowStatus(
-                    InfoBarSeverity.Error,
-                    "Validation error",
-                    parsed.Error ?? "Check the image build form.");
-                return;
-            }
-
-            var request = parsed.Request!;
-            buildArgumentsInput.Clear();
-            isBuilding = true;
-            dialog.IsPrimaryButtonEnabled = false;
-            foreach (var control in inputControls)
-                control.IsEnabled = false;
-            statusBar.IsOpen = false;
-            outputScroll.Visibility = Visibility.Collapsed;
-            outputBox.Text = string.Empty;
-            progressBar.Visibility = Visibility.Visible;
-            progressText.Text = $"Building image {request.Tag}...";
-            progressText.Visibility = Visibility.Visible;
-
-            try
-            {
-                var result = await _viewModel.BuildImageAsync(request);
-                var displayOutput = ImageBuildForm.FormatDialogOutput(result);
-                outputBox.Text = string.IsNullOrEmpty(displayOutput) ? "(no output)" : displayOutput;
-                outputScroll.Visibility = Visibility.Visible;
-                if (result.Success)
-                {
-                    ShowStatus(InfoBarSeverity.Success, "Build succeeded", $"Built image {result.Tag}.");
-                }
-                else
-                {
-                    ShowStatus(
-                        InfoBarSeverity.Error,
-                        ImageBuildForm.FormatDialogErrorTitle(result.FailureKind) ?? "Build failed",
-                        ImageBuildForm.FormatDialogError(result) ?? "The image build failed.");
-                }
-            }
-            catch (ImageBuildApiException ex)
-            {
-                var title = ex.IsPolicyBlocked
-                    ? "Blocked by policy"
-                    : ex.StatusCode == HttpStatusCode.BadRequest
-                        ? "Validation error"
-                        : ImageBuildForm.FormatDialogErrorTitle(ex.FailureKind) ?? "Build failed";
-                ShowStatus(InfoBarSeverity.Error, title, ex.Message);
-                if (!string.IsNullOrWhiteSpace(ex.Message) && ex.StatusCode != HttpStatusCode.BadRequest)
-                {
-                    outputBox.Text = ex.Message;
-                    outputScroll.Visibility = Visibility.Visible;
-                }
-            }
-            catch (Exception ex)
-            {
-                ShowStatus(InfoBarSeverity.Error, "Build failed", ex.Message);
-            }
-            finally
-            {
-                isBuilding = false;
-                dialog.IsPrimaryButtonEnabled = true;
-                foreach (var control in inputControls)
-                    control.IsEnabled = true;
-                progressBar.Visibility = Visibility.Collapsed;
-                progressText.Visibility = Visibility.Collapsed;
-            }
+                Pull: pullCheckBox.IsChecked == true);
+            await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());
         };
 
         await ShowDialogAsync(dialog);

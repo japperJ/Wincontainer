@@ -273,7 +273,7 @@ public partial class ImagesViewModel : ViewModelBase
         catch (ImageBuildApiException ex)
         {
             _output.Write(
-                ImageBuildForm.FormatOutputPaneSummary(request.Tag, ex.FailureKind),
+                ImageBuildPresentation.FormatOutputPaneSummary(request.Tag, ex.FailureKind),
                 Services.LogLevel.Error);
             RestoreAfterBuild();
             throw;
@@ -281,14 +281,14 @@ public partial class ImagesViewModel : ViewModelBase
         catch (Exception)
         {
             _output.Write(
-                ImageBuildForm.FormatOutputPaneSummary(request.Tag, null),
+                ImageBuildPresentation.FormatOutputPaneSummary(request.Tag, null),
                 Services.LogLevel.Error);
             RestoreAfterBuild();
             throw;
         }
 
         _output.Write(
-            ImageBuildForm.FormatOutputPaneSummary(result),
+            ImageBuildPresentation.FormatOutputPaneSummary(result),
             result.Success ? Services.LogLevel.Info : Services.LogLevel.Warning);
         if (result.Success)
             await LoadImagesAsync();

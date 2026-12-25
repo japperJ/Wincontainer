@@ -1,4 +1,5 @@
 using FluentAssertions;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 using WinContainers.Runtime;
 using WinContainers.Runtime.Compose;
@@ -53,9 +54,15 @@ public sealed class ComposeBuildTests
         service.Build.Labels.Should().ContainKey("org.example.build").WhoseValue.Should().Be("yes");
         service.Build.Pull.Should().BeTrue();
         service.Build.NoCache.Should().BeTrue();
-        desired.ReviewRows.Should().ContainSingle(row =>
+        var review = ComposeReviewPlanner.Build(
+            desired,
+            WslcCapabilities.AllSupported(),
+            ComposeReviewPlanner.EmptySnapshot());
+        review.Rows.Should().ContainSingle(row =>
             row.Service == "Web.Api" && row.Setting == "build").Which.Outcome
             .Should().Be(ComposeReviewOutcome.Supported);
+        review.Rows.Single(row => row.Service == "Web.Api" && row.Setting == "build")
+            .Message.Should().Contain("Build Arguments configured: EXPLICIT, INHERITED, TOKEN");
     }
 
     [Fact]
@@ -134,9 +141,13 @@ public sealed class ComposeBuildTests
 
         desired.Services["web"].HasBuild.Should().BeTrue();
         desired.Services["web"].Image.Should().Be("demo-web");
-        desired.ReviewRows.Should().Contain(row =>
+        var review = ComposeReviewPlanner.Build(
+            desired,
+            WslcCapabilities.AllSupported(),
+            ComposeReviewPlanner.EmptySnapshot());
+        review.Rows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
-        desired.ReviewRows.Should().Contain(row =>
+        review.Rows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
     }
 
@@ -154,8 +165,12 @@ public sealed class ComposeBuildTests
             """;
 
         var invalidContext = ComposeFileParser.Parse(yaml, new ComposeParseOptions { ProjectDirectory = temp.Path });
-        invalidContext.ReviewRows.Should().Contain(row =>
+        var invalidContextReview = ComposeReviewPlanner.Build(
+            invalidContext, WslcCapabilities.AllSupported(), ComposeReviewPlanner.EmptySnapshot());
+        invalidContextReview.Rows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        invalidContext.ReviewRows.Should().NotContain(row =>
+            row.Setting == "build.context" || row.Setting == "build.dockerfile" || row.Setting == "build");
 
         var fileContext = temp.WriteFile("not-a-directory", "content");
         var fileContextYaml = $"""
@@ -168,7 +183,9 @@ public sealed class ComposeBuildTests
         {
             ProjectDirectory = temp.Path
         });
-        invalidContextFile.ReviewRows.Should().Contain(row =>
+        var invalidContextFileReview = ComposeReviewPlanner.Build(
+            invalidContextFile, WslcCapabilities.AllSupported(), ComposeReviewPlanner.EmptySnapshot());
+        invalidContextFileReview.Rows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
 
         var missingDockerfileYaml = """
@@ -183,7 +200,9 @@ public sealed class ComposeBuildTests
         {
             ProjectDirectory = temp.Path
         });
-        invalidDockerfile.ReviewRows.Should().Contain(row =>
+        var invalidDockerfileReview = ComposeReviewPlanner.Build(
+            invalidDockerfile, WslcCapabilities.AllSupported(), ComposeReviewPlanner.EmptySnapshot());
+        invalidDockerfileReview.Rows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build.dockerfile" && row.Outcome == ComposeReviewOutcome.Blocked);
     }
 

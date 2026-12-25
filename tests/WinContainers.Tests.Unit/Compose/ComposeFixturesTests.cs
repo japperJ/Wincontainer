@@ -1,4 +1,5 @@
 using FluentAssertions;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 using WinContainers.Runtime.Compose;
 
@@ -58,8 +59,15 @@ public sealed class ComposeFixturesTests
             row.Service == "web" && row.Setting == "networks" && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "healthcheck" && row.Outcome == ComposeReviewOutcome.Supported);
-        desired.ReviewRows.Should().Contain(row =>
+        var builderReview = ComposeReviewPlanner.Build(
+            desired,
+            WslcCapabilities.AllSupported(),
+            ComposeReviewPlanner.EmptySnapshot(),
+            ["dev"]);
+        builderReview.Rows.Should().Contain(row =>
             row.Service == "builder" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Supported);
+        desired.ReviewRows.Should().NotContain(row =>
+            row.Service == "builder" && row.Setting == "build");
         desired.ReviewRows.Should().NotContain(row =>
             row.Service == string.Empty && row.Setting == "networks" && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>
