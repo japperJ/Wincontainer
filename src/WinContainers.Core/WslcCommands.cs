@@ -91,7 +91,7 @@ public static class WslcCommands
         if (string.IsNullOrWhiteSpace(request.Tag))
             throw new ArgumentException("An image build tag is required.", nameof(request));
         if (string.IsNullOrWhiteSpace(request.ContextPath))
-            throw new ArgumentException("An image build context path is required.", nameof(request));
+            throw new ArgumentException("An image build requires a Build Context path.", nameof(request));
 
         var sb = new StringBuilder("image build --progress plain");
         sb.Append($" --tag {Quote(request.Tag)}");

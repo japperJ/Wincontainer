@@ -176,7 +176,7 @@ public sealed record ComposeDeployResources
 }
 
 /// <summary>
-/// Typed Dockerfile build configuration for a Compose Service. <see cref="Context"/> and
+/// Typed Image Build configuration for a Compose Service. <see cref="Context"/> and
 /// <see cref="Dockerfile"/> are resolved to absolute paths when validation succeeds; Build
 /// Arguments values are protected when persisted and must never appear in public payloads.
 /// </summary>

@@ -174,7 +174,8 @@ public sealed class ComposeReviewContractTests : IDisposable
         var buildRow = imported.Review.Rows.Should().ContainSingle(row =>
             row.Service == "web" && row.Setting == "build").Subject;
         buildRow.Outcome.Should().Be(ComposeReviewOutcome.Supported);
-        buildRow.Message.Should().Contain("builddemo-web");
+        buildRow.Message.Should().Contain("Image Build will produce image 'builddemo-web'");
+        buildRow.Message.Should().Contain("Build Arguments configured: EXPLICIT, TOKEN");
         buildRow.Message.Should().Contain("TOKEN");
         buildRow.Message.Should().NotContain(BuildArgSecret);
 
@@ -217,6 +218,7 @@ public sealed class ComposeReviewContractTests : IDisposable
         var buildRow = imported.Review.Rows.Should().ContainSingle(row =>
             row.Service == "web" && row.Setting == "build").Subject;
         buildRow.Outcome.Should().Be(ComposeReviewOutcome.Blocked);
+        buildRow.Message.Should().Contain("Image Build requires engine support");
         imported.Review.HasBlockers.Should().BeTrue();
         imported.Review.CanApply.Should().BeFalse();
 

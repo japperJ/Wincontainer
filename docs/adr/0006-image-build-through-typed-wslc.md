@@ -22,15 +22,15 @@ rejected before the engine is invoked. Relative Dockerfile paths resolve against
 the **Build Context** and must name an existing file; parent and absolute Dockerfile
 paths are allowed when the file exists.
 
-Compose accepts short-form `build` contexts and the mapping keys `context`,
+Compose accepts short-form `build` Build Context values and the mapping keys `context`,
 `dockerfile`, `args`, `target`, `labels`, `pull`, and `no_cache`. `args` accepts a
 map or list, with a bare `KEY` resolved from the import environment when present and
 otherwise left unset; `labels` accepts a map or list of `KEY=VALUE` entries. Every
 other build key (including `secrets`, `ssh`, `cache_from`, `cache_to`, `platforms`,
 `network`, `additional_contexts`, and `dockerfile_inline`) becomes a Blocked review
-row that prevents `Up`. Relative contexts resolve against the Compose project
+row that prevents `Up`. Relative Build Context paths resolve against the Compose project
 directory (the source file directory when known) and relative Dockerfiles resolve
-against that context; a pasted file with a relative context and no project
+against that Build Context; a pasted file with a relative Build Context and no project
 directory, or invalid paths, produces Blocked review rows rather than failing
 import. Build configuration and **Build Arguments** values participate in the
 **Desired Configuration** and per-service fingerprints as hashes, never in public
@@ -78,7 +78,7 @@ HTTP 403 `{ error, failureKind: "policy_blocked" }`; executed builds return HTTP
 accepts the same parameters, adds no human elicitation (matching other
 non-destructive image operations), and returns the same redacted structured result
 JSON. The In-App Assistant `build_image` tool requires confirmation like
-`exec_command`, shows only the tag, context path, optional target, and argument
+`exec_command`, shows only the tag, Build Context path, optional target, and argument
 names in its preview, and returns the same redacted structured result.
 
 ## Considered options
@@ -91,11 +91,11 @@ names in its preview, and returns the same redacted structured result.
 - Pre-read the WSL registry allow-list policy from HKLM: rejected because the
   engine already enforces it across CLI/SDK versions and error-text
   classification is testable without registry privileges.
-- Redact only args explicitly marked secret: rejected because no reliable marking
+- Redact only Build Arguments values explicitly marked secret: rejected because no reliable marking
   exists and an unmarked value would leak; treating all values as protected is
   simpler and matches ADR-0005.
 - Build Compose Services only when the image is missing: rejected because
-  Dockerfile, context, or build-argument edits would be silently ignored until a
+  Dockerfile, Build Context, or Build Arguments edits would be silently ignored until a
   manual rebuild; building on `Up` with cached builds and identity comparison
   keeps behavior predictable without blindly recreating containers.
 

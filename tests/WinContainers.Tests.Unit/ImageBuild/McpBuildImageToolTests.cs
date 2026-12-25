@@ -109,7 +109,7 @@ public sealed class McpBuildImageToolTests : IDisposable
             ct: CancellationToken.None);
 
         var exception = await act.Should().ThrowAsync<McpException>();
-        exception.Which.Message.Should().Contain(tag.Length == 0 ? "tag" : "build context");
+        exception.Which.Message.Should().Contain(tag.Length == 0 ? "tag" : "Build Context");
         exception.Which.Message.Should().NotContain(SecretValue);
         driver.ImageBuildRequests.Should().BeEmpty();
     }
@@ -228,5 +228,35 @@ public sealed class McpBuildImageToolTests : IDisposable
         ]);
         method.GetParameters().Select(parameter => parameter.ParameterType)
             .Should().NotContain(typeof(McpServer));
+    }
+
+    [Fact]
+    public void BuildImageTool_ShouldUseGlossaryTermsInDescriptions()
+    {
+        var method = typeof(WincontainerTools).GetMethod(nameof(WincontainerTools.BuildImage));
+        method.Should().NotBeNull();
+
+        var toolDescription = method!
+            .GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), inherit: false)
+            .Cast<System.ComponentModel.DescriptionAttribute>()
+            .Single()
+            .Description;
+        toolDescription.Should().Contain("Build Context").And.Contain("Build Arguments");
+        toolDescription.Should().NotContain("build context");
+        toolDescription.Should().NotContain("build argument");
+        toolDescription.Should().NotContain("build-argument");
+
+        string ParameterDescription(string name) => method.GetParameters()
+            .Single(parameter => parameter.Name == name)
+            .GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), inherit: false)
+            .Cast<System.ComponentModel.DescriptionAttribute>()
+            .Single()
+            .Description;
+
+        ParameterDescription("contextPath").Should().Contain("Build Context");
+        ParameterDescription("contextPath").Should().NotContain("build context directory");
+        ParameterDescription("dockerfile").Should().Contain("Build Context");
+        ParameterDescription("buildArgs").Should().Contain("Build Arguments");
+        ParameterDescription("buildArgs").Should().NotContain("build argument");
     }
 }
