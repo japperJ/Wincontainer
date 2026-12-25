@@ -98,16 +98,38 @@ public sealed class ImageBuildAppSourceTests
         page.Should().NotContain("HttpStatusCode");
         page.Should().NotContain("catch (ImageBuildApiException");
         page.Should().NotContain("ShowStatus(");
-        page.Should().Contain("new ImageBuildDialogPresenter(_viewModel.BuildImageAsync)");
+        page.Should().Contain("new ImageBuildDialogPresenter(");
+        page.Should().Contain("_viewModel.BuildImageAsync");
+        page.Should().Contain("App.Services.GetRequiredService<ILogger<ImageBuildDialogPresenter>>()");
 
         presenter.Should().Contain("ImageBuildForm.Parse(input)");
         presenter.Should().Contain("ImageBuildPresentation.FormatDialogOutput(result)");
         presenter.Should().Contain("ImageBuildPresentation.FormatDialogErrorTitle(result.FailureKind)");
         presenter.Should().Contain("catch (ImageBuildApiException ex)");
         presenter.Should().Contain("HttpStatusCode.BadRequest");
-        presenter.Should().Contain("ImageBuildFailureKinds.Describe(ex.FailureKind)");
+        presenter.Should().Contain("ImageBuildFailureKinds.Describe(exception.FailureKind)");
         presenter.Should().Contain("IsBuilding = true");
         presenter.Should().NotContain("Microsoft.UI.Xaml");
+    }
+
+    [Fact]
+    public void ImageBuildDialogPresenter_ShouldCatchSpecificFailuresAndLogRedactedUnexpectedFailures()
+    {
+        var presenter = DialogPresenter();
+
+        presenter.Should().Contain("catch (ImageBuildApiException ex)");
+        presenter.Should().Contain("catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)");
+        presenter.Should().Contain("catch (OperationCanceledException)");
+        presenter.Should().Contain("catch (HttpRequestException)");
+        presenter.Should().Contain("catch (Exception ex)");
+        presenter.Should().Contain("ILogger<ImageBuildDialogPresenter>");
+        presenter.Should().Contain("_logger.LogError(");
+        presenter.Should().Contain("ImageBuildService.RedactBuildArgumentValues(");
+        presenter.Should().Contain("Build cancelled");
+        presenter.Should().Contain("Build timed out");
+        presenter.Should().Contain("Connection error");
+        presenter.Should().NotContain("Build failed\", ex.Message");
+        presenter.Should().NotContain("Status = new ImageBuildDialogStatus(ImageBuildDialogStatusKind.Error, \"Build failed\", ex.Message)");
     }
 
     [Fact]

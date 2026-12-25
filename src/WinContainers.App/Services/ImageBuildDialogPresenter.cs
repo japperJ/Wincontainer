@@ -1,5 +1,8 @@
 using System.Net;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using WinContainers.Core;
+using WinContainers.Runtime;
 
 namespace WinContainers_App.Services;
 
@@ -22,10 +25,14 @@ public sealed record ImageBuildDialogStatus(
 public sealed class ImageBuildDialogPresenter
 {
     private readonly Func<ImageBuildRequest, Task<ImageBuildResult>> _buildImageAsync;
+    private readonly ILogger<ImageBuildDialogPresenter> _logger;
 
-    public ImageBuildDialogPresenter(Func<ImageBuildRequest, Task<ImageBuildResult>> buildImageAsync)
+    public ImageBuildDialogPresenter(
+        Func<ImageBuildRequest, Task<ImageBuildResult>> buildImageAsync,
+        ILogger<ImageBuildDialogPresenter>? logger = null)
     {
         _buildImageAsync = buildImageAsync ?? throw new ArgumentNullException(nameof(buildImageAsync));
+        _logger = logger ?? NullLogger<ImageBuildDialogPresenter>.Instance;
     }
 
     public bool IsBuilding { get; private set; }
@@ -66,7 +73,9 @@ public sealed class ImageBuildDialogPresenter
         try
         {
             var result = await _buildImageAsync(request);
-            var displayOutput = ImageBuildPresentation.FormatDialogOutput(result);
+            var displayOutput = ImageBuildService.RedactBuildArgumentValues(
+                ImageBuildPresentation.FormatDialogOutput(result),
+                request.BuildArgs);
             OutputText = string.IsNullOrEmpty(displayOutput) ? "(no output)" : displayOutput;
             Status = result.Success
                 ? new ImageBuildDialogStatus(
@@ -80,18 +89,32 @@ public sealed class ImageBuildDialogPresenter
         }
         catch (ImageBuildApiException ex)
         {
-            var title = ex.StatusCode == HttpStatusCode.BadRequest
-                ? "Validation error"
-                : ImageBuildFailureKinds.Describe(ex.FailureKind).DialogTitle;
-            Status = new ImageBuildDialogStatus(ImageBuildDialogStatusKind.Error, title, ex.Message);
-            OutputText = !string.IsNullOrWhiteSpace(ex.Message) && ex.StatusCode != HttpStatusCode.BadRequest
-                ? ex.Message
-                : null;
+            ApplyApiFailure(ex, request);
+        }
+        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            SetFailure(
+                "Build timed out",
+                "The image build request timed out before the service responded.");
+        }
+        catch (OperationCanceledException)
+        {
+            SetFailure(
+                "Build cancelled",
+                "The image build was cancelled before it completed.");
+        }
+        catch (HttpRequestException)
+        {
+            SetFailure(
+                "Connection error",
+                "Could not reach the Wincontainer service or read its response. Check that the service is running and try again.");
         }
         catch (Exception ex)
         {
-            Status = new ImageBuildDialogStatus(ImageBuildDialogStatusKind.Error, "Build failed", ex.Message);
-            OutputText = null;
+            LogUnexpectedFailure(ex, request);
+            SetFailure(
+                "Build failed",
+                "An unexpected error occurred while building the image. Check the logs for details.");
         }
         finally
         {
@@ -99,6 +122,44 @@ public sealed class ImageBuildDialogPresenter
             ProgressText = string.Empty;
             Notify();
         }
+    }
+
+    private void ApplyApiFailure(ImageBuildApiException exception, ImageBuildRequest request)
+    {
+        var message = ImageBuildService.RedactBuildArgumentValues(exception.Message, request.BuildArgs);
+        if (exception.StatusCode == HttpStatusCode.BadRequest)
+        {
+            SetFailure(
+                "Validation error",
+                string.IsNullOrWhiteSpace(message)
+                    ? "Check the image build request and try again."
+                    : message);
+            return;
+        }
+
+        var descriptor = ImageBuildFailureKinds.Describe(exception.FailureKind);
+        var statusMessage = !string.IsNullOrEmpty(descriptor.Guidance)
+            ? descriptor.Guidance
+            : string.IsNullOrWhiteSpace(message)
+                ? "The image build request failed."
+                : "The image build request failed. See the output below for details.";
+        SetFailure(descriptor.DialogTitle, statusMessage);
+        OutputText = string.IsNullOrWhiteSpace(message) ? null : message;
+    }
+
+    private void SetFailure(string title, string message)
+    {
+        Status = new ImageBuildDialogStatus(ImageBuildDialogStatusKind.Error, title, message);
+        OutputText = null;
+    }
+
+    private void LogUnexpectedFailure(Exception exception, ImageBuildRequest request)
+    {
+        var detail = ImageBuildService.RedactBuildArgumentValues(exception.ToString(), request.BuildArgs);
+        _logger.LogError(
+            "Unexpected image build dialog failure for tag {Tag}: {Detail}",
+            request.Tag,
+            detail);
     }
 
     private void Notify() => StateChanged?.Invoke();
