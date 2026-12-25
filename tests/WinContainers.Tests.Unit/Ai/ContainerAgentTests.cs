@@ -18,7 +18,7 @@ public class ContainerAgentTests
         var observer = new FakeObserver(confirm);
         var compose = new ComposeFileSaver(Path.Combine(Path.GetTempPath(), composeDir + Guid.NewGuid().ToString("N")));
 
-        var registry = new AgentToolRegistry(driver, compose);
+        var registry = new AgentToolRegistry(driver, compose, null, new ImageBuildService(driver));
         var agent = new ContainerAgent(
             client,
             registry,
@@ -387,7 +387,7 @@ public class ContainerAgentTests
     {
         var driver = new FakeDriver();
         var compose = new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose" + Guid.NewGuid().ToString("N")));
-        var registry = new AgentToolRegistry(driver, compose);
+        var registry = new AgentToolRegistry(driver, compose, null, new ImageBuildService(driver));
 
         registry.Find("rename_container").Should().BeNull();
         registry.Tools.Select(t => t.Name).Should().NotContain("rename_container");
@@ -522,7 +522,7 @@ public class ContainerAgentTests
 
         var agent = new ContainerAgent(
             client,
-            new AgentToolRegistry(driver, compose),
+            new AgentToolRegistry(driver, compose, null, new ImageBuildService(driver)),
             observer,
             _ => Task.FromResult("snapshot"),
             true);

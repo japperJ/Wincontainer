@@ -20,7 +20,8 @@ public sealed class ComposeAgentToolTests
         var registry = new AgentToolRegistry(
             driver,
             new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose-agent-" + Guid.NewGuid().ToString("N"))),
-            new ScriptedComposeProjectService());
+            new ScriptedComposeProjectService(),
+            new ImageBuildService(driver));
 
         registry.Find("deploy_compose_stack")!.Destructive.Should().BeTrue();
         AgentToolRegistry.RequiresConfirmation("deploy_compose_stack", new Dictionary<string, object?>()).Should().BeTrue();
@@ -31,7 +32,9 @@ public sealed class ComposeAgentToolTests
 
         var unavailable = new AgentToolRegistry(
             driver,
-            new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose-agent-" + Guid.NewGuid().ToString("N"))));
+            new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose-agent-" + Guid.NewGuid().ToString("N"))),
+            null,
+            new ImageBuildService(driver));
         unavailable.Find("deploy_compose_stack").Should().BeNull();
         unavailable.Tools.Should().NotContain(tool => tool.Name == "deploy_compose_stack");
     }
@@ -197,15 +200,18 @@ public sealed class ComposeAgentToolTests
             var client = new FakeChatClient();
             var observer = new FakeObserver(_ => false);
             var store = new ComposeProjectStore(directory, new TestProtector());
+            var imageBuildService = new ImageBuildService(driver);
             var service = new ComposeProjectService(
                 store,
                 new ComposeReviewStore(TimeProvider.System),
                 driver,
-                TimeProvider.System);
+                TimeProvider.System,
+                imageBuildService);
             var registry = new AgentToolRegistry(
                 driver,
                 new ComposeFileSaver(Path.Combine(directory, "compose")),
-                service);
+                service,
+                imageBuildService);
             var agent = new ContainerAgent(
                 client,
                 registry,
@@ -250,7 +256,8 @@ public sealed class ComposeAgentToolTests
         var registry = new AgentToolRegistry(
             driver,
             new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose-agent-" + Guid.NewGuid().ToString("N"))),
-            compose);
+            compose,
+            new ImageBuildService(driver));
         var agent = new ContainerAgent(
             client,
             registry,

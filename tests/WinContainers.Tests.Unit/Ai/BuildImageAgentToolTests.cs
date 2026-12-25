@@ -203,8 +203,12 @@ public sealed class BuildImageAgentToolTests
     {
         var app = AppSource.Read("App.xaml.cs");
         app.Should().Contain("services.AddSingleton<ImageBuildService>();");
+        app.Should().Contain("services.AddSingleton<AiChatService>();");
 
         var chat = AppSource.Read("Services/AiChatService.cs");
+        chat.Should().Contain("ImageBuildService imageBuildService");
+        chat.Should().NotContain("ImageBuildService?");
+        chat.Should().NotContain("new ImageBuildService");
         chat.Should().Contain("new AgentToolRegistry(_driver, compose, _composeProjectService, _imageBuildService)");
     }
 
@@ -238,7 +242,9 @@ public sealed class BuildImageAgentToolTests
             Observer = new FakeObserver(confirm);
             Registry = new AgentToolRegistry(
                 Driver,
-                new ComposeFileSaver(Path.Combine(_root, "compose")));
+                new ComposeFileSaver(Path.Combine(_root, "compose")),
+                null,
+                new ImageBuildService(Driver));
             Agent = new ContainerAgent(
                 Client,
                 Registry,

@@ -33,19 +33,15 @@ public sealed class AgentToolRegistry
     private readonly List<AgentTool> _tools;
     private readonly ToolImplementations _implementations;
 
-    public AgentToolRegistry(IWslcDriver driver, ComposeFileSaver compose)
-        : this(driver, compose, null)
-    {
-    }
-
     public AgentToolRegistry(
         IWslcDriver driver,
         ComposeFileSaver compose,
         IComposeProjectService? composeProjectService,
-        ImageBuildService? imageBuildService = null)
+        ImageBuildService imageBuildService)
     {
         ArgumentNullException.ThrowIfNull(driver);
         ArgumentNullException.ThrowIfNull(compose);
+        ArgumentNullException.ThrowIfNull(imageBuildService);
 
         _implementations = new ToolImplementations(driver, compose, composeProjectService, imageBuildService);
         var methods = typeof(ToolImplementations)
@@ -246,13 +242,15 @@ public sealed class ToolImplementations
     public ToolImplementations(
         IWslcDriver driver,
         ComposeFileSaver compose,
-        IComposeProjectService? composeProjectService = null,
-        ImageBuildService? imageBuildService = null)
+        IComposeProjectService? composeProjectService,
+        ImageBuildService imageBuildService)
     {
+        ArgumentNullException.ThrowIfNull(imageBuildService);
+
         _driver = driver;
         _compose = compose;
         _composeProjectService = composeProjectService;
-        _imageBuildService = imageBuildService ?? new ImageBuildService(driver);
+        _imageBuildService = imageBuildService;
     }
 
     internal void SetComposeApprovalHandler(

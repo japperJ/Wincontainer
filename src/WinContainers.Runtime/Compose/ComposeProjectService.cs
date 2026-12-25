@@ -16,12 +16,13 @@ public sealed class ComposeProjectService(
     IComposeReviewStore reviewStore,
     IWslcDriver driver,
     TimeProvider timeProvider,
+    ImageBuildService imageBuildService,
     IComposeWaitScheduler? waitScheduler = null,
     ComposeDependencyWaitOptions? dependencyWaitOptions = null,
-    ComposeSecretConfigStager? staging = null,
-    ImageBuildService? imageBuildService = null) : IComposeProjectService
+    ComposeSecretConfigStager? staging = null) : IComposeProjectService
 {
-    private readonly ImageBuildService _imageBuild = imageBuildService ?? new ImageBuildService(driver);
+    private readonly ImageBuildService _imageBuild =
+        imageBuildService ?? throw new ArgumentNullException(nameof(imageBuildService));
     private readonly IComposeWaitScheduler _waitScheduler =
         waitScheduler ?? new TimeProviderComposeWaitScheduler(timeProvider);
     private readonly ComposeDependencyWaitOptions _dependencyWaitOptions =
