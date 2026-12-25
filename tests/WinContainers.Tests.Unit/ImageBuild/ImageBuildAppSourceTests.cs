@@ -255,6 +255,39 @@ public sealed class ImageBuildAppSourceTests
     }
 
     [Fact]
+    public void ImagesPage_BuildDialog_SecondaryText_ShouldUseThemeAwareStyleInsteadOfStaticBrushLookup()
+    {
+        var xaml = ImagesPageXaml();
+        var code = ImagesPageCode();
+        var method = ExtractMember(
+            code,
+            "private async Task ShowBuildFromDockerfileDialogAsync",
+            "private async void RefreshImages_Click");
+
+        xaml.Should().Contain("x:Key=\"SecondaryTextBlockStyle\"");
+        var style = ExtractMember(xaml, "x:Key=\"SecondaryTextBlockStyle\"", "</Style>");
+        style.Should().Contain("TargetType=\"TextBlock\"");
+        style.Should().Contain("Property=\"Foreground\"");
+        style.Should().Contain("{ThemeResource TextFillColorSecondaryBrush}");
+
+        // The dialog must not snapshot theme brushes through a static resource lookup/cast.
+        code.Should().NotContain("TextFillColorSecondaryBrush");
+        code.Should().NotContain("Application.Current.Resources");
+        code.Should().NotContain("SolidColorBrush");
+
+        var styleLookup = "var secondaryTextStyle = (Style)Resources[\"SecondaryTextBlockStyle\"];";
+        method.Should().Contain(styleLookup);
+        var firstLookup = method.IndexOf(styleLookup, StringComparison.Ordinal);
+        method.IndexOf(styleLookup, firstLookup + styleLookup.Length, StringComparison.Ordinal)
+            .Should().Be(-1, "the shared secondary text style should be looked up once");
+
+        var hint = ExtractMember(method, "var buildArgumentsHint = new TextBlock", "};");
+        var progress = ExtractMember(method, "var progressText = new TextBlock", "};");
+        hint.Should().Contain("Style = secondaryTextStyle");
+        progress.Should().Contain("Style = secondaryTextStyle");
+    }
+
+    [Fact]
     public void ServiceContract_ShouldDeclareTypedBuildMethod()
     {
         var contract = ServiceContract();
