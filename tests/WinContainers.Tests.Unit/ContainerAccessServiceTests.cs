@@ -138,6 +138,9 @@ public sealed class ContainerAccessServiceTests
 
     private sealed class FakeDriver(List<string> calls) : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         public string? FailingOperation { get; init; }
         public (string Image, string Name, string Port, string Volume, string Env, string Network)? RunArguments { get; private set; }
         public IReadOnlyList<string> RunEnv { get; private set; } = Array.Empty<string>();
@@ -223,3 +226,4 @@ public sealed class ContainerAccessServiceTests
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult("");
     }
 }
+

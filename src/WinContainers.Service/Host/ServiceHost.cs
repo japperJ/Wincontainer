@@ -119,6 +119,7 @@ public static class ServiceHost
                 "The configured IWslcDriver does not support log streaming. Supply an IContainerLogStreamer override."));
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
+        builder.Services.AddSingleton<ImageBuildService>();
         builder.Services.AddWincontainerTemplateCatalog(templateCatalogOptions);
         builder.Services.AddSingleton(timeProvider ?? TimeProvider.System);
         builder.Services.AddSingleton<ITemplateInstallPreviewStore, TemplateInstallPreviewStore>();
@@ -423,6 +424,45 @@ public static class ServiceHost
 
         app.MapPost("/api/images/pull", async (PullImageRequest request, CancellationToken ct) =>
             Results.Ok(new { output = await driver.PullImageAsync(request.Image, ct) }));
+
+        app.MapPost("/api/images/build", async (
+            HttpRequest httpRequest,
+            ImageBuildService buildService,
+            CancellationToken ct) =>
+        {
+            if (!httpRequest.HasJsonContentType())
+                return Results.BadRequest(new { error = "The image build request body must be JSON." });
+
+            ImageBuildRequest? request;
+            try
+            {
+                request = await httpRequest.ReadFromJsonAsync<ImageBuildRequest>(ct);
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
+            {
+                return Results.BadRequest(new { error = "The image build request body is invalid." });
+            }
+
+            if (request is null)
+                return Results.BadRequest(new { error = "The image build request body is required." });
+
+            try
+            {
+                var result = await buildService.BuildAsync(request, ct);
+                if (string.Equals(result.FailureKind, ImageBuildFailureKinds.PolicyBlocked, StringComparison.Ordinal))
+                {
+                    return Results.Json(
+                        new { error = result.Output, failureKind = result.FailureKind },
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
+
+                return Results.Ok(result);
+            }
+            catch (ImageBuildValidationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
 
         app.MapDelete("/api/images/{id}", async (string id, CancellationToken ct) =>
             Results.Ok(new { output = await driver.RemoveImageAsync(id, ct) }));

@@ -414,6 +414,7 @@ public class RuntimeContractTests
         methods.Should().Contain(nameof(IWslcDriver.PullImageAsync));
         methods.Should().Contain(nameof(IWslcDriver.LoadImageAsync));
         methods.Should().Contain(nameof(IWslcDriver.RemoveImageAsync));
+        methods.Should().Contain(nameof(IWslcDriver.BuildImageAsync));
         methods.Should().Contain(nameof(IWslcDriver.GetVolumesAsync));
         methods.Should().Contain(nameof(IWslcDriver.CreateVolumeAsync));
         methods.Should().Contain(nameof(IWslcDriver.RemoveVolumeAsync));
@@ -2698,6 +2699,9 @@ public class RuntimeContractTests
 
     private sealed class CancelingDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly OperationCanceledException _cancellation;
 
         public CancelingDriver(OperationCanceledException cancellation) => _cancellation = cancellation;
@@ -2744,3 +2748,4 @@ public class RuntimeContractTests
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult(string.Empty);
     }
 }
+

@@ -445,6 +445,9 @@ public sealed class TemplateReadinessProbeTests
     /// </summary>
     private sealed class StubDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         public string Containers { get; set; } = Listing("Up 30 seconds");
 
         public List<string> ContainerQueries { get; } = [];
@@ -595,3 +598,4 @@ internal sealed class ImmediateReadinessScheduler(Action<TimeSpan>? advance) : I
         return Task.CompletedTask;
     }
 }
+

@@ -243,6 +243,9 @@ public sealed class ComposeHealthGatingTests : IDisposable
 
     private sealed class RecordingDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly Dictionary<string, (string Health, int? ExitCode, string Status)> _states = new(StringComparer.Ordinal);
         private readonly List<(string Id, string Name, string Image, IReadOnlyDictionary<string, string> Labels)> _containers = [];
 
@@ -346,3 +349,4 @@ public sealed class ComposeHealthGatingTests : IDisposable
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult("ok");
     }
 }
+

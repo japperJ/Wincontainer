@@ -85,6 +85,38 @@ public static class WslcCommands
 
     public static string ImageInspect(string id) => $"image inspect {Quote(id)}";
 
+    public static string ImageBuild(ImageBuildRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.Tag))
+            throw new ArgumentException("An image build tag is required.", nameof(request));
+        if (string.IsNullOrWhiteSpace(request.ContextPath))
+            throw new ArgumentException("An image build context path is required.", nameof(request));
+
+        var sb = new StringBuilder("image build --progress plain");
+        sb.Append($" --tag {Quote(request.Tag)}");
+        if (!string.IsNullOrWhiteSpace(request.Dockerfile))
+            sb.Append($" --file {Quote(request.Dockerfile)}");
+        if (request.BuildArgs is not null)
+        {
+            foreach (var pair in request.BuildArgs.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(pair.Key))
+                    continue;
+                sb.Append($" --build-arg {Quote($"{pair.Key}={pair.Value}")}");
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(request.Target))
+            sb.Append($" --target {Quote(request.Target)}");
+        AppendLabels(sb, request.Labels);
+        if (request.NoCache)
+            sb.Append(" --no-cache");
+        if (request.Pull)
+            sb.Append(" --pull");
+        sb.Append($" {Quote(request.ContextPath)}");
+        return sb.ToString();
+    }
+
     public static string VolumeLs() => "volume ls --format json";
 
     public static string VolumeCreate(string name, IReadOnlyDictionary<string, string>? labels = null)

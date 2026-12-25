@@ -11,6 +11,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     private const int DefaultTimeoutMs = 30000;
     private const int RuntimeProbeTimeoutMs = 15000;
     private const int SlowTimeoutMs = 120000;
+    internal const int ImageBuildTimeoutMs = 1800000;
     private const int OutputCleanupTimeoutMs = 5000;
     private const long MaxImageTarBytes = 512L * 1024 * 1024;
     internal const long MaxImageBase64Chars = ((MaxImageTarBytes + 2) / 3) * 4;
@@ -173,6 +174,13 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         return WslcImageIdentityParser.Parse(image, result);
     }
 
+    public Task<ImageBuildExecutionResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var command = WslcCommands.ImageBuild(request);
+        return RunRawAsync(command, ImageBuildTimeoutMs, ct);
+    }
+
     public Task<string> GetVolumesAsync(CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.VolumeLs(), DefaultTimeoutMs, ct);
 
@@ -326,6 +334,78 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
             TryKill(process);
             await DrainOutputAsync(stdoutTask, stderrTask);
             throw;
+        }
+    }
+
+    private static async Task<ImageBuildExecutionResult> RunRawAsync(string arguments, int timeoutMs, CancellationToken ct)
+    {
+        ProcessStartInfo startInfo;
+        try
+        {
+            startInfo = BuildStartInfo(arguments);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
+        {
+            return new ImageBuildExecutionResult(-1, string.Empty, FormatStartFailure(ex), TimedOut: false);
+        }
+
+        using var process = new Process
+        {
+            StartInfo = startInfo,
+            EnableRaisingEvents = true
+        };
+
+        try
+        {
+            process.Start();
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
+        {
+            return new ImageBuildExecutionResult(-1, string.Empty, FormatStartFailure(ex), TimedOut: false);
+        }
+
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+
+        using var timeoutCts = new CancellationTokenSource(timeoutMs);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+        try
+        {
+            await process.WaitForExitAsync(linkedCts.Token);
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+            return new ImageBuildExecutionResult(process.ExitCode, stdout.Trim(), stderr.Trim(), TimedOut: false);
+        }
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            TryKill(process);
+            await DrainOutputAsync(stdoutTask, stderrTask);
+            var stdout = await TryGetOutputAsync(stdoutTask);
+            var stderr = await TryGetOutputAsync(stderrTask);
+            return new ImageBuildExecutionResult(-1, stdout, stderr, TimedOut: true);
+        }
+        catch (OperationCanceledException)
+        {
+            TryKill(process);
+            await DrainOutputAsync(stdoutTask, stderrTask);
+            throw;
+        }
+    }
+
+    private static async Task<string> TryGetOutputAsync(Task<string> outputTask)
+    {
+        if (!outputTask.IsCompletedSuccessfully)
+            return string.Empty;
+
+        try
+        {
+            return (await outputTask).Trim();
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[WslcDriver] Build output could not be read: {ex.Message}");
+            return string.Empty;
         }
     }
 
