@@ -2,18 +2,34 @@
 
 ![WinContainers](src/WinContainers.App/Assets/Wide310x150Logo.scale-200.png)
 
-A focused Windows desktop manager for containers running through Microsoft's WSL Containers runtime (WSLC). WinContainers gives developers a small, native WinUI 3 interface for viewing and operating containers without Docker Desktop.
+**The native Windows desktop manager for Microsoft's WSL Containers runtime (`wslc`).**  
+WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projects (**Stacks**), live logs, Templates, MCP, and an optional AI assistant — with **no Docker Desktop required**.
 
 ## What It Does
 
-- View, start, stop, rename, and remove containers.
-- Pull, inspect, and remove container images.
-- Manage volumes and networks.
-- Open container logs and an interactive terminal.
-- Detect WSL2, virtualization, and WSLC prerequisites during onboarding.
-- Install or update WSLC from Microsoft's official WSL releases.
-- Check for Stable or Beta application updates.
-- Run as a portable app or install with the Windows setup executable.
+- **Containers** — view, start, stop, restart, rename, remove, inspect, open a terminal, toggle LAN access, and open live logs.
+- **Images** — pull, inspect, remove, load a `.tar` image (path or base64), and upload large images in chunks.
+- **Volumes & networks** — list, create, inspect, and remove resources.
+- **Compose Projects / Stacks** — import a Compose file by paste or file path (with `.env`, overrides, profiles, anchors, and full interpolation), inspect a value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup.
+- **Live logs & detached Log Windows** — stream container logs over SSE with polling fallback; pop out container Logs or the Output pane into top-level Log Windows with always-on-top, wrap, pause/resume, copy, clear, level filter, and remembered geometry.
+- **Template Catalog** — browse first-party templates, preview installs, install digest-pinned stacks with explicit approval, and inspect provenance and readiness checks.
+- **Built-in MCP server** — connect Copilot, Cursor, Claude, and other MCP clients to containers, images, volumes, networks, templates, and saved Compose Projects with human approval for mutations.
+- **Optional AI assistant** — manage containers in natural language with OpenAI-compatible endpoints or local Ollama; Compose deployments go through the same reviewed and expressly approved path.
+- **Onboarding & updates** — detect WSL2, virtualization, and WSLC prerequisites; install or update WSLC; check Stable or Beta app updates; run portable or install with the Windows setup executable.
+
+## Table of Contents
+
+- [Requirements](#requirements)
+- [Download](#download)
+- [Compose Projects (Stacks)](#compose-projects-stacks)
+- [Logs and detached Log Windows](#logs-and-detached-log-windows)
+- [How-to Guides](#how-to-guides)
+- [Build From Source](#build-from-source)
+- [Runtime architecture](#runtime-architecture)
+- [MCP Server](#mcp-server)
+- [AI Assistant](#ai-assistant)
+- [Runtime](#runtime)
+- [Open Source](#open-source)
 
 ## Requirements
 
@@ -93,6 +109,44 @@ Download the latest installer or portable ZIP from [GitHub Releases](https://git
 
 The installed application lives under `%LOCALAPPDATA%\WinContainers`. Portable builds can be extracted to any folder.
 
+## Compose Projects (Stacks)
+
+The **Stacks** page turns a `docker-compose.yml` into a saved **Compose Project** with a reviewed lifecycle:
+
+1. Open **Stacks**.
+2. Paste Compose YAML into **Paste Compose YAML**, or enter a **Compose file path** on disk.
+3. Optionally set a **Project name** (the YAML `name:` or the file's parent directory is used by default).
+4. Click **Import YAML** to save the project and inspect the value-free **Compatibility Review**.
+5. Set comma-separated **Profiles** on the project card if needed and choose **Up**, **Restart**, **Stop**, **Down**, or **Remove**.
+6. Review the plan/blocked rows, then click **Apply reviewed plan** to approve it.
+
+### Supported Compose behavior
+
+- Base + sibling override or explicit merge files, `.env`, `env_file`, and `${VAR}` interpolation (`:-`, `-`, `:?`, `?`, `:+`, `+`, `$$`), YAML anchors/merge keys/block scalars, and profiles.
+- Long and short forms of ports, volumes, environment, labels, healthchecks, and `depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`).
+- Project-owned resource labeling (`wincontainer.compose.project`, `.service`, `.config-hash`, `.managed`), `<project>_default` / `<project>_<resource>` naming, and `container_name` collision preflight.
+- Value-free Compatibility Reviews backed by runtime capability and inventory evidence, single-use 10-minute project/operation-bound review tokens, fresh-state re-planning, and stale-review refusal.
+- Optimistic reconciliation: **Up** keeps unchanged running services, starts stopped ones, creates missing ones, and recreates only changed ones; **Restart** uses the Applied Snapshot without applying pending edits.
+- **Down** removes project containers and created networks while preserving volumes; **Remove** also deletes project-owned volumes. External resources stay untouched and are never deleted.
+- Secrets/configs are staged into verified read-only files and bind-mounted; secret/config/environment values are redacted from reviews, outcomes, API/MCP/AI responses, and logs.
+- Compose actions are written to the **Output** pane, and the last action trail is also recorded in `%LOCALAPPDATA%\WinContainers\crash.log` for diagnostics.
+
+### Current Compose boundaries
+
+- `include:` and `extends:` are explicitly rejected. Unsupported behavior/safety keys appear as blocked rows; cosmetic extensions appear as ignored-with-warning rows.
+- `build:` services are currently **blocked in review** (even when `image:` is also set) until shared Dockerfile build support lands (#227). Wincontainer never falls back to pulling a stale image.
+- No open Log Windows are restored on launch; per-source window geometry and preferences are remembered.
+
+## Logs and detached Log Windows
+
+Container logs are served by the in-process Service at `GET /api/containers/{id}/logs/stream` (SSE backed by `wslc logs --follow`); the existing poll endpoint remains the fallback and MCP surface.
+
+- The **Logs** tab and **Output** pane share one **Log Session** per source, with a bounded buffer, drop marker, reconnect/backoff, polling fallback, and Retry state.
+- **Pop out** creates a top-level **Log Window** with its own taskbar entry, source picker, always-on-top toggle, remembered geometry, word wrap, Pause/Resume, auto-scroll pause on manual scroll, Copy, Clear (buffer only), and status line.
+- Output-source windows share the Output history and include the same level filter and Clear action.
+- While any Log Window is open, closing the main window hides it instead of exiting; closing the last Log Window resumes normal tray/exit behavior.
+- A removed container keeps its final lines and shows a **Container removed** banner with pause/reconnect/re-attach disabled.
+
 ## How-to Guides
 
 - [Set up WinContainers on a VM](https://youtu.be/r2td0mPynyw)
@@ -105,6 +159,7 @@ The installed application lives under `%LOCALAPPDATA%\WinContainers`. Portable b
 ```powershell
 dotnet build WinContainers.slnx -c Debug --nologo -v q
 dotnet test tests/WinContainers.Tests.Unit/WinContainers.Tests.Unit.csproj -c Debug --nologo -v q
+dotnet test tests/WinContainers.Tests.Integration/WinContainers.Tests.Integration.csproj -c Debug --nologo -v q
 ```
 
 Publish a self-contained Windows build:
@@ -117,30 +172,113 @@ dotnet publish src/WinContainers.App/WinContainers.App.csproj `
 
 ## Runtime architecture
 
-WinContainers is built around a WSLC-only runtime contract instead of a second container engine. The app layer, service layer, and runtime layer intentionally stay separate so that command generation, parsing, validation, and persistence remain explicit and testable.
+WinContainers is built around a **WSLC-only** runtime contract. The WinUI app, in-process Kestrel Service, and Runtime layer stay separate so command generation, capability probing, parsing, validation, orchestration, and persistence remain explicit and testable.
 
 ```mermaid
-flowchart TD
-    A[WinContainers.App UI] --> B[ServiceHost / API]
-    B --> C[WslcDriver]
-    C --> D[wslc.exe]
-    D --> E[JSON/text output]
-    E --> F[WslcContainerParser]
-    E --> G[WslcResourceParser]
-    B --> H[ContainerAccessService]
-    H --> I[ContainerConfigStore]
-    I --> J[PortBindingConverter]
-    F --> K[Container/image models]
-    G --> L[Volume/network models]
-    J --> M[Normalized publish ports]
-    C --> N[WslcCommands]
-    N --> D
+flowchart TB
+    subgraph App["WinUI 3 desktop app"]
+        UI[Dashboard / Containers / Images<br/>Volumes / Networks / Terminal]
+        Stacks[Stacks page]
+        Logs[Container Logs tab + Output pane]
+        LogWindows[Detached Log Windows]
+        Templates[Template Catalog]
+        AIUI[AI Assistant]
+        Settings[Settings / Onboarding]
+    end
 
-    O[Unit + Integration tests] --> F
-    O --> G
-    O --> J
-    O --> N
-    O --> C
+    subgraph Service["In-process ServiceHost (Kestrel)"]
+        REST[REST API /api/*]
+        ComposeAPI[Compose REST /api/compose/*]
+        MCP[MCP server /mcp]
+    end
+
+    subgraph Runtime["Core + Runtime services"]
+        Driver[WslcDriver + typed IWslcDriver]
+        Commands[WslcCommands]
+        Probe[WslcCapabilityProbe]
+        Compose[ComposeProjectService]
+        Parser[ComposeFileParser<br/>YAML / merge / env / interpolation]
+        Planner[Review + Reconciliation Planner]
+        Stores[ComposeProjectStore + ReviewStore<br/>secret/config staging]
+        TemplateSvc[TemplateCatalog +<br/>TemplateInstallationService]
+        Access[ContainerAccessService +<br/>ContainerConfigStore]
+        LogSvc[LogSessionRegistry / LogSession<br/>SSE stream + polling fallback]
+    end
+
+    Wslc[wslc.exe]
+    WSL[WSL Containers runtime]
+    LocalStore[(%LOCALAPPDATA%/WinContainers)]
+    Protected[(DPAPI-protected secrets)]
+
+    App --> REST
+    Stacks --> ComposeAPI
+    AIUI --> Compose
+    Templates --> TemplateSvc
+    Logs --> LogSvc
+    LogWindows --> LogSvc
+    UI --> Logs
+    Settings --> LocalStore
+
+    REST --> Driver
+    REST --> Access
+    ComposeAPI --> Compose
+    MCP --> Compose
+    MCP --> TemplateSvc
+    MCP --> Driver
+    MCP --> Access
+
+    Compose --> Parser
+    Compose --> Planner
+    Compose --> Stores
+    Compose --> Driver
+    TemplateSvc --> Driver
+    Access --> Driver
+    LogSvc --> Driver
+
+    Driver --> Commands
+    Commands --> Wslc
+    Driver --> Wslc
+    Probe --> Wslc
+    Wslc --> WSL
+
+    Stores --> LocalStore
+    Stores --> Protected
+    Access --> Protected
+    TemplateSvc --> LocalStore
+```
+
+### Request flow: REST, MCP, UI, and AI share one façade
+
+- The **Stacks** page calls the local REST API (`WslcServiceClient`) for import, review, and lifecycle.
+- **MCP tools** (listed below) call the same `IComposeProjectService` façade; mutations always require explicit Allow/Deny approval on the redacted review.
+- The **In-App Assistant** resolves the same App-DI Compose service and routes `deploy_compose_stack` through a non-mutating import review, an explicit approval, and the shared apply contract.
+- **REST**, **MCP**, and **AI** therefore cannot diverge into a second planner or bypass review tokens.
+
+### Compose Project lifecycle flow
+
+```mermaid
+flowchart LR
+    A[Import YAML or file path] --> B[ComposeFileParser<br/>merge graph, .env, interpolation, profiles]
+    B --> C[Desired Configuration + config hash]
+    C --> D[ComposeProjectStore]
+    D --> E[Compatibility Review<br/>capability probe + inventory + reconciliation plan]
+    E --> F{Blocked?}
+    F -- yes --> G[Show blocked / warning rows<br/>no runtime mutation]
+    F -- no --> H[Single-use operation-bound review token<br/>10-minute expiry]
+    H --> I[Explicit approval<br/>Stacks click / REST / MCP elicitation / AI approval]
+    I --> J[Apply: consume token, re-plan against fresh state, preflight]
+    J --> K{Operation}
+    K -- Up --> L[Keep / start / create / recreate / configure<br/>in dependency order with health gating]
+    K -- Restart --> M[Restart Applied Snapshot only]
+    K -- Stop --> N[Stop project-owned containers<br/>honor stop signal / grace period]
+    K -- Down --> O[Remove containers + project networks<br/>preserve volumes]
+    K -- Remove --> P[Remove containers, networks,<br/>and project-owned volumes]
+    L --> Q[Persist Applied Snapshot + honest outcome]
+    M --> Q
+    N --> Q
+    O --> Q
+    P --> Q
+    Q --> R[Per-service outcomes + retained resources<br/>retry Up reconciles; no false rollback]
 ```
 
 ### Repository boundaries
@@ -148,34 +286,38 @@ flowchart TD
 ```text
 src/
 ├── BuildTasks/               # MSBuild task used during build
-├── WinContainers.AI/         # AI assistant + providers
-├── WinContainers.App/        # WinUI app host + UX
-├── WinContainers.Core/       # shared commands and models
-├── WinContainers.Runtime/    # WSLC execution, parsing, config, access changes
-├── WinContainers.Service/    # API and MCP service endpoints
-│   └── Host/                # app host and service bootstrap
+├── WinContainers.AI/         # AI assistant, tool registry, approval flow
+├── WinContainers.App/        # WinUI 3 app host, pages, view models, log windows
+├── WinContainers.Core/       # shared commands, models, Compose/review contracts
+├── WinContainers.Runtime/    # WSLC driver, parsers, capability probe, Compose parser/store/planner/service
+├── WinContainers.Service/    # REST API, MCP tools, Template Catalog host, in-process bootstrap
+│   ├── Host/                 # ServiceHost and endpoint definitions
+│   ├── Mcp/                  # MCP tools, approval/elicitation, skills
+│   └── Templates/            # Template discovery, preview, install, provenance, readiness
 
 tests/
-├── WinContainers.Tests.Unit/
-├── WinContainers.Tests.Integration/
-├── WinContainers.Tests.Playwright/
-└── WinContainers.Tests.Ui/
+├── WinContainers.Tests.Unit/         # parsers, planners, stores, contracts, AI/MCP logic
+├── WinContainers.Tests.Integration/  # ServiceHost REST/MCP contract tests
+└── WinContainers.Tests.Ui/           # UI automation smoke tests
 ```
 
 ### Why this matters
 
-- `WslcCommands` is the canonical command builder; it turns app intent into WSLC arguments and is covered by contract tests.
-- `WslcContainerParser` handles container and image JSON/text output by turning raw WSLC payloads into the app’s model objects.
-- `WslcResourceParser` focuses on volume and network resources, including JSON-array and text-fallback parsing for those specific resource lists.
-- `PortBindingConverter` validates and normalizes published port mappings, including local-only vs LAN-enabled binding behavior.
-- `ContainerAccessService` re-creates containers when access policy changes by stopping, removing, re-running, and persisting the updated configuration.
-- `WslcDriver` owns process execution, timeout boundaries, temp file cleanup, and interaction with the `wslc.exe` process.
+- `WslcCommands` is the canonical typed command builder; there is no raw-argument pass-through for Compose or container operations.
+- `WslcDriver` owns process execution, streaming logs, timeout boundaries, cancellation cleanup, and `wslc.exe` interaction.
+- `WslcCapabilityProbe` inspects the installed engine and drives Compatibility Review blockers/approximations so unsupported settings fail before mutation.
+- `WslcContainerParser` and `WslcResourceParser` turn raw WSLC payloads into typed container/image/volume/network models, including real string-label formats.
+- `ComposeFileParser` fails closed on invalid YAML, unresolved required variables, unsupported `include:`/`extends:`, and dangerous keys.
+- `ComposeProjectService` owns per-project serialization, review tokens, reconciliation, ownership-safe cleanup, secret/config staging, and honest partial outcomes.
+- `ContainerAccessService` and `ContainerConfigStore` preserve and re-create containers when LAN access policy changes, using DPAPI-protected configuration.
+- `LogSessionRegistry` / `LogSession` keep shared, bounded, ref-counted buffers for the in-app Logs tab, Output pane, and detached Log Windows.
+- `TemplateCatalog` + `TemplateInstallationService` provide discoverable, previewable, digest-pinned installations with readiness checks and non-secret provenance.
 
-This architecture is intentionally narrow: container operations are WSLC-only, and the tests verify the runtime contracts that the rest of the app depends on.
+This architecture is intentionally narrow: `wslc` is the only container runtime, and the test suites verify the runtime, review, redaction, orchestration, and adoption contracts the rest of the app depends on.
 
 ## MCP Server
 
-WinContainers exposes a built-in [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server so that AI coding assistants (GitHub Copilot, Cursor, Claude, etc.) can manage containers, images, volumes, and networks directly from the editor.
+WinContainers exposes a built-in [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server so that AI coding assistants (GitHub Copilot, Cursor, Claude, etc.) can manage containers, images, volumes, networks, Template Catalog entries, and saved Compose Projects directly from the editor.
 
 ### Endpoint
 
@@ -304,7 +446,7 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `compose_down` | Tear down containers and created networks for a saved Compose Project while preserving volumes. Requires explicit Allow/Deny approval on the redacted Compatibility Review; inline YAML and paths are not accepted. |
 | `compose_restart` | Restart the Applied Snapshot of a saved Compose Project without applying pending file edits. Requires explicit Allow/Deny approval on the redacted Compatibility Review; inline YAML and paths are not accepted. |
 
-> Note: WSLC does not support `rename`, so there is no `rename_container` MCP tool. `restart_container` is not exposed as an MCP tool either; Compose `restart` uses the typed `wslc container restart` command and fails honestly if the installed engine does not support it. For individual containers, stop then start (or remove and re-run).
+> Note: the desktop app supports container rename and typed restart operations; MCP intentionally exposes neither `rename_container` nor `restart_container` (stop then start, or remove and re-run, for individual containers). Compose `restart` uses the typed `wslc container restart` command and fails honestly if the installed engine does not support it. Compose `build:` services remain review-blocked until shared Dockerfile build support lands (#227).
 
 ### Template discovery
 
