@@ -159,7 +159,7 @@ public sealed class ImageBuildDialogPresenter
             return;
         }
 
-        var descriptor = ImageBuildFailureKinds.Describe(exception.FailureKind);
+        var descriptor = ImageBuildPresentation.DescribeFailure(exception.FailureKind);
         var statusMessage = !string.IsNullOrEmpty(descriptor.Guidance)
             ? descriptor.Guidance
             : string.IsNullOrWhiteSpace(message)

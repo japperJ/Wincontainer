@@ -35,6 +35,10 @@
              Link="ImageBuild\App\ImageBuildDialogPresenter.cs" />
     <Compile Include="..\..\src\WinContainers.App\Services\ImageBuildDialogState.cs"
              Link="ImageBuild\App\ImageBuildDialogState.cs" />
+    <Compile Include="..\..\src\WinContainers.App\Services\ImageBuildPresentation.cs"
+             Link="ImageBuild\App\ImageBuildPresentation.cs" />
+    <Compile Include="..\..\src\WinContainers.App\Services\MaskedInputEditor.cs"
+             Link="ImageBuild\App\MaskedInputEditor.cs" />
   </ItemGroup>
 
   <ItemGroup>

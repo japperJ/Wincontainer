@@ -44,25 +44,5 @@ public sealed class ImageBuildFailureKindsTests
     {
         ImageBuildFailureGuidance.Timeout.Should().Contain(
             $"after {ImageBuildFailureGuidance.TimeoutMinutes} minutes");
-        ImageBuildFailureGuidance.TimeoutDialog.Should().StartWith(ImageBuildFailureGuidance.Timeout);
-    }
-
-    [Theory]
-    [InlineData(ImageBuildFailureKinds.PolicyBlocked, "Blocked by policy", "Image build blocked by policy", false)]
-    [InlineData(ImageBuildFailureKinds.Timeout, "Build timed out", "Image build timed out", false)]
-    [InlineData(ImageBuildFailureKinds.BuildFailed, "Build failed", "Image build failed", true)]
-    [InlineData(null, "Build failed", "Image build failed", true)]
-    [InlineData("unknown", "Build failed", "Image build failed", true)]
-    public void Describe_ShouldMapFailureKindsToSingleDescriptor(
-        string? failureKind,
-        string dialogTitle,
-        string summaryPrefix,
-        bool useExitCodeMessage)
-    {
-        var descriptor = ImageBuildFailureKinds.Describe(failureKind);
-
-        descriptor.DialogTitle.Should().Be(dialogTitle);
-        descriptor.SummaryPrefix.Should().Be(summaryPrefix);
-        descriptor.UseExitCodeMessage.Should().Be(useExitCodeMessage);
     }
 }
