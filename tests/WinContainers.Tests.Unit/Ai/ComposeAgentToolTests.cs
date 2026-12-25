@@ -191,6 +191,45 @@ public sealed class ComposeAgentToolTests
     }
 
     [Fact]
+    public async Task DeployComposeStack_NormalizesFailureKindsUsingSharedContract()
+    {
+        var harness = Create(confirmDestructiveActions: true, confirm: _ => true);
+        harness.Compose.Outcome = new ComposeApplyOutcome
+        {
+            ProjectName = "demo",
+            Operation = ComposeOperation.Up,
+            Success = false,
+            FailureReason = ImageBuildFailureKinds.Timeout,
+            FailureKind = "unexpected_kind",
+            Services =
+            [
+                new ComposeServiceOutcome("web", "build", "failed")
+                {
+                    FailureKind = ImageBuildFailureKinds.Timeout
+                },
+                new ComposeServiceOutcome("api", "create", "failed")
+                {
+                    FailureKind = "unexpected_kind"
+                }
+            ]
+        };
+        harness.Client.EnqueueToolCall("call-1", "deploy_compose_stack", new Dictionary<string, object?>
+        {
+            ["yaml"] = "name: demo\nservices:\n  web:\n    image: nginx"
+        });
+        harness.Client.EnqueueText("The deployment timed out.");
+
+        await harness.Agent.RunTurnAsync([], "Deploy it.", CancellationToken.None);
+
+        var root = JsonDocument.Parse(harness.Observer.FinishedSteps.Single().Output!).RootElement;
+        root.GetProperty("failureReason").GetString().Should().Be(ImageBuildFailureKinds.Timeout);
+        root.GetProperty("failureKind").GetString().Should().Be(ImageBuildFailureKinds.BuildFailed);
+        var services = root.GetProperty("services").EnumerateArray().ToList();
+        services[0].GetProperty("failureKind").GetString().Should().Be(ImageBuildFailureKinds.Timeout);
+        services[1].GetProperty("failureKind").GetString().Should().Be(ImageBuildFailureKinds.BuildFailed);
+    }
+
+    [Fact]
     public async Task DeployComposeStack_DenialLeavesProjectStoreUnchanged()
     {
         var directory = Path.Combine(Path.GetTempPath(), "compose-agent-store-" + Guid.NewGuid().ToString("N"));
