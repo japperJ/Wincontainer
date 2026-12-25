@@ -1189,6 +1189,41 @@ public class WincontainerTools
         return await driver.PullImageAsync(image, ct);
     }
 
+    [McpServerTool, Description("Build an image from a Dockerfile and a local build context. Returns the redacted structured result JSON. Stdin contexts/Dockerfiles are rejected, build-argument values are never returned or logged, registry policy denials are classified as policy_blocked, and no extra human elicitation is required.")]
+    public static async Task<string> BuildImage(
+        [Description("Tag for the built image, e.g. 'app:latest'")] string tag,
+        [Description("Fully qualified path to an existing local build context directory")] string contextPath,
+        [Description("Optional Dockerfile path. Relative paths resolve against contextPath; '-' is not allowed.")] string? dockerfile = null,
+        [Description("Optional map of build argument names to values. Values are protected and never returned or logged.")] Dictionary<string, string>? buildArgs = null,
+        [Description("Optional build target for a multi-stage Dockerfile")] string? target = null,
+        [Description("Optional map of image labels")] Dictionary<string, string>? labels = null,
+        [Description("If true, do not use the build cache")] bool noCache = false,
+        [Description("If true, always attempt to pull newer base images")] bool pull = false,
+        ImageBuildService buildService = null!,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var result = await buildService.BuildAsync(new ImageBuildRequest
+            {
+                Tag = tag,
+                ContextPath = contextPath,
+                Dockerfile = dockerfile,
+                BuildArgs = buildArgs,
+                Target = target,
+                Labels = labels,
+                NoCache = noCache,
+                Pull = pull
+            }, ct);
+
+            return JsonSerializer.Serialize(result, JsonOptions);
+        }
+        catch (ImageBuildValidationException ex)
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
     [McpServerTool, Description("Remove (delete) a downloaded image by ID or tag. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation before execution.")]
     public static async Task<string> RemoveImage(
         [Description("Image ID or tag")] string id,

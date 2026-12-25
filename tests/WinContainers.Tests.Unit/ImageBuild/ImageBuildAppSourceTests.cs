@@ -1,0 +1,162 @@
+using FluentAssertions;
+
+namespace WinContainers.Tests.Unit.ImageBuild;
+
+/// <summary>
+/// Source-contract tests for the Images page Build from Dockerfile dialog and its thin adapter
+/// wiring. Pure parsing/validation/formatting behavior is covered by ImageBuildFormTests.
+/// </summary>
+public sealed class ImageBuildAppSourceTests
+{
+    private static string ImagesPageXaml() => AppSource.Read("Pages/ImagesPage.xaml");
+    private static string ImagesPageCode() => AppSource.Read("Pages/ImagesPage.xaml.cs");
+    private static string ImagesViewModel() => AppSource.Read("ViewModels/ImagesViewModel.cs");
+    private static string ServiceContract() => AppSource.Read("Services/IWslcServiceClient.cs");
+    private static string ServiceClient() => AppSource.Read("Services/WslcServiceClient.cs");
+    private static string MaskedInput() => AppSource.Read("Services/MaskedMultilineInput.cs");
+
+    private static string ExtractMember(string source, string startMarker, string endMarker)
+    {
+        var start = source.IndexOf(startMarker, StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0, $"expected to find '{startMarker}'");
+        var end = source.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start, $"expected to find '{endMarker}' after '{startMarker}'");
+        return source[start..end];
+    }
+
+    [Fact]
+    public void ImagesPage_ShouldExposeBuildFromDockerfileToolbarAction()
+    {
+        var xaml = ImagesPageXaml();
+        var code = ImagesPageCode();
+
+        xaml.Should().Contain("Content=\"Build from Dockerfile\"");
+        xaml.Should().Contain("Click=\"BuildFromDockerfile_Click\"");
+        xaml.Should().Contain("AutomationProperties.Name=\"Build from Dockerfile\"");
+        code.Should().Contain("private async void BuildFromDockerfile_Click");
+        code.Should().Contain("ShowBuildFromDockerfileDialogAsync");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_ShouldExposeAgreedFieldsAndFolderPicker()
+    {
+        var code = ImagesPageCode();
+        var masked = MaskedInput();
+
+        code.Should().Contain("new FolderPicker()");
+        code.Should().Contain("PickSingleFolderAsync()");
+        code.Should().Contain("InitializeWithWindow.Initialize(picker, hwnd)");
+        code.Should().Contain("\"Build Context\"");
+        code.Should().Contain("\"Dockerfile");
+        code.Should().Contain("optional");
+        code.Should().Contain("\"Image tag\"");
+        code.Should().Contain("\"Build Arguments");
+        code.Should().Contain("AcceptsReturn = true");
+        code.Should().Contain("TextWrapping = TextWrapping.Wrap");
+        code.Should().Contain("\"Target (optional)\"");
+        code.Should().Contain("\"Labels");
+        code.Should().Contain("\"No cache\"");
+        code.Should().Contain("\"Pull");
+        code.Should().Contain("new CheckBox");
+        code.Should().Contain("new MaskedMultilineInput(buildArgumentsBox)");
+
+        masked.Should().Contain("ImageBuildForm.MaskBuildArguments");
+        masked.Should().Contain("ImageBuildForm.ApplyMaskedSelectionEdit");
+        masked.Should().Contain("BeforeTextChanging");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_ShouldShowIndeterminateProgressAndScrollableReadOnlyOutput()
+    {
+        var code = ImagesPageCode();
+
+        code.Should().Contain("new ProgressBar");
+        code.Should().Contain("IsIndeterminate = true");
+        code.Should().Contain("new InfoBar");
+        code.Should().Contain("InfoBarSeverity.Error");
+        code.Should().Contain("new ScrollViewer");
+        code.Should().Contain("IsReadOnly = true");
+        code.Should().Contain("Visibility.Collapsed");
+        code.Should().Contain("Visibility.Visible");
+        code.Should().Contain("dialog.PrimaryButtonClick");
+        code.Should().Contain("args.Cancel = true");
+        code.Should().Contain("isBuilding");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_ShouldMaskAndClearBuildArgumentsAfterSubmission()
+    {
+        var code = ImagesPageCode();
+        var method = ExtractMember(code, "ShowBuildFromDockerfileDialogAsync", "private async void RefreshImages_Click");
+
+        var clearIndex = method.IndexOf("buildArgumentsInput.Clear();", StringComparison.Ordinal);
+        clearIndex.Should().BeGreaterThanOrEqualTo(0);
+        method.IndexOf("_viewModel.BuildImageAsync(", StringComparison.Ordinal)
+            .Should().BeGreaterThan(clearIndex);
+        method.Should().Contain("BuildArguments: buildArgumentsInput.ActualText");
+        method.Should().NotContain("ApplicationData.Current");
+    }
+
+    [Fact]
+    public void ServiceContract_ShouldDeclareTypedBuildMethod()
+    {
+        var contract = ServiceContract();
+        var client = ServiceClient();
+        var method = ExtractMember(client, "public async Task<ImageBuildResult> BuildImageAsync", "public async Task<string> RunContainerAsync");
+
+        contract.Should().Contain("using WinContainers.Core;");
+        contract.Should().Contain("Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request);");
+
+        method.Should().Contain("HttpMethod.Post");
+        method.Should().Contain("\"/api/images/build\"");
+        method.Should().Contain("JsonContent.Create");
+        method.Should().Contain("tag = request.Tag");
+        method.Should().Contain("contextPath = request.ContextPath");
+        method.Should().Contain("dockerfile = request.Dockerfile");
+        method.Should().Contain("buildArgs = request.BuildArgs");
+        method.Should().Contain("target = request.Target");
+        method.Should().Contain("labels = request.Labels");
+        method.Should().Contain("noCache = request.NoCache");
+        method.Should().Contain("pull = request.Pull");
+        method.Should().Contain("ExtractField(json, \"failureKind\")");
+        method.Should().Contain("ExtractField(json, \"error\")");
+        method.Should().Contain("new ImageBuildApiException(");
+        method.Should().Contain("Deserialize<ImageBuildResult>");
+    }
+
+    [Fact]
+    public void ImagesViewModel_BuildImageAsync_ShouldRefreshOnSuccessAndWriteValueFreeSummary()
+    {
+        var source = ImagesViewModel();
+        var method = ExtractMember(source, "public async Task<ImageBuildResult> BuildImageAsync", "public async Task LoadInspectAsync");
+
+        method.Should().Contain("_serviceClient.BuildImageAsync(request)");
+        method.Should().Contain("ImageBuildForm.FormatOutputPaneSummary");
+        method.Should().Contain("await LoadImagesAsync()");
+        method.Should().Contain("ex.FailureKind");
+        method.Should().NotContain("result.Output");
+        method.Should().NotContain("request.BuildArguments");
+        method.Should().NotContain("request.BuildArgs");
+        method.Should().NotContain("ex.Message");
+    }
+
+    [Fact]
+    public void BuildImageWiring_ShouldNotPersistBuildArgumentsOrOutputPaneValues()
+    {
+        var page = ImagesPageCode();
+        var viewModel = ImagesViewModel();
+        var client = ServiceClient();
+
+        page.Should().NotContain("LocalSettings");
+        page.Should().NotContain("ApplicationData");
+        viewModel.Should().NotContain("LocalSettings");
+        viewModel.Should().NotContain("request.BuildArgs");
+        viewModel.Should().NotContain("BuildArguments");
+        client.Should().NotContain("BuildArgs}");
+
+        // API request logging stays method/URI based and never logs the request body or values.
+        var send = ExtractMember(client, "private async Task<(string Body", "private bool ShouldLogRequest");
+        send.Should().Contain("[API][Request] {request.Method} {request.RequestUri}");
+        send.Should().NotContain("request.Content");
+    }
+}

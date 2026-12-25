@@ -20,17 +20,20 @@ public sealed class AiChatService
     private readonly IChatClientFactory _clientFactory;
     private readonly IWslcDriver _driver;
     private readonly IComposeProjectService? _composeProjectService;
+    private readonly ImageBuildService _imageBuildService;
 
     public AiChatService(
         AppSettingsService settingsService,
         IChatClientFactory clientFactory,
         IWslcDriver driver,
-        IComposeProjectService? composeProjectService = null)
+        IComposeProjectService? composeProjectService = null,
+        ImageBuildService? imageBuildService = null)
     {
         _settingsService = settingsService;
         _clientFactory = clientFactory;
         _driver = driver;
         _composeProjectService = composeProjectService;
+        _imageBuildService = imageBuildService ?? new ImageBuildService(driver);
     }
 
     /// <summary>Where generated compose files are saved.</summary>
@@ -102,7 +105,7 @@ public sealed class AiChatService
         var config = LoadConfig();
         var client = _clientFactory.Create(config);
         var compose = new ComposeFileSaver(ComposeDirectory);
-        var registry = new AgentToolRegistry(_driver, compose, _composeProjectService);
+        var registry = new AgentToolRegistry(_driver, compose, _composeProjectService, _imageBuildService);
         var snapshotBuilder = new ContainerSnapshotBuilder(_driver);
 
         return new ContainerAgent(client, registry, observer, snapshotBuilder.BuildAsync, config.ConfirmDestructiveActions);

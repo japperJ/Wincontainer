@@ -183,6 +183,37 @@ public sealed class WslcServiceClient : IWslcServiceClient
         return ExtractField(json, "output") ?? json;
     }
 
+    public async Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        using var httpRequest = CreateRequest(HttpMethod.Post, "/api/images/build");
+        httpRequest.Content = JsonContent.Create(new
+        {
+            tag = request.Tag,
+            contextPath = request.ContextPath,
+            dockerfile = request.Dockerfile,
+            buildArgs = request.BuildArgs,
+            target = request.Target,
+            labels = request.Labels,
+            noCache = request.NoCache,
+            pull = request.Pull
+        });
+
+        var (json, success, status) = await SendAndReadBodyAsync(httpRequest);
+        if (!success)
+        {
+            var failureKind = ExtractField(json, "failureKind");
+            var error = ExtractField(json, "error")
+                ?? ExtractField(json, "message")
+                ?? "The image build request failed.";
+            throw new ImageBuildApiException(error, status, failureKind);
+        }
+
+        return Deserialize<ImageBuildResult>(json, "The image build response was invalid.")
+            ?? throw new HttpRequestException("The image build response was empty.");
+    }
+
     public async Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, string? network = null, string? entrypoint = null, string? command = null, bool allowLocalNetworkAccess = false)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/containers/run");
