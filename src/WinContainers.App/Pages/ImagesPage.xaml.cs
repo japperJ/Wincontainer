@@ -406,7 +406,9 @@ public sealed partial class ImagesPage : Page
             pullCheckBox
         };
 
-        var presenter = new ImageBuildDialogPresenter(_viewModel.BuildImageAsync);
+        var presenter = new ImageBuildDialogPresenter(
+            _viewModel.BuildImageAsync,
+            App.Services.GetRequiredService<ILogger<ImageBuildDialogPresenter>>());
 
         void ApplyState()
         {
