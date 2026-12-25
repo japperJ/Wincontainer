@@ -83,7 +83,10 @@ public sealed class ImageBuildCommandTests
             AppContext.BaseDirectory,
             "../../../../../src/WinContainers.Runtime/WslcDriver.cs"));
         var driverSource = File.ReadAllText(driverPath);
-        driverSource.Should().Contain("ImageBuildTimeoutMs = 1800000");
+        driverSource.Should().Contain(
+            "ImageBuildTimeoutMs = ImageBuildFailureGuidance.TimeoutMinutes * 60 * 1000");
+        driverSource.Should().NotContain("ImageBuildTimeoutMs = 1800000");
+        WslcDriver.ImageBuildTimeoutMs.Should().Be(1_800_000);
         driverSource.Should().Contain("RunRawAsync");
         driverSource.Should().Contain("entireProcessTree: true");
     }

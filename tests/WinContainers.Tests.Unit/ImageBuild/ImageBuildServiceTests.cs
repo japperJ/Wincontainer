@@ -582,7 +582,8 @@ public sealed class ImageBuildServiceTests : IDisposable
         result.Success.Should().BeFalse();
         result.ExitCode.Should().Be(-1);
         result.FailureKind.Should().Be(ImageBuildFailureKinds.Timeout);
-        result.Output.Should().Contain("timed out after 30 minutes");
+        result.Output.Should().Contain(
+            $"timed out after {ImageBuildFailureGuidance.TimeoutMinutes} minutes");
         result.Output.Should().Contain("partial output with ***");
         result.Output.Should().NotContain("secret-value");
     }

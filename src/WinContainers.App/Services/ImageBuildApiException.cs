@@ -18,7 +18,4 @@ public sealed class ImageBuildApiException : Exception
     public HttpStatusCode StatusCode { get; }
 
     public string? FailureKind { get; }
-
-    public bool IsPolicyBlocked =>
-        string.Equals(FailureKind, WinContainers.Core.ImageBuildFailureKinds.PolicyBlocked, StringComparison.Ordinal);
 }

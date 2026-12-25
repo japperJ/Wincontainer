@@ -103,7 +103,7 @@ public sealed class ImageBuildService
             request.Dockerfile,
             projectDirectory: null,
             allowProjectRelativeContext: false);
-        if (paths.Issues.Count > 0)
+        if (!paths.IsValid)
             throw new ImageBuildValidationException(paths.Issues[0].Message);
 
         if (request.BuildArgs is not null)

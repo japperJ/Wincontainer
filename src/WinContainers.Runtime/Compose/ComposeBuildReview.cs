@@ -52,7 +52,7 @@ internal static class ComposeBuildReview
                 issue.Message));
         }
 
-        var hasInvalidPaths = pathValidation.Issues.Count > 0;
+        var hasInvalidPaths = !pathValidation.IsValid;
         var hasUnsupportedSettings = storedUnsupported.Count > 0;
         if (hasInvalidPaths || hasUnsupportedSettings)
         {
