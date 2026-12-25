@@ -26,9 +26,9 @@ public static class ComposeRedaction
                         secrets.Add(value);
                 }
 
-                if (service.Build is not null)
+                if (service.Build?.BuildArgs is { } buildArgs)
                 {
-                    foreach (var value in service.Build.Args.Values)
+                    foreach (var value in buildArgs.Values)
                     {
                         if (!string.IsNullOrEmpty(value))
                             secrets.Add(value);

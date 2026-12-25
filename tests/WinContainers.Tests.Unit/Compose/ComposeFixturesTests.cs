@@ -50,7 +50,7 @@ public sealed class ComposeFixturesTests
         builder.Profiles.Should().Equal("dev");
         builder.Image.Should().Be("realworld-builder:latest");
         builder.Build.Should().NotBeNull();
-        builder.Build!.Context.Should().Be(Path.GetFullPath(Path.GetDirectoryName(FixturePath("realworld-compose.yml"))!));
+        builder.Build!.ContextPath.Should().Be(Path.GetFullPath(Path.GetDirectoryName(FixturePath("realworld-compose.yml"))!));
         builder.Build.Dockerfile.Should().Be(Path.GetFullPath(FixturePath("Dockerfile")));
 
         desired.ReviewRows.Should().Contain(row =>

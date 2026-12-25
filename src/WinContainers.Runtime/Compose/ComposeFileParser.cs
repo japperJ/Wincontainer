@@ -769,7 +769,7 @@ public static class ComposeFileParser
         string? restart = null;
         string? stopGracePeriod = null;
         string? stopSignal = null;
-        ComposeBuildConfig? build = null;
+        ImageBuildOptions? build = null;
 
         foreach (var pair in mapping)
         {
@@ -1620,7 +1620,7 @@ public static class ComposeFileParser
         throw new ComposeParseException($"Service '{serviceName}' environment must be a mapping or list.");
     }
 
-    private static ComposeBuildConfig ParseBuild(
+    private static ImageBuildOptions ParseBuild(
         string serviceName,
         object? node,
         List<ComposeReviewRow> diagnostics,
@@ -1691,11 +1691,11 @@ public static class ComposeFileParser
             rawDockerfile,
             context.ProjectDirectory);
 
-        return new ComposeBuildConfig
+        return new ImageBuildOptions
         {
-            Context = pathValidation.ContextPath,
+            ContextPath = pathValidation.ContextPath,
             Dockerfile = pathValidation.Dockerfile,
-            Args = args,
+            BuildArgs = args,
             Target = target,
             Labels = labels,
             Pull = pull,

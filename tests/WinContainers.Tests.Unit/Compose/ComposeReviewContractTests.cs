@@ -190,8 +190,8 @@ public sealed class ComposeReviewContractTests : IDisposable
         var storedText = File.ReadAllText(harness.Store.GetFilePath());
         storedText.Should().NotContain(BuildArgSecret);
         var stored = harness.Store.Get("builddemo")!.Desired.Services["web"];
-        stored.Build!.Args["TOKEN"].Should().Be(BuildArgSecret);
-        stored.Build.Context.Should().Be(Path.GetFullPath(projectDirectory));
+        stored.Build!.BuildArgs!["TOKEN"].Should().Be(BuildArgSecret);
+        stored.Build.ContextPath.Should().Be(Path.GetFullPath(projectDirectory));
     }
 
     [Fact]
@@ -420,7 +420,7 @@ public sealed class ComposeReviewContractTests : IDisposable
         imported.Review.Rows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
         var storedBuild = harness.Store.Get("unresolvedbuild")!.Desired.Services["web"].Build!;
-        storedBuild.Context.Should().Be("./app");
+        storedBuild.ContextPath.Should().Be("./app");
         storedBuild.Dockerfile.Should().Be("docker/Dockerfile");
         Path.IsPathFullyQualified(storedBuild.Dockerfile!).Should().BeFalse();
 
