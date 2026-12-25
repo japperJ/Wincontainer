@@ -61,8 +61,9 @@ public sealed class ComposeBuildTests
         review.Rows.Should().ContainSingle(row =>
             row.Service == "Web.Api" && row.Setting == "build").Which.Outcome
             .Should().Be(ComposeReviewOutcome.Supported);
-        review.Rows.Single(row => row.Service == "Web.Api" && row.Setting == "build")
-            .Message.Should().Contain("Build Arguments configured: EXPLICIT, INHERITED, TOKEN");
+        var buildRow = review.Rows.Single(row => row.Service == "Web.Api" && row.Setting == "build");
+        buildRow.Message.Should().Contain("Build Arguments configured: EXPLICIT, INHERITED, TOKEN");
+        buildRow.Message.Should().Contain("Image Build will produce image 'demo-web.api'");
     }
 
     [Fact]
@@ -266,6 +267,82 @@ public sealed class ComposeBuildTests
             invalidDockerfile, WslcCapabilities.AllSupported(), ComposeReviewPlanner.EmptySnapshot());
         invalidDockerfileReview.Rows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "build.dockerfile" && row.Outcome == ComposeReviewOutcome.Blocked);
+    }
+
+    [Fact]
+    public void ParseBuild_InvalidContextAndArgumentsErrorsUseGlossaryTerms()
+    {
+        using var temp = new TempDirectory();
+        var options = new ComposeParseOptions { ProjectDirectory = temp.Path };
+
+        Action parseContextList = () => ComposeFileParser.Parse("""
+            name: demo
+            services:
+              web:
+                build:
+                  context: [nested]
+            """, options);
+        parseContextList.Should().Throw<ComposeParseException>()
+            .WithMessage("Service 'web' Build Context must be a scalar value.");
+
+        Action parseArgsNotMappingOrList = () => ComposeFileParser.Parse("""
+            name: demo
+            services:
+              web:
+                build:
+                  context: .
+                  args: not-a-mapping
+            """, options);
+        parseArgsNotMappingOrList.Should().Throw<ComposeParseException>()
+            .WithMessage("Service 'web' Build Arguments must be a mapping or list.");
+
+        Action parseInvalidArgsName = () => ComposeFileParser.Parse("""
+            name: demo
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    BAD=KEY: value
+            """, options);
+        parseInvalidArgsName.Should().Throw<ComposeParseException>()
+            .WithMessage("Service 'web' has an invalid Build Arguments name.");
+
+        Action parseNestedArgsValue = () => ComposeFileParser.Parse("""
+            name: demo
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    TOKEN: [nested]
+            """, options);
+        parseNestedArgsValue.Should().Throw<ComposeParseException>()
+            .WithMessage("Service 'web' Build Arguments must be a scalar value.");
+
+        Action parseInvalidArgsEntry = () => ComposeFileParser.Parse("""
+            name: demo
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    - "=value"
+            """, options);
+        parseInvalidArgsEntry.Should().Throw<ComposeParseException>()
+            .WithMessage("Service 'web' has an invalid Build Arguments entry.");
+
+        Action parseNonScalarArgsEntry = () => ComposeFileParser.Parse("""
+            name: demo
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    - TOKEN: nested
+            """, options);
+        parseNonScalarArgsEntry.Should().Throw<ComposeParseException>()
+            .WithMessage("Service 'web' Build Arguments must be a scalar value.");
     }
 
     [Fact]

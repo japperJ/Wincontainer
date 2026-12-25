@@ -72,7 +72,7 @@ public sealed class ComposeAgentToolTests
                 "web",
                 "build",
                 ComposeReviewOutcome.Supported,
-                "Dockerfile build will produce image 'demo-web'. Build Arguments configured: TOKEN. Engine image build capability is available."),
+                "Image Build will produce image 'demo-web'. Build Arguments configured: TOKEN. Engine Image Build capability is available."),
             new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "Image 'nginx' is available locally."),
             new ComposeReviewRow("web", "ports", ComposeReviewOutcome.Blocked, "ports require --publish")
         ];
@@ -87,7 +87,7 @@ public sealed class ComposeAgentToolTests
         var preview = harness.Observer.ConfirmationRequests.Should().ContainSingle().Subject.Preview;
         preview.Should().Contain("web build: supported");
         preview.Should().Contain("Build Arguments configured: TOKEN.");
-        preview.Should().Contain("Engine image build capability is available.");
+        preview.Should().Contain("Engine Image Build capability is available.");
         preview.Should().Contain("web ports: blocked");
         preview.Should().NotContain("Image 'nginx' is available locally.");
     }

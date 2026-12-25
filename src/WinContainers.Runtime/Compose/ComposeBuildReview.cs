@@ -21,7 +21,7 @@ internal static class ComposeBuildReview
     public const string UnsupportedOrInvalidPathsMessage =
         "Service build configuration has unsupported settings or invalid paths that must be resolved before apply.";
     public const string CapabilityBlockedMessage =
-        "Dockerfile builds require engine support for --file, --tag, --build-arg, --target, --label, --no-cache, and --pull; the installed wslc runtime does not report image_build support.";
+        "Image Build requires engine support for --file, --tag, --build-arg, --target, --label, --no-cache, and --pull; the installed wslc runtime does not report image_build support.";
 
     public static bool IsBuildOwnedRow(ComposeReviewRow row) =>
         row.Setting == BuildSetting
@@ -130,13 +130,13 @@ internal static class ComposeBuildReview
         var image = string.IsNullOrWhiteSpace(service.Image)
             ? ComposeResourceNaming.DefaultBuildImage(desired.ProjectName, service.Name)
             : service.Image;
-        var message = $"Dockerfile build will produce image '{image}'.";
+        var message = $"Image Build will produce image '{image}'.";
         if (!string.IsNullOrWhiteSpace(build.Target))
             message += $" Target stage: '{build.Target}'.";
         var argumentNames = build.ArgumentNames;
         if (argumentNames.Count > 0)
             message += $" Build Arguments configured: {string.Join(", ", argumentNames)}.";
-        message += " Engine image build capability is available.";
+        message += " Engine Image Build capability is available.";
         return message;
     }
 }

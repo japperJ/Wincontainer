@@ -168,7 +168,7 @@ public sealed class ImageBuildRestTests : ServiceHostTestBase
 
             response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
             using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            doc.RootElement.GetProperty("error").GetString().Should().NotBeNullOrWhiteSpace();
+            doc.RootElement.GetProperty("error").GetString().Should().Contain("Build Context");
         });
         driver.BuildRequests.Should().BeEmpty();
     }
@@ -282,6 +282,12 @@ public sealed class ImageBuildRestTests : ServiceHostTestBase
                 schema.GetProperty("required").EnumerateArray()
                     .Select(value => value.GetString())
                     .Should().BeEquivalentTo(["tag", "contextPath"]);
+                buildTool.GetProperty("description").GetString().Should()
+                    .Contain("Build Context").And.Contain("Build Arguments");
+                buildTool.GetProperty("description").GetString().Should().NotContain("build context");
+                properties.GetProperty("contextPath").GetProperty("description").GetString().Should().Contain("Build Context");
+                properties.GetProperty("dockerfile").GetProperty("description").GetString().Should().Contain("Build Context");
+                properties.GetProperty("buildArgs").GetProperty("description").GetString().Should().Contain("Build Arguments");
 
                 using var callResponse = await client.PostAsync(
                     "/mcp",
@@ -368,7 +374,7 @@ public sealed class ImageBuildRestTests : ServiceHostTestBase
                 body.Should().NotContain(SecretValue);
                 using var envelope = ParseMcpEnvelope(body);
                 envelope.RootElement.GetProperty("result").GetProperty("isError").GetBoolean().Should().BeTrue();
-                ExtractMcpText(body).Should().Contain("build context");
+                ExtractMcpText(body).Should().Contain("Build Context");
             });
         }
         finally

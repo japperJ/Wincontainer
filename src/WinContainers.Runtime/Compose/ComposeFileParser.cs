@@ -1645,7 +1645,7 @@ public static class ComposeFileParser
                 switch (pair.Key)
                 {
                     case "context":
-                        var contextValue = RequireScalar(pair.Value, $"Service '{serviceName}' build context");
+                        var contextValue = RequireScalar(pair.Value, $"Service '{serviceName}' Build Context");
                         rawContext = contextValue;
                         break;
                     case "dockerfile":
@@ -1715,7 +1715,7 @@ public static class ComposeFileParser
             {
                 var key = pair.Key;
                 if (string.IsNullOrWhiteSpace(key) || key.Contains('=', StringComparison.Ordinal))
-                    throw new ComposeParseException($"Service '{serviceName}' has an invalid build args name.");
+                    throw new ComposeParseException($"Service '{serviceName}' has an invalid Build Arguments name.");
                 if (pair.Value is null)
                 {
                     if (context.Environment.TryGetValue(key, out var inherited) && inherited is not null)
@@ -1723,7 +1723,7 @@ public static class ComposeFileParser
                     continue;
                 }
 
-                args[key] = RequireScalar(pair.Value, $"Service '{serviceName}' build args");
+                args[key] = RequireScalar(pair.Value, $"Service '{serviceName}' Build Arguments");
             }
 
             return;
@@ -1733,29 +1733,29 @@ public static class ComposeFileParser
         {
             foreach (var item in sequence)
             {
-                var entry = RequireScalar(item, $"Service '{serviceName}' build args");
+                var entry = RequireScalar(item, $"Service '{serviceName}' Build Arguments");
                 var separator = entry.IndexOf('=', StringComparison.Ordinal);
                 if (separator < 0)
                 {
                     if (string.IsNullOrWhiteSpace(entry))
-                        throw new ComposeParseException($"Service '{serviceName}' has an invalid build args entry.");
+                        throw new ComposeParseException($"Service '{serviceName}' has an invalid Build Arguments entry.");
                     if (context.Environment.TryGetValue(entry, out var inherited) && inherited is not null)
                         args[entry] = inherited;
                     continue;
                 }
 
                 if (separator == 0)
-                    throw new ComposeParseException($"Service '{serviceName}' has an invalid build args entry.");
+                    throw new ComposeParseException($"Service '{serviceName}' has an invalid Build Arguments entry.");
                 var key = entry[..separator];
                 if (string.IsNullOrWhiteSpace(key))
-                    throw new ComposeParseException($"Service '{serviceName}' has an invalid build args entry.");
+                    throw new ComposeParseException($"Service '{serviceName}' has an invalid Build Arguments entry.");
                 args[key] = entry[(separator + 1)..];
             }
 
             return;
         }
 
-        throw new ComposeParseException($"Service '{serviceName}' build args must be a mapping or list.");
+        throw new ComposeParseException($"Service '{serviceName}' Build Arguments must be a mapping or list.");
     }
 
     private static List<string> ParseProfiles(string serviceName, object? node)

@@ -79,7 +79,7 @@ public sealed class ImageBuildFormTests
 
         result.IsValid.Should().BeFalse();
         result.Request.Should().BeNull();
-        result.Error.Should().Contain("context");
+        result.Error.Should().Be("Choose a Build Context.");
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public sealed class ImageBuildFormTests
 
         result.IsValid.Should().BeFalse();
         result.Request.Should().BeNull();
-        result.Error.Should().Contain("line 2");
+        result.Error.Should().Contain("Build Argument line 2");
         result.Error.Should().Contain("KEY=VALUE");
         result.Error.Should().NotContain(secret);
     }

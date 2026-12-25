@@ -165,7 +165,7 @@ public sealed class AgentToolRegistry
     {
         var tag = args.TryGetValue("tag", out var tagValue) ? tagValue?.ToString() : null;
         var contextPath = args.TryGetValue("contextPath", out var contextValue) ? contextValue?.ToString() : null;
-        var preview = $"Build image '{tag}' from context '{contextPath}'";
+        var preview = $"Build image '{tag}' from Build Context '{contextPath}'";
 
         if (args.TryGetValue("target", out var targetValue) && HasNonEmptyValue(targetValue))
             preview += $" with target: {FormatPreviewScalar(targetValue)}";
@@ -329,11 +329,11 @@ public sealed class ToolImplementations
     public async Task<string> pull_image([Description("Image name, e.g. 'nginx:latest'")] string image, CancellationToken ct)
         => await _driver.PullImageAsync(image, ct);
 
-    [Description("Build an image from a Dockerfile and local build context. Build Arguments values are protected and never returned; only argument names appear in confirmation previews. Returns a redacted structured result with success, tag, output, truncated, exitCode, and optional failureKind.")]
+    [Description("Build an image from a Dockerfile and local Build Context. Build Arguments values are protected and never returned; only argument names appear in confirmation previews. Returns a redacted structured result with success, tag, output, truncated, exitCode, and optional failureKind.")]
     public async Task<string> build_image(
         [Description("Tag for the built image, e.g. 'myapp:latest'")] string tag,
-        [Description("Existing fully qualified local directory path used as the build context")] string contextPath,
-        [Description("Optional Dockerfile path, relative to the build context")] string? dockerfile = null,
+        [Description("Existing fully qualified local directory path used as the Build Context")] string contextPath,
+        [Description("Optional Dockerfile path, relative to the Build Context")] string? dockerfile = null,
         [Description("Optional Build Arguments map from argument name to value")] Dictionary<string, string>? buildArgs = null,
         [Description("Optional multi-stage build target")] string? target = null,
         [Description("Optional image labels map")] Dictionary<string, string>? labels = null,

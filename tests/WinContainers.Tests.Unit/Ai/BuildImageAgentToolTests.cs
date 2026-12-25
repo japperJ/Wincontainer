@@ -51,6 +51,43 @@ public sealed class BuildImageAgentToolTests
     }
 
     [Fact]
+    public void BuildImageTool_ShouldUseGlossaryTermsInDescriptionsAndPreview()
+    {
+        var method = typeof(ToolImplementations).GetMethod("build_image");
+        method.Should().NotBeNull();
+
+        var toolDescription = method!
+            .GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), inherit: false)
+            .Cast<System.ComponentModel.DescriptionAttribute>()
+            .Single()
+            .Description;
+        toolDescription.Should().Contain("Build Context").And.Contain("Build Arguments");
+        toolDescription.Should().NotContain("build context");
+
+        string ParameterDescription(string name) => method.GetParameters()
+            .Single(parameter => parameter.Name == name)
+            .GetCustomAttributes(typeof(System.ComponentModel.DescriptionAttribute), inherit: false)
+            .Cast<System.ComponentModel.DescriptionAttribute>()
+            .Single()
+            .Description;
+
+        ParameterDescription("contextPath").Should().Contain("Build Context");
+        ParameterDescription("dockerfile").Should().Contain("Build Context");
+        ParameterDescription("buildArgs").Should().Contain("Build Arguments");
+
+        var preview = AgentToolRegistry.BuildPreview("build_image", new Dictionary<string, object?>
+        {
+            ["tag"] = "app:latest",
+            ["contextPath"] = "C:\\build-context",
+            ["buildArgs"] = new Dictionary<string, string> { ["TOKEN"] = SecretValue }
+        });
+        preview.Should().Contain("Build Context");
+        preview.Should().Contain("Build Arguments: TOKEN");
+        preview.Should().NotContain("from context");
+        preview.Should().NotContain(SecretValue);
+    }
+
+    [Fact]
     public void BuildPreview_ShouldOmitOptionalTargetWhenNotProvided()
     {
         var preview = AgentToolRegistry.BuildPreview("build_image", new Dictionary<string, object?>
@@ -195,7 +232,7 @@ public sealed class BuildImageAgentToolTests
         harness.Driver.ImageBuildRequests.Should().BeEmpty();
         var step = harness.Observer.FinishedSteps.Single(step => step.Name == "build_image");
         step.Success.Should().BeFalse();
-        step.Output.Should().Contain("context");
+        step.Output.Should().Contain("Build Context");
     }
 
     [Fact]

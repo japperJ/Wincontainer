@@ -105,9 +105,9 @@ public sealed class ImageBuildService
             foreach (var pair in request.BuildArgs)
             {
                 if (string.IsNullOrWhiteSpace(pair.Key))
-                    throw new ImageBuildValidationException("Build argument names must not be blank.");
+                    throw new ImageBuildValidationException("Build Argument names must not be blank.");
                 if (pair.Key.Contains('=', StringComparison.Ordinal))
-                    throw new ImageBuildValidationException("Build argument names must not contain '='.");
+                    throw new ImageBuildValidationException("Build Argument names must not contain '='.");
             }
         }
 
@@ -119,7 +119,7 @@ public sealed class ImageBuildService
     }
 
     /// <summary>
-    /// Resolves a Compose build context (relative to <paramref name="projectDirectory"/> when
+    /// Resolves a Compose Build Context (relative to <paramref name="projectDirectory"/> when
     /// known) and optional Dockerfile with the same rules as <see cref="ValidateAndNormalize"/>,
     /// returning best-effort normalized model paths plus any path diagnostics instead of throwing.
     /// </summary>
@@ -167,16 +167,16 @@ public sealed class ImageBuildService
     {
         if (string.IsNullOrWhiteSpace(rawContext))
         {
-            issues.Add(new ImageBuildPathIssue("build.context", "A build context path is required."));
+            issues.Add(new ImageBuildPathIssue("build.context", "A Build Context path is required."));
             return rawContext ?? string.Empty;
         }
 
         try
         {
             if (IsStdin(rawContext))
-                throw new ImageBuildValidationException("The build context cannot be '-' because stdin builds are not supported.");
-            RejectControlCharacters(rawContext, "build context path");
-            RejectDevicePath(rawContext, "build context path");
+                throw new ImageBuildValidationException("The Build Context cannot be '-' because stdin builds are not supported.");
+            RejectControlCharacters(rawContext, "Build Context path");
+            RejectDevicePath(rawContext, "Build Context path");
         }
         catch (ImageBuildValidationException ex)
         {
@@ -193,7 +193,7 @@ public sealed class ImageBuildService
         {
             issues.Add(new ImageBuildPathIssue(
                 "build.context",
-                "The relative build context cannot be resolved because no Compose project directory is known."));
+                "The relative Build Context cannot be resolved because no Compose project directory is known."));
             return rawContext;
         }
         else
@@ -206,7 +206,7 @@ public sealed class ImageBuildService
             {
                 issues.Add(new ImageBuildPathIssue(
                     "build.context",
-                    "The build context path is not a valid filesystem path."));
+                    "The Build Context path is not a valid filesystem path."));
                 return rawContext;
             }
         }
@@ -225,13 +225,13 @@ public sealed class ImageBuildService
     private static string NormalizeContextPath(string rawContext)
     {
         if (string.IsNullOrWhiteSpace(rawContext))
-            throw new ImageBuildValidationException("A build context path is required.");
+            throw new ImageBuildValidationException("A Build Context path is required.");
         if (IsStdin(rawContext))
-            throw new ImageBuildValidationException("The build context cannot be '-' because stdin builds are not supported.");
-        RejectControlCharacters(rawContext, "build context path");
-        RejectDevicePath(rawContext, "build context path");
+            throw new ImageBuildValidationException("The Build Context cannot be '-' because stdin builds are not supported.");
+        RejectControlCharacters(rawContext, "Build Context path");
+        RejectDevicePath(rawContext, "Build Context path");
         if (!Path.IsPathFullyQualified(rawContext))
-            throw new ImageBuildValidationException("The build context path must be a fully qualified directory path.");
+            throw new ImageBuildValidationException("The Build Context path must be a fully qualified directory path.");
 
         string contextPath;
         try
@@ -240,11 +240,11 @@ public sealed class ImageBuildService
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            throw new ImageBuildValidationException("The build context path is not a valid filesystem path.");
+            throw new ImageBuildValidationException("The Build Context path is not a valid filesystem path.");
         }
 
         if (!Directory.Exists(contextPath))
-            throw new ImageBuildValidationException("The build context path must be an existing directory.");
+            throw new ImageBuildValidationException("The Build Context path must be an existing directory.");
 
         return contextPath;
     }

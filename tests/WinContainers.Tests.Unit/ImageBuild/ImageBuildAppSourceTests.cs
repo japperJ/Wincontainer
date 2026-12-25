@@ -48,6 +48,8 @@ public sealed class ImageBuildAppSourceTests
         code.Should().Contain("PickSingleFolderAsync()");
         code.Should().Contain("InitializeWithWindow.Initialize(picker, hwnd)");
         code.Should().Contain("\"Build Context\"");
+        code.Should().Contain("\"Choose a Build Context...\"");
+        code.Should().Contain("\"Dockerfile (relative to Build Context)\"");
         code.Should().Contain("\"Dockerfile");
         code.Should().Contain("optional");
         code.Should().Contain("\"Image tag\"");
@@ -70,7 +72,7 @@ public sealed class ImageBuildAppSourceTests
 
     [Theory]
     [InlineData("contextBox", "Build Context")]
-    [InlineData("browseButton", "Browse for build context folder")]
+    [InlineData("browseButton", "Browse for Build Context")]
     [InlineData("dockerfileBox", "Dockerfile path")]
     [InlineData("tagBox", "Image tag")]
     [InlineData("buildArgumentsBox", "Build Arguments")]
@@ -84,6 +86,15 @@ public sealed class ImageBuildAppSourceTests
         var code = ImagesPageCode();
 
         code.Should().Contain($"AutomationProperties.SetName({control}, \"{accessibleName}\")");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_ShouldUseGlossaryTermsInUserFacingText()
+    {
+        var code = ImagesPageCode();
+
+        code.Should().NotContain("build context");
+        code.Should().NotContain("build args");
     }
 
     [Fact]

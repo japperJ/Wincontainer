@@ -41,9 +41,9 @@ public static class ImageBuildForm
 
         var contextPath = input.ContextPath?.Trim() ?? string.Empty;
         if (contextPath.Length == 0)
-            return Invalid("Choose a build context folder.");
+            return Invalid("Choose a Build Context.");
 
-        var buildArgs = ParseKeyValueLines(input.BuildArguments, "Build argument", out var buildArgsError);
+        var buildArgs = ParseKeyValueLines(input.BuildArguments, "Build Argument", out var buildArgsError);
         if (buildArgsError is not null)
             return Invalid(buildArgsError);
 
