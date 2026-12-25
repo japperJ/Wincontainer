@@ -3,18 +3,27 @@ using FluentAssertions;
 namespace WinContainers.Tests.Unit.ImageBuild;
 
 /// <summary>
-/// Source-contract tests for the Images page Build from Dockerfile dialog and its thin adapter
-/// wiring. Pure parsing/validation/formatting behavior is covered by ImageBuildFormTests.
+/// Source-contract tests for the Images page Build from Dockerfile action and dialog. The dialog
+/// markup and bindings live in <c>Pages/ImageBuildDialog.xaml</c>, the page code-behind only opens
+/// it, and display state mapping lives in the UI-agnostic <c>ImageBuildDialogState</c> adapter.
+/// Pure parsing/validation/formatting behavior is covered by ImageBuildFormTests.
 /// </summary>
 public sealed class ImageBuildAppSourceTests
 {
     private static string ImagesPageXaml() => AppSource.Read("Pages/ImagesPage.xaml");
     private static string ImagesPageCode() => AppSource.Read("Pages/ImagesPage.xaml.cs");
+    private static string ImageBuildDialogXaml() => AppSource.Read("Pages/ImageBuildDialog.xaml");
+    private static string ImageBuildDialogCode() => AppSource.Read("Pages/ImageBuildDialog.xaml.cs");
+    private static string ImageBuildDialogState() => AppSource.Read("Services/ImageBuildDialogState.cs");
     private static string ImagesViewModel() => AppSource.Read("ViewModels/ImagesViewModel.cs");
     private static string ServiceContract() => AppSource.Read("Services/IWslcServiceClient.cs");
     private static string ServiceClient() => AppSource.Read("Services/WslcServiceClient.cs");
     private static string MaskedInput() => AppSource.Read("Services/MaskedMultilineInput.cs");
     private static string DialogPresenter() => AppSource.Read("Services/ImageBuildDialogPresenter.cs");
+    private static string StatusSeverityConverter() => AppSource.Read("Converters/ImageBuildStatusSeverityConverter.cs");
+
+    private static string ImagesPageBuildRegion() =>
+        ExtractMember(ImagesPageCode(), "private async void BuildFromDockerfile_Click", "private async void RefreshImages_Click");
 
     private static string ExtractMember(string source, string startMarker, string endMarker)
     {
@@ -23,6 +32,17 @@ public sealed class ImageBuildAppSourceTests
         var end = source.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
         end.Should().BeGreaterThan(start, $"expected to find '{endMarker}' after '{startMarker}'");
         return source[start..end];
+    }
+
+    private static string ExtractXamlElement(string xaml, string xName)
+    {
+        var marker = $"x:Name=\"{xName}\"";
+        var index = xaml.IndexOf(marker, StringComparison.Ordinal);
+        index.Should().BeGreaterThanOrEqualTo(0, $"expected XAML element x:Name='{xName}'");
+        var start = xaml.LastIndexOf('<', index);
+        var end = xaml.IndexOf('>', index);
+        end.Should().BeGreaterThan(index, $"expected XAML element x:Name='{xName}' to close");
+        return xaml[start..(end + 1)];
     }
 
     [Fact]
@@ -39,29 +59,71 @@ public sealed class ImageBuildAppSourceTests
     }
 
     [Fact]
-    public void ImagesPage_BuildDialog_ShouldExposeAgreedFieldsAndFolderPicker()
+    public void ImagesPage_BuildDialog_ShouldOpenXamlDialogWithoutConstructingControlsInPage()
     {
-        var code = ImagesPageCode();
+        var pageBuild = ImagesPageBuildRegion();
+
+        pageBuild.Should().Contain("new ImageBuildDialogPresenter(");
+        pageBuild.Should().Contain("_viewModel.BuildImageAsync");
+        pageBuild.Should().Contain("App.Services.GetRequiredService<ILogger<ImageBuildDialogPresenter>>()");
+        pageBuild.Should().Contain("new ImageBuildDialog(presenter)");
+        pageBuild.Should().Contain("await ShowDialogAsync(dialog);");
+
+        pageBuild.Should().NotContain("new TextBox");
+        pageBuild.Should().NotContain("new Button");
+        pageBuild.Should().NotContain("new CheckBox");
+        pageBuild.Should().NotContain("new StackPanel");
+        pageBuild.Should().NotContain("new ScrollViewer");
+        pageBuild.Should().NotContain("new InfoBar");
+        pageBuild.Should().NotContain("new ProgressBar");
+        pageBuild.Should().NotContain("new TextBlock");
+        pageBuild.Should().NotContain("new Grid");
+        pageBuild.Should().NotContain("new MaskedMultilineInput");
+        pageBuild.Should().NotContain("new FolderPicker");
+        pageBuild.Should().NotContain("ApplyState");
+        pageBuild.Should().NotContain("ImageBuildFormInput");
+        pageBuild.Should().NotContain("BuildArgumentsBox");
+    }
+
+    [Fact]
+    public void ImageBuildDialog_ShouldDefineBuildFormInXaml()
+    {
+        var xaml = ImageBuildDialogXaml();
+        var code = ImageBuildDialogCode();
         var masked = MaskedInput();
+
+        xaml.Should().Contain("x:Class=\"WinContainers_App.Pages.ImageBuildDialog\"");
+        xaml.Should().Contain("Title=\"Build from Dockerfile\"");
+        xaml.Should().Contain("PrimaryButtonText=\"Build\"");
+        xaml.Should().Contain("CloseButtonText=\"Close\"");
+        xaml.Should().Contain("DefaultButton=\"Primary\"");
+
+        xaml.Should().Contain("Header=\"Build Context\"");
+        xaml.Should().Contain("PlaceholderText=\"Choose a Build Context...\"");
+        xaml.Should().Contain("Header=\"Dockerfile path (optional)\"");
+        xaml.Should().Contain("PlaceholderText=\"Dockerfile (relative to Build Context)\"");
+        xaml.Should().Contain("Header=\"Image tag\"");
+        xaml.Should().Contain("PlaceholderText=\"e.g. my-app:latest\"");
+        xaml.Should().Contain("Header=\"Build Arguments (KEY=VALUE per line, masked)\"");
+        xaml.Should().Contain("PlaceholderText=\"KEY=VALUE\"");
+        xaml.Should().Contain("Header=\"Target (optional)\"");
+        xaml.Should().Contain("PlaceholderText=\"e.g. runtime\"");
+        xaml.Should().Contain("Header=\"Labels (KEY=VALUE per line)\"");
+        xaml.Should().Contain("PlaceholderText=\"org.example.label=value\"");
+        xaml.Should().Contain("Content=\"No cache\"");
+        xaml.Should().Contain("Content=\"Pull base image\"");
+        xaml.Should().Contain("Text=\"Values are masked and cleared after the build is submitted.\"");
+        xaml.Should().Contain("AcceptsReturn=\"True\"");
+        xaml.Should().Contain("TextWrapping=\"Wrap\"");
+        xaml.Should().Contain("IsSpellCheckEnabled=\"False\"");
+        xaml.Should().Contain("IsReadOnly=\"True\"");
 
         code.Should().Contain("new FolderPicker()");
         code.Should().Contain("PickSingleFolderAsync()");
         code.Should().Contain("InitializeWithWindow.Initialize(picker, hwnd)");
-        code.Should().Contain("\"Build Context\"");
-        code.Should().Contain("\"Choose a Build Context...\"");
-        code.Should().Contain("\"Dockerfile (relative to Build Context)\"");
-        code.Should().Contain("\"Dockerfile");
-        code.Should().Contain("optional");
-        code.Should().Contain("\"Image tag\"");
-        code.Should().Contain("\"Build Arguments");
-        code.Should().Contain("AcceptsReturn = true");
-        code.Should().Contain("TextWrapping = TextWrapping.Wrap");
-        code.Should().Contain("\"Target (optional)\"");
-        code.Should().Contain("\"Labels");
-        code.Should().Contain("\"No cache\"");
-        code.Should().Contain("\"Pull");
-        code.Should().Contain("new CheckBox");
-        code.Should().Contain("new MaskedMultilineInput(buildArgumentsBox)");
+        code.Should().Contain("State.ContextPath = folder.Path;");
+        code.Should().Contain("State.DismissStatus();");
+        code.Should().Contain("new MaskedMultilineInput(BuildArgumentsBox)");
 
         masked.Should().Contain("ImageBuildForm.MaskBuildArguments");
         masked.Should().Contain("ImageBuildForm.ApplyMaskedSelectionEdit");
@@ -70,38 +132,13 @@ public sealed class ImageBuildAppSourceTests
         masked.Should().Contain("BeforeTextChanging");
     }
 
-    [Theory]
-    [InlineData("contextBox", "Build Context")]
-    [InlineData("browseButton", "Browse for Build Context")]
-    [InlineData("dockerfileBox", "Dockerfile path")]
-    [InlineData("tagBox", "Image tag")]
-    [InlineData("buildArgumentsBox", "Build Arguments")]
-    [InlineData("targetBox", "Target")]
-    [InlineData("labelsBox", "Labels")]
-    [InlineData("noCacheCheckBox", "No cache")]
-    [InlineData("pullCheckBox", "Pull base image")]
-    [InlineData("cancelButton", "Cancel build")]
-    [InlineData("outputBox", "Build output")]
-    public void ImagesPage_BuildDialog_ShouldNameEveryInteractiveControl(string control, string accessibleName)
-    {
-        var code = ImagesPageCode();
-
-        code.Should().Contain($"AutomationProperties.SetName({control}, \"{accessibleName}\")");
-    }
-
     [Fact]
-    public void ImagesPage_BuildDialog_ShouldUseGlossaryTermsInUserFacingText()
-    {
-        var code = ImagesPageCode();
-
-        code.Should().NotContain("build context");
-        code.Should().NotContain("build args");
-    }
-
-    [Fact]
-    public void ImagesPage_BuildDialog_ShouldKeepWorkflowAndDisplayPolicyOutOfCodeBehind()
+    public void ImageBuildDialog_ShouldKeepDialogCodeThinAndUseStateAdapterBindings()
     {
         var page = ImagesPageCode();
+        var xaml = ImageBuildDialogXaml();
+        var code = ImageBuildDialogCode();
+        var state = ImageBuildDialogState();
         var presenter = DialogPresenter();
 
         page.Should().NotContain("ImageBuildForm.Parse");
@@ -113,6 +150,60 @@ public sealed class ImageBuildAppSourceTests
         page.Should().Contain("new ImageBuildDialogPresenter(");
         page.Should().Contain("_viewModel.BuildImageAsync");
         page.Should().Contain("App.Services.GetRequiredService<ILogger<ImageBuildDialogPresenter>>()");
+
+        code.Should().NotContain("ImageBuildForm.Parse");
+        code.Should().NotContain("FormatDialogErrorTitle");
+        code.Should().NotContain("FormatDialogOutput");
+        code.Should().NotContain("HttpStatusCode");
+        code.Should().NotContain("catch (ImageBuildApiException");
+        code.Should().NotContain("ApplyState");
+        code.Should().NotContain("IsPrimaryButtonEnabled");
+        code.Should().NotContain("progressBar");
+        code.Should().NotContain("statusBar");
+        code.Should().NotContain("outputScroll");
+        code.Should().NotContain("inputControls");
+        code.Should().NotContain("new TextBox");
+        code.Should().NotContain("new Button");
+        code.Should().NotContain("new CheckBox");
+        code.Should().NotContain("new StackPanel");
+        code.Should().NotContain("new ScrollViewer");
+        code.Should().NotContain("new InfoBar");
+        code.Should().NotContain("new ProgressBar");
+        code.Should().NotContain("new TextBlock");
+        code.Should().NotContain("new ContentDialog");
+        code.Should().Contain("State = new ImageBuildDialogState(presenter);");
+
+        state.Should().Contain("public sealed class ImageBuildDialogState : INotifyPropertyChanged");
+        state.Should().Contain("OnPresenterStateChanged");
+        state.Should().Contain("SyncStatusFromPresenter");
+        state.Should().Contain("public ImageBuildFormInput ToFormInput(string buildArguments)");
+        state.Should().Contain("public void ShowError(string title, string message)");
+        state.Should().NotContain("Microsoft.UI.Xaml");
+
+        xaml.Should().Contain("IsPrimaryButtonEnabled=\"{x:Bind State.CanSubmit, Mode=OneWay}\"");
+        xaml.Should().Contain("IsOpen=\"{x:Bind State.IsStatusOpen, Mode=OneWay}\"");
+        xaml.Should().Contain("Severity=\"{x:Bind State.StatusKind, Mode=OneWay, Converter={StaticResource StatusSeverityConverter}}\"");
+        xaml.Should().Contain("Title=\"{x:Bind State.StatusTitle, Mode=OneWay}\"");
+        xaml.Should().Contain("Message=\"{x:Bind State.StatusMessage, Mode=OneWay}\"");
+        xaml.Should().Contain("Text=\"{x:Bind State.OutputText, Mode=OneWay}\"");
+        xaml.Should().Contain("Text=\"{x:Bind State.ProgressText, Mode=OneWay}\"");
+        xaml.Should().Contain("Text=\"{x:Bind State.ContextPath, Mode=OneWay}\"");
+        xaml.Should().Contain("Text=\"{x:Bind State.Dockerfile, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"");
+        xaml.Should().Contain("Text=\"{x:Bind State.Tag, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"");
+        xaml.Should().Contain("Text=\"{x:Bind State.Target, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"");
+        xaml.Should().Contain("Text=\"{x:Bind State.Labels, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"");
+        xaml.Should().Contain("IsChecked=\"{x:Bind State.NoCache, Mode=TwoWay}\"");
+        xaml.Should().Contain("IsChecked=\"{x:Bind State.Pull, Mode=TwoWay}\"");
+
+        foreach (var inputName in new[]
+        {
+            "ContextBox", "BrowseButton", "DockerfileBox", "TagBox", "BuildArgumentsBox",
+            "TargetBox", "LabelsBox", "NoCacheCheckBox", "PullCheckBox"
+        })
+        {
+            ExtractXamlElement(xaml, inputName)
+                .Should().Contain("IsEnabled=\"{x:Bind State.CanSubmit, Mode=OneWay}\"");
+        }
 
         presenter.Should().Contain("ImageBuildForm.Parse(input)");
         presenter.Should().Contain("ImageBuildPresentation.FormatDialogOutput(result)");
@@ -144,22 +235,66 @@ public sealed class ImageBuildAppSourceTests
         presenter.Should().NotContain("Status = new ImageBuildDialogStatus(ImageBuildDialogStatusKind.Error, \"Build failed\", ex.Message)");
     }
 
-    [Fact]
-    public void ImagesPage_BuildDialog_ShouldShowIndeterminateProgressAndScrollableReadOnlyOutput()
+    [Theory]
+    [InlineData("ContextBox", "Build Context")]
+    [InlineData("BrowseButton", "Browse for Build Context")]
+    [InlineData("DockerfileBox", "Dockerfile path")]
+    [InlineData("TagBox", "Image tag")]
+    [InlineData("BuildArgumentsBox", "Build Arguments")]
+    [InlineData("TargetBox", "Target")]
+    [InlineData("LabelsBox", "Labels")]
+    [InlineData("NoCacheCheckBox", "No cache")]
+    [InlineData("PullCheckBox", "Pull base image")]
+    [InlineData("CancelButton", "Cancel build")]
+    [InlineData("OutputBox", "Build output")]
+    public void ImageBuildDialog_ShouldNameEveryInteractiveControl(string control, string accessibleName)
     {
-        var code = ImagesPageCode();
+        var element = ExtractXamlElement(ImageBuildDialogXaml(), control);
 
-        code.Should().Contain("new ProgressBar");
-        code.Should().Contain("IsIndeterminate = true");
-        code.Should().Contain("new InfoBar");
-        code.Should().Contain("InfoBarSeverity.Error");
-        code.Should().Contain("new ScrollViewer");
-        code.Should().Contain("IsReadOnly = true");
-        code.Should().Contain("Visibility.Collapsed");
-        code.Should().Contain("Visibility.Visible");
-        code.Should().Contain("dialog.PrimaryButtonClick");
-        code.Should().Contain("args.Cancel = true");
-        code.Should().Contain("presenter.IsBuilding");
+        element.Should().Contain($"AutomationProperties.Name=\"{accessibleName}\"");
+    }
+
+    [Fact]
+    public void ImageBuildDialog_ShouldUseGlossaryTermsInUserFacingText()
+    {
+        foreach (var source in new[]
+        {
+            ImagesPageXaml(), ImagesPageCode(), ImageBuildDialogXaml(),
+            ImageBuildDialogCode(), ImageBuildDialogState()
+        })
+        {
+            source.Should().NotContain("build context");
+            source.Should().NotContain("build args");
+        }
+    }
+
+    [Fact]
+    public void ImageBuildDialog_ShouldShowIndeterminateProgressAndScrollableReadOnlyOutput()
+    {
+        var xaml = ImageBuildDialogXaml();
+        var code = ImageBuildDialogCode();
+
+        ExtractXamlElement(xaml, "BuildProgressBar").Should().Contain("IsIndeterminate=\"True\"");
+        ExtractXamlElement(xaml, "BuildProgressBar")
+            .Should().Contain("Visibility=\"{x:Bind State.IsBuilding, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}\"");
+        ExtractXamlElement(xaml, "ProgressText")
+            .Should().Contain("Visibility=\"{x:Bind State.IsBuilding, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}\"");
+        xaml.Should().Contain("InfoBar");
+        ExtractXamlElement(xaml, "StatusBar").Should().Contain("IsClosable=\"False\"");
+        xaml.Should().Contain("ScrollViewer");
+        xaml.Should().Contain("MaxHeight=\"240\"");
+        xaml.Should().Contain("MaxHeight=\"620\"");
+        xaml.Should().Contain("VerticalScrollBarVisibility=\"Auto\"");
+        ExtractXamlElement(xaml, "OutputScroll")
+            .Should().Contain("Visibility=\"{x:Bind State.HasOutput, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}\"");
+        ExtractXamlElement(xaml, "OutputBox").Should().Contain("IsReadOnly=\"True\"");
+        ExtractXamlElement(xaml, "OutputBox").Should().Contain("FontFamily=\"Consolas\"");
+
+        code.Should().Contain("args.Cancel = true;");
+        code.Should().Contain("args.Cancel = State.IsBuilding;");
+        xaml.Should().Contain("PrimaryButtonClick=\"OnPrimaryButtonClick\"");
+        xaml.Should().Contain("Closing=\"OnClosing\"");
+
         var presenter = DialogPresenter();
         presenter.Should().Contain("IsBuilding");
         presenter.Should().Contain("ProgressText = $\"Building image {request.Tag}...\"");
@@ -184,7 +319,7 @@ public sealed class ImageBuildAppSourceTests
         catchBlock.Should().NotContain("ex.ToString()");
         catchBlock.Should().NotContain("BuildArguments");
         if (expectsDialogError)
-            catchBlock.Should().Contain("ShowBuildError(");
+            catchBlock.Should().Contain("State.ShowError(");
     }
 
     [Fact]
@@ -202,16 +337,12 @@ public sealed class ImageBuildAppSourceTests
     }
 
     [Fact]
-    public void ImagesPage_BuildDialogFolderPicker_ShouldWrapAsyncHandlerInTryCatch()
+    public void ImageBuildDialogFolderPicker_ShouldWrapAsyncHandlerInTryCatch()
     {
-        var method = ExtractMember(
-            ImagesPageCode(),
-            "private async Task ShowBuildFromDockerfileDialogAsync",
-            "private async void RefreshImages_Click");
         var handler = ExtractMember(
-            method,
-            "browseButton.Click += async (_, _) =>",
-            "dialog.PrimaryButtonClick += async");
+            ImageBuildDialogCode(),
+            "private async void OnBrowseClick",
+            "private async void OnPrimaryButtonClick");
 
         AssertHandlerWrapsFullBodyInTryCatch(
             handler,
@@ -220,61 +351,69 @@ public sealed class ImageBuildAppSourceTests
     }
 
     [Fact]
-    public void ImagesPage_BuildDialogSubmit_ShouldWrapAsyncHandlerInTryCatch()
+    public void ImageBuildDialogSubmit_ShouldWrapAsyncHandlerInTryCatch()
     {
-        var method = ExtractMember(
-            ImagesPageCode(),
-            "private async Task ShowBuildFromDockerfileDialogAsync",
-            "private async void RefreshImages_Click");
         var handler = ExtractMember(
-            method,
-            "dialog.PrimaryButtonClick += async (_, args) =>",
-            "await ShowDialogAsync(dialog);");
+            ImageBuildDialogCode(),
+            "private async void OnPrimaryButtonClick",
+            "internal static void ReportBuildDialogFailure");
 
         AssertHandlerWrapsFullBodyInTryCatch(
             handler,
-            "await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());",
+            "await _presenter.SubmitAsync(input, onRequestAccepted: () => _buildArgumentsInput.Clear());",
             expectsDialogError: true);
     }
 
     [Fact]
-    public void ImagesPage_BuildDialog_ShouldShowSafeErrorsInDialogWithoutLeakingBuildArguments()
+    public void ImageBuildDialog_ShouldShowSafeErrorsInDialogWithoutLeakingBuildArguments()
     {
-        var method = ExtractMember(
-            ImagesPageCode(),
-            "private async Task ShowBuildFromDockerfileDialogAsync",
-            "private async void RefreshImages_Click");
+        var state = ImageBuildDialogState();
+        var code = ImageBuildDialogCode();
 
-        method.Should().Contain("void ShowBuildError(string title, string message)");
-        method.Should().Contain("statusBar.Severity = InfoBarSeverity.Error;");
-        method.Should().Contain("statusBar.Title = title;");
-        method.Should().Contain("statusBar.Message = message;");
-        method.Should().Contain("statusBar.IsOpen = true;");
-        method.Should().Contain("ReportBuildDialogFailure(");
+        state.Should().Contain("public void ShowError(string title, string message)");
+        state.Should().Contain("_statusKind = ImageBuildDialogStatusKind.Error;");
+        state.Should().Contain("_isStatusOpen = true;");
+
+        code.Should().Contain("State.ShowError(\"Folder selection failed\", \"Could not open the folder picker. Try again.\");");
+        code.Should().Contain("State.ShowError(\"Build failed\", \"Could not start the image build. Try again.\");");
+        code.Should().Contain("ReportBuildDialogFailure(\"Could not open the folder picker.\", ex);");
+        code.Should().Contain("ReportBuildDialogFailure(\"Could not start the image build.\", ex);");
+
+        var folderHandler = ExtractMember(
+            ImageBuildDialogCode(),
+            "private async void OnBrowseClick",
+            "private async void OnPrimaryButtonClick");
+        var submitHandler = ExtractMember(
+            ImageBuildDialogCode(),
+            "private async void OnPrimaryButtonClick",
+            "internal static void ReportBuildDialogFailure");
+        folderHandler.Should().NotContain("ex.Message");
+        submitHandler.Should().NotContain("ex.Message");
     }
 
     [Fact]
-    public void ImagesPage_BuildDialog_ShouldMaskAndClearBuildArgumentsAfterSubmission()
+    public void ImageBuildDialog_ShouldMaskAndClearBuildArgumentsAfterSubmission()
     {
-        var code = ImagesPageCode();
-        var method = ExtractMember(code, "ShowBuildFromDockerfileDialogAsync", "private async void RefreshImages_Click");
+        var code = ImageBuildDialogCode();
+        var state = ImageBuildDialogState();
+        var xaml = ImageBuildDialogXaml();
 
-        var clearIndex = method.IndexOf("buildArgumentsInput.Clear()", StringComparison.Ordinal);
-        clearIndex.Should().BeGreaterThanOrEqualTo(0);
-        method.Should().Contain("await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());");
-        method.Should().Contain("BuildArguments: buildArgumentsInput.ActualText");
-        method.Should().NotContain("ApplicationData.Current");
+        code.Should().Contain("new MaskedMultilineInput(BuildArgumentsBox)");
+        code.Should().Contain("State.ToFormInput(_buildArgumentsInput.ActualText)");
+        code.Should().Contain("await _presenter.SubmitAsync(input, onRequestAccepted: () => _buildArgumentsInput.Clear());");
+        code.Should().NotContain("ApplicationData");
+        code.Should().NotContain("LocalSettings");
+        state.Should().NotContain("ApplicationData");
+        state.Should().NotContain("LocalSettings");
+        state.Should().NotContain("_buildArguments");
+        state.Should().NotContain("BuildArguments { get");
+        ExtractXamlElement(xaml, "BuildArgumentsBox").Should().NotContain("Text=\"{x:Bind");
     }
 
     [Fact]
-    public void ImagesPage_BuildDialog_SecondaryText_ShouldUseThemeAwareStyleInsteadOfStaticBrushLookup()
+    public void ImageBuildDialog_ShouldLookUpThemeAwareSecondaryTextStyleOnceFromXaml()
     {
-        var xaml = ImagesPageXaml();
-        var code = ImagesPageCode();
-        var method = ExtractMember(
-            code,
-            "private async Task ShowBuildFromDockerfileDialogAsync",
-            "private async void RefreshImages_Click");
+        var xaml = ImageBuildDialogXaml();
 
         xaml.Should().Contain("x:Key=\"SecondaryTextBlockStyle\"");
         var style = ExtractMember(xaml, "x:Key=\"SecondaryTextBlockStyle\"", "</Style>");
@@ -283,20 +422,18 @@ public sealed class ImageBuildAppSourceTests
         style.Should().Contain("{ThemeResource TextFillColorSecondaryBrush}");
 
         // The dialog must not snapshot theme brushes through a static resource lookup/cast.
-        code.Should().NotContain("TextFillColorSecondaryBrush");
-        code.Should().NotContain("Application.Current.Resources");
-        code.Should().NotContain("SolidColorBrush");
+        foreach (var source in new[] { ImagesPageCode(), ImageBuildDialogCode(), ImageBuildDialogState() })
+        {
+            source.Should().NotContain("TextFillColorSecondaryBrush");
+            source.Should().NotContain("Application.Current.Resources");
+            source.Should().NotContain("SolidColorBrush");
+        }
 
-        var styleLookup = "var secondaryTextStyle = (Style)Resources[\"SecondaryTextBlockStyle\"];";
-        method.Should().Contain(styleLookup);
-        var firstLookup = method.IndexOf(styleLookup, StringComparison.Ordinal);
-        method.IndexOf(styleLookup, firstLookup + styleLookup.Length, StringComparison.Ordinal)
-            .Should().Be(-1, "the shared secondary text style should be looked up once");
-
-        var hint = ExtractMember(method, "var buildArgumentsHint = new TextBlock", "};");
-        var progress = ExtractMember(method, "var progressText = new TextBlock", "};");
-        hint.Should().Contain("Style = secondaryTextStyle");
-        progress.Should().Contain("Style = secondaryTextStyle");
+        ExtractXamlElement(xaml, "BuildArgumentsHintText")
+            .Should().Contain("Style=\"{StaticResource SecondaryTextBlockStyle}\"");
+        ExtractXamlElement(xaml, "ProgressText")
+            .Should().Contain("Style=\"{StaticResource SecondaryTextBlockStyle}\"");
+        ImagesPageXaml().Should().NotContain("SecondaryTextBlockStyle");
     }
 
     [Fact]
@@ -365,19 +502,28 @@ public sealed class ImageBuildAppSourceTests
     }
 
     [Fact]
-    public void ImagesPage_BuildDialog_ShouldExposeCancelActionWhileBuildingAndWireItToPresenter()
+    public void ImageBuildDialog_ShouldExposeCancelActionWhileBuildingAndWireItToPresenter()
     {
-        var page = ImagesPageCode();
-        var method = ExtractMember(page, "ShowBuildFromDockerfileDialogAsync", "private async void RefreshImages_Click");
+        var xaml = ImageBuildDialogXaml();
+        var code = ImageBuildDialogCode();
+        var cancelButton = ExtractXamlElement(xaml, "CancelButton");
 
-        method.Should().Contain("var cancelButton = new Button");
-        method.Should().Contain("Content = \"Cancel\"");
-        method.Should().Contain("AutomationProperties.SetName(cancelButton, \"Cancel build\")");
-        method.Should().Contain("cancelButton.Click += (_, _) => presenter.Cancel();");
-        method.Should().Contain("cancelButton.Visibility = presenter.IsBuilding ? Visibility.Visible : Visibility.Collapsed;");
-        method.Should().Contain("cancelButton.IsEnabled = presenter.CanCancel;");
-        method.Should().Contain("form.Children.Add(cancelButton);");
-        method.Should().Contain("ImageBuildDialogStatusKind.Cancelled => InfoBarSeverity.Informational");
+        cancelButton.Should().Contain("Content=\"Cancel\"");
+        cancelButton.Should().Contain("AutomationProperties.Name=\"Cancel build\"");
+        cancelButton.Should().Contain("Click=\"OnCancelClick\"");
+        cancelButton.Should().Contain("Visibility=\"{x:Bind State.IsBuilding, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}\"");
+        cancelButton.Should().Contain("IsEnabled=\"{x:Bind State.CanCancel, Mode=OneWay}\"");
+        code.Should().Contain("private void OnCancelClick");
+        code.Should().Contain("_presenter.Cancel();");
+
+        var state = ImageBuildDialogState();
+        state.Should().Contain("public bool CanCancel => _presenter.CanCancel;");
+        state.Should().Contain("public bool IsBuilding => _presenter.IsBuilding;");
+
+        var converter = StatusSeverityConverter();
+        converter.Should().Contain("ImageBuildDialogStatusKind.Success => InfoBarSeverity.Success");
+        converter.Should().Contain("ImageBuildDialogStatusKind.Cancelled => InfoBarSeverity.Informational");
+        converter.Should().Contain("_ => InfoBarSeverity.Error");
     }
 
     [Fact]
@@ -401,11 +547,17 @@ public sealed class ImageBuildAppSourceTests
     public void BuildImageWiring_ShouldNotPersistBuildArgumentsOrOutputPaneValues()
     {
         var page = ImagesPageCode();
+        var dialogCode = ImageBuildDialogCode();
+        var state = ImageBuildDialogState();
         var viewModel = ImagesViewModel();
         var client = ServiceClient();
 
         page.Should().NotContain("LocalSettings");
         page.Should().NotContain("ApplicationData");
+        dialogCode.Should().NotContain("LocalSettings");
+        dialogCode.Should().NotContain("ApplicationData");
+        state.Should().NotContain("LocalSettings");
+        state.Should().NotContain("ApplicationData");
         viewModel.Should().NotContain("LocalSettings");
         viewModel.Should().NotContain("request.BuildArgs");
         viewModel.Should().NotContain("BuildArguments");
