@@ -4,12 +4,11 @@ using System.Text.Json.Serialization;
 namespace WinContainers.Core;
 
 /// <summary>
-/// Typed input for one Dockerfile Image Build. Building treats every Build Arguments value as
-/// protected; only argument names may leave the runtime.
+/// Shared build options for one Dockerfile Image Build. Building treats every Build Arguments
+/// value as protected; only argument names may leave the runtime.
 /// </summary>
-public sealed record ImageBuildRequest
+public record ImageBuildOptions
 {
-    public string Tag { get; init; } = string.Empty;
     public string ContextPath { get; init; } = string.Empty;
     public string? Dockerfile { get; init; }
     public IReadOnlyDictionary<string, string>? BuildArgs { get; init; }
@@ -17,6 +16,38 @@ public sealed record ImageBuildRequest
     public IReadOnlyDictionary<string, string>? Labels { get; init; }
     public bool NoCache { get; init; }
     public bool Pull { get; init; }
+
+    /// <summary>Build Argument names only; values are protected and never part of public payloads.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> BuildArgumentNames => BuildArgs is null
+        ? []
+        : BuildArgs.Keys.OrderBy(name => name, StringComparer.Ordinal).ToList();
+
+    /// <summary>Converts these options into a tagged Image Build request.</summary>
+    public ImageBuildRequest ToImageBuildRequest(string tag) => new()
+    {
+        Tag = tag,
+        ContextPath = ContextPath,
+        Dockerfile = Dockerfile,
+        BuildArgs = BuildArgs is { Count: > 0 }
+            ? new Dictionary<string, string>(BuildArgs, StringComparer.Ordinal)
+            : null,
+        Target = Target,
+        Labels = Labels is { Count: > 0 }
+            ? new Dictionary<string, string>(Labels, StringComparer.Ordinal)
+            : null,
+        NoCache = NoCache,
+        Pull = Pull
+    };
+}
+
+/// <summary>
+/// Typed input for one Dockerfile Image Build. Building treats every Build Arguments value as
+/// protected; only argument names may leave the runtime.
+/// </summary>
+public sealed record ImageBuildRequest : ImageBuildOptions
+{
+    public string Tag { get; init; } = string.Empty;
 }
 
 /// <summary>Raw execution data returned by the typed driver build method.</summary>

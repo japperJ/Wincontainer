@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using WinContainers.Core;
 using WinContainers.Core.Compose;
@@ -44,12 +45,12 @@ public sealed class ComposeBuildTests
         service.HasBuild.Should().BeTrue();
         service.Image.Should().Be("demo-web.api");
         service.Build.Should().NotBeNull();
-        service.Build!.Context.Should().Be(Path.GetFullPath(temp.Path));
+        service.Build!.ContextPath.Should().Be(Path.GetFullPath(temp.Path));
         service.Build.Dockerfile.Should().Be(Path.GetFullPath(Path.Combine(temp.Path, "Dockerfile")));
-        service.Build.Args.Should().ContainKey("TOKEN").WhoseValue.Should().Be("build-secret");
-        service.Build.Args["EXPLICIT"].Should().Be("value");
-        service.Build.Args["INHERITED"].Should().Be("from-import");
-        service.Build.Args.Should().NotContainKey("MISSING");
+        service.Build.BuildArgs!.Should().ContainKey("TOKEN").WhoseValue.Should().Be("build-secret");
+        service.Build.BuildArgs!["EXPLICIT"].Should().Be("value");
+        service.Build.BuildArgs!["INHERITED"].Should().Be("from-import");
+        service.Build.BuildArgs.Should().NotContainKey("MISSING");
         service.Build.Target.Should().Be("runtime");
         service.Build.Labels.Should().ContainKey("org.example.build").WhoseValue.Should().Be("yes");
         service.Build.Pull.Should().BeTrue();
@@ -84,9 +85,9 @@ public sealed class ComposeBuildTests
         var service = desired.Services["web"];
         service.HasBuild.Should().BeTrue();
         service.Image.Should().Be("custom:tag");
-        service.Build!.Context.Should().Be(Path.GetFullPath(Path.Combine(temp.Path, "app")));
+        service.Build!.ContextPath.Should().Be(Path.GetFullPath(Path.Combine(temp.Path, "app")));
         service.Build.Dockerfile.Should().BeNull();
-        service.Build.Args.Should().BeEmpty();
+        service.Build.BuildArgs.Should().BeEmpty();
         service.Build.Target.Should().BeNull();
         service.Build.Labels.Should().BeEmpty();
         service.Build.Pull.Should().BeFalse();
@@ -198,7 +199,7 @@ public sealed class ComposeBuildTests
         var desired = ComposeFileParser.Parse(yaml, new ComposeParseOptions { DefaultProjectName = "demo" });
 
         var build = desired.Services["web"].Build!;
-        build.Context.Should().Be("./app");
+        build.ContextPath.Should().Be("./app");
         build.Dockerfile.Should().Be("docker/Dockerfile");
         Path.IsPathFullyQualified(build.Dockerfile!).Should().BeFalse();
 
@@ -374,10 +375,10 @@ public sealed class ComposeBuildTests
         });
 
         var build = desired.Services["web"].Build!;
-        build.Args.Should().ContainKey("TOKEN").WhoseValue.Should().Be("list-secret");
-        build.Args["INHERITED"].Should().Be("from-import");
-        build.Args.Should().NotContainKey("MISSING");
-        build.Args["EMPTY"].Should().BeEmpty();
+        build.BuildArgs!.Should().ContainKey("TOKEN").WhoseValue.Should().Be("list-secret");
+        build.BuildArgs!["INHERITED"].Should().Be("from-import");
+        build.BuildArgs.Should().NotContainKey("MISSING");
+        build.BuildArgs!["EMPTY"].Should().BeEmpty();
         build.Labels.Should().ContainKey("org.example.target").WhoseValue.Should().Be("runtime");
     }
 
@@ -479,22 +480,138 @@ public sealed class ComposeBuildTests
         service.HasBuild.Should().BeTrue();
         service.Image.Should().Be("demo-web");
         var build = service.Build!;
-        build.Context.Should().Be(Path.GetFullPath(temp.Path));
+        build.ContextPath.Should().Be(Path.GetFullPath(temp.Path));
         build.Dockerfile.Should().Be(Path.GetFullPath(Path.Combine(temp.Path, "Dockerfile")));
-        build.Args["TOKEN"].Should().Be(secret);
+        build.BuildArgs!["TOKEN"].Should().Be(secret);
         build.Target.Should().Be("runtime");
-        build.Labels["org.example.build"].Should().Be("yes");
+        build.Labels!["org.example.build"].Should().Be("yes");
         build.Pull.Should().BeTrue();
         build.NoCache.Should().BeTrue();
 
         var request = build.ToImageBuildRequest(service.Image);
         request.Tag.Should().Be("demo-web");
-        request.ContextPath.Should().Be(build.Context);
+        request.ContextPath.Should().Be(build.ContextPath);
         request.Dockerfile.Should().Be(build.Dockerfile);
         request.BuildArgs!["TOKEN"].Should().Be(secret);
         request.Target.Should().Be("runtime");
         request.NoCache.Should().BeTrue();
         request.Pull.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ProjectStore_LoadsLegacyVersionOneBuildDocumentAndPreservesProtectedStorageShape()
+    {
+        using var temp = new TempDirectory();
+        const string legacySecret = "legacy-build-arg-secret";
+        var protector = new Base64Protector();
+        var storeDirectory = Path.Combine(temp.Path, "legacy-store");
+        var store = new ComposeProjectStore(storeDirectory, protector);
+        Directory.CreateDirectory(storeDirectory);
+
+        var legacyDocument = new
+        {
+            format = "wincontainers.compose-projects",
+            version = 1,
+            protection = protector.ProtectionScheme,
+            projects = new[]
+            {
+                new
+                {
+                    desired = new
+                    {
+                        projectName = "legacy",
+                        sourcePath = (string?)null,
+                        configHash = "legacy-hash",
+                        services = new[]
+                        {
+                            new
+                            {
+                                name = "web",
+                                image = "legacy-web",
+                                containerName = (string?)null,
+                                ports = Array.Empty<string>(),
+                                volumes = Array.Empty<object>(),
+                                tmpfs = Array.Empty<string>(),
+                                dns = Array.Empty<string>(),
+                                dnsSearch = Array.Empty<string>(),
+                                dnsOptions = Array.Empty<string>(),
+                                extraHosts = new Dictionary<string, string>(),
+                                labels = new Dictionary<string, string>(),
+                                profiles = Array.Empty<string>(),
+                                envFiles = Array.Empty<string>(),
+                                dependsOn = Array.Empty<object>(),
+                                networks = Array.Empty<object>(),
+                                secrets = Array.Empty<object>(),
+                                configs = Array.Empty<object>(),
+                                healthcheck = (object?)null,
+                                hasBuild = true,
+                                build = new
+                                {
+                                    context = @"C:\legacy\context",
+                                    dockerfile = @"C:\legacy\context\Dockerfile",
+                                    target = "runtime",
+                                    labels = new Dictionary<string, string> { ["org.example.legacy"] = "yes" },
+                                    pull = true,
+                                    noCache = true,
+                                    protectedArgs = protector.Protect($$"""{"TOKEN":"{{legacySecret}}"}""")
+                                },
+                                protectedEnvironment = (string?)null
+                            }
+                        },
+                        networks = Array.Empty<object>(),
+                        volumes = Array.Empty<object>(),
+                        secrets = Array.Empty<object>(),
+                        configs = Array.Empty<object>(),
+                        reviewRows = Array.Empty<object>()
+                    },
+                    applied = (object?)null,
+                    createdAt = "2026-12-01T00:00:00+00:00",
+                    updatedAt = "2026-12-01T00:00:00+00:00"
+                }
+            }
+        };
+        File.WriteAllText(
+            store.GetFilePath(),
+            JsonSerializer.Serialize(legacyDocument, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+        var loaded = store.Get("legacy");
+
+        loaded.Should().NotBeNull();
+        var build = loaded!.Desired.Services["web"].Build!;
+        build.ContextPath.Should().Be(@"C:\legacy\context");
+        build.Dockerfile.Should().Be(@"C:\legacy\context\Dockerfile");
+        build.Target.Should().Be("runtime");
+        build.Labels.Should().ContainKey("org.example.legacy").WhoseValue.Should().Be("yes");
+        build.BuildArgs.Should().ContainKey("TOKEN").WhoseValue.Should().Be(legacySecret);
+        build.Pull.Should().BeTrue();
+        build.NoCache.Should().BeTrue();
+
+        var now = DateTimeOffset.Parse("2026-12-25T12:00:00+00:00");
+        store.Save(new ComposeProject
+        {
+            Desired = loaded.Desired,
+            Applied = loaded.Applied,
+            CreatedAt = loaded.CreatedAt,
+            UpdatedAt = now
+        });
+
+        var storedText = File.ReadAllText(store.GetFilePath());
+        storedText.Should().NotContain(legacySecret);
+        using var document = JsonDocument.Parse(storedText);
+        document.RootElement.GetProperty("version").GetInt32().Should().Be(1);
+        var buildElement = document.RootElement
+            .GetProperty("projects")[0]
+            .GetProperty("desired")
+            .GetProperty("services")[0]
+            .GetProperty("build");
+        buildElement.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(
+            "context",
+            "dockerfile",
+            "target",
+            "labels",
+            "pull",
+            "noCache",
+            "protectedArgs");
     }
 
     private sealed class Base64Protector : IContainerConfigProtector

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 
 namespace WinContainers.Runtime.Compose;
@@ -187,13 +188,6 @@ public sealed class ComposeProjectStore
                 protectedEnvironment = _protector.Protect(serialized);
             }
 
-            string? protectedBuildArgs = null;
-            if (service.Build is { Args.Count: > 0 } buildConfig)
-            {
-                var serialized = JsonSerializer.Serialize(buildConfig.Args, JsonOptions);
-                protectedBuildArgs = _protector.Protect(serialized);
-            }
-
             services.Add(new ServiceDocument
             {
                 Name = service.Name,
@@ -266,19 +260,7 @@ public sealed class ComposeProjectStore
                     : null,
                 HasBuild = service.HasBuild,
                 Build = service.Build is { } storedBuild
-                    ? new BuildDocument
-                    {
-                        Context = storedBuild.Context,
-                        Dockerfile = storedBuild.Dockerfile,
-                        Target = storedBuild.Target,
-                        Labels = storedBuild.Labels.ToDictionary(
-                            pair => pair.Key,
-                            pair => pair.Value,
-                            StringComparer.Ordinal),
-                        Pull = storedBuild.Pull,
-                        NoCache = storedBuild.NoCache,
-                        ProtectedArgs = protectedBuildArgs
-                    }
+                    ? ToBuildDocument(storedBuild)
                     : null,
                 ProtectedEnvironment = protectedEnvironment
             });
@@ -421,34 +403,9 @@ public sealed class ComposeProjectStore
                 };
             }
 
-            ComposeBuildConfig? build = null;
-            if (service.Build is { } buildDocument)
-            {
-                Dictionary<string, string> buildArgs;
-                if (string.IsNullOrEmpty(buildDocument.ProtectedArgs))
-                {
-                    buildArgs = new Dictionary<string, string>(StringComparer.Ordinal);
-                }
-                else
-                {
-                    var plaintext = _protector.Unprotect(buildDocument.ProtectedArgs);
-                    buildArgs = JsonSerializer.Deserialize<Dictionary<string, string>>(plaintext, JsonOptions)
-                        ?? new Dictionary<string, string>(StringComparer.Ordinal);
-                }
-
-                build = new ComposeBuildConfig
-                {
-                    Context = buildDocument.Context,
-                    Dockerfile = buildDocument.Dockerfile,
-                    Args = buildArgs,
-                    Target = buildDocument.Target,
-                    Labels = buildDocument.Labels is null
-                        ? new Dictionary<string, string>(StringComparer.Ordinal)
-                        : new Dictionary<string, string>(buildDocument.Labels, StringComparer.Ordinal),
-                    Pull = buildDocument.Pull,
-                    NoCache = buildDocument.NoCache
-                };
-            }
+            ImageBuildOptions? build = service.Build is { } buildDocument
+                ? ToBuildOptions(buildDocument)
+                : null;
 
             services[service.Name] = new ComposeServiceConfig
             {
@@ -584,6 +541,60 @@ public sealed class ComposeProjectStore
             Applied = applied,
             CreatedAt = document.CreatedAt,
             UpdatedAt = document.UpdatedAt
+        };
+    }
+
+    private BuildDocument ToBuildDocument(ImageBuildOptions build)
+    {
+        string? protectedArgs = null;
+        if (build.BuildArgs is { Count: > 0 } buildArgs)
+        {
+            var serialized = JsonSerializer.Serialize(buildArgs, JsonOptions);
+            protectedArgs = _protector.Protect(serialized);
+        }
+
+        return new BuildDocument
+        {
+            Context = build.ContextPath,
+            Dockerfile = build.Dockerfile,
+            Target = build.Target,
+            Labels = build.Labels is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : build.Labels.ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value,
+                    StringComparer.Ordinal),
+            Pull = build.Pull,
+            NoCache = build.NoCache,
+            ProtectedArgs = protectedArgs
+        };
+    }
+
+    private ImageBuildOptions ToBuildOptions(BuildDocument buildDocument)
+    {
+        Dictionary<string, string> buildArgs;
+        if (string.IsNullOrEmpty(buildDocument.ProtectedArgs))
+        {
+            buildArgs = new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+        else
+        {
+            var plaintext = _protector.Unprotect(buildDocument.ProtectedArgs);
+            buildArgs = JsonSerializer.Deserialize<Dictionary<string, string>>(plaintext, JsonOptions)
+                ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        return new ImageBuildOptions
+        {
+            ContextPath = buildDocument.Context,
+            Dockerfile = buildDocument.Dockerfile,
+            BuildArgs = buildArgs,
+            Target = buildDocument.Target,
+            Labels = buildDocument.Labels is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(buildDocument.Labels, StringComparer.Ordinal),
+            Pull = buildDocument.Pull,
+            NoCache = buildDocument.NoCache
         };
     }
 

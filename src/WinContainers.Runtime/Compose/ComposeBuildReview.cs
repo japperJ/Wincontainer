@@ -42,7 +42,7 @@ internal static class ComposeBuildReview
             .ToList();
         rows.AddRange(storedUnsupported);
 
-        var pathValidation = ImageBuildService.ResolveBuildPaths(build.Context, build.Dockerfile);
+        var pathValidation = ImageBuildService.ResolveBuildPaths(build.ContextPath, build.Dockerfile);
         foreach (var issue in pathValidation.Issues)
         {
             rows.Add(new ComposeReviewRow(
@@ -120,7 +120,7 @@ internal static class ComposeBuildReview
     private static string FormatSupportedMessage(
         ComposeDesiredConfiguration desired,
         ComposeServiceConfig service,
-        ComposeBuildConfig build)
+        ImageBuildOptions build)
     {
         var image = string.IsNullOrWhiteSpace(service.Image)
             ? ComposeResourceNaming.DefaultBuildImage(desired.ProjectName, service.Name)
@@ -128,7 +128,7 @@ internal static class ComposeBuildReview
         var message = $"Image Build will produce image '{image}'.";
         if (!string.IsNullOrWhiteSpace(build.Target))
             message += $" Target stage: '{build.Target}'.";
-        var argumentNames = build.ArgumentNames;
+        var argumentNames = build.BuildArgumentNames;
         if (argumentNames.Count > 0)
             message += $" Build Arguments configured: {string.Join(", ", argumentNames)}.";
         message += " Engine Image Build capability is available.";

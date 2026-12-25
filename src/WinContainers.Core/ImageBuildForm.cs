@@ -51,19 +51,17 @@ public static class ImageBuildForm
         if (labelsError is not null)
             return Invalid(labelsError);
 
-        return new ImageBuildFormParseResult(
-            new ImageBuildRequest
-            {
-                Tag = tag,
-                ContextPath = contextPath,
-                Dockerfile = Optional(input.Dockerfile),
-                BuildArgs = buildArgs,
-                Target = Optional(input.Target),
-                Labels = labels,
-                NoCache = input.NoCache,
-                Pull = input.Pull
-            },
-            null);
+        var options = new ImageBuildOptions
+        {
+            ContextPath = contextPath,
+            Dockerfile = Optional(input.Dockerfile),
+            BuildArgs = buildArgs,
+            Target = Optional(input.Target),
+            Labels = labels,
+            NoCache = input.NoCache,
+            Pull = input.Pull
+        };
+        return new ImageBuildFormParseResult(options.ToImageBuildRequest(tag), null);
     }
 
     public static string MaskBuildArguments(string? text)

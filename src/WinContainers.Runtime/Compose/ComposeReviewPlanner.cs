@@ -168,7 +168,7 @@ internal static class ComposeReviewPlanner
                 service.Volumes.Count)
             {
                 Profiles = service.Profiles.ToList(),
-                BuildArgumentNames = service.Build?.ArgumentNames ?? []
+                BuildArgumentNames = service.Build?.BuildArgumentNames ?? []
             });
 
             if (service.Profiles.Count > 0)
