@@ -300,6 +300,15 @@ public sealed class ImageBuildFormTests
     }
 
     [Fact]
+    public void FormatCancelledSummary_ShouldBeValueFree()
+    {
+        var summary = ImageBuildPresentation.FormatCancelledSummary("myapp:latest");
+
+        summary.Should().Be("Image build cancelled for myapp:latest");
+        summary.Should().NotContain("super-secret-value");
+    }
+
+    [Fact]
     public void FormatDialogError_ShouldProvideClearMessagesForFailureKinds()
     {
         var success = new ImageBuildResult(true, "app:latest", "output", false, 0);

@@ -17,6 +17,12 @@ public static class ImageBuildPresentation
     public static string FormatOutputPaneSummary(string tag, string? failureKind) =>
         FormatFailureSummary(tag, failureKind, exitCode: null);
 
+    public static string FormatCancelledSummary(string tag)
+    {
+        ArgumentNullException.ThrowIfNull(tag);
+        return $"Image build cancelled for {tag}";
+    }
+
     public static string? FormatDialogError(ImageBuildResult result)
     {
         ArgumentNullException.ThrowIfNull(result);

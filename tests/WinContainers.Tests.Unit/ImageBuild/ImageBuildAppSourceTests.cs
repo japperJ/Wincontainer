@@ -80,6 +80,7 @@ public sealed class ImageBuildAppSourceTests
     [InlineData("labelsBox", "Labels")]
     [InlineData("noCacheCheckBox", "No cache")]
     [InlineData("pullCheckBox", "Pull base image")]
+    [InlineData("cancelButton", "Cancel build")]
     [InlineData("outputBox", "Build output")]
     public void ImagesPage_BuildDialog_ShouldNameEveryInteractiveControl(string control, string accessibleName)
     {
@@ -299,15 +300,16 @@ public sealed class ImageBuildAppSourceTests
     }
 
     [Fact]
-    public void ServiceContract_ShouldDeclareTypedBuildMethod()
+    public void ServiceContract_ShouldDeclareTypedBuildMethodWithCancellation()
     {
         var contract = ServiceContract();
         var client = ServiceClient();
         var method = ExtractMember(client, "public async Task<ImageBuildResult> BuildImageAsync", "public async Task<string> RunContainerAsync");
 
         contract.Should().Contain("using WinContainers.Core;");
-        contract.Should().Contain("Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request);");
+        contract.Should().Contain("Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct = default);");
 
+        method.Should().Contain("CancellationToken ct = default");
         method.Should().Contain("HttpMethod.Post");
         method.Should().Contain("\"/api/images/build\"");
         method.Should().Contain("JsonContent.Create");
@@ -319,10 +321,16 @@ public sealed class ImageBuildAppSourceTests
         method.Should().Contain("labels = request.Labels");
         method.Should().Contain("noCache = request.NoCache");
         method.Should().Contain("pull = request.Pull");
+        method.Should().Contain("SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false, ct: ct)");
         method.Should().Contain("ExtractField(json, \"failureKind\")");
         method.Should().Contain("ExtractField(json, \"error\")");
         method.Should().Contain("new ImageBuildApiException(");
         method.Should().Contain("Deserialize<ImageBuildResult>");
+
+        var send = ExtractMember(client, "private async Task<(string Body", "private bool ShouldLogRequest");
+        send.Should().Contain("CancellationToken ct = default");
+        send.Should().Contain("_http.SendAsync(request, ct)");
+        send.Should().Contain("ReadAsStringAsync(ct)");
     }
 
     [Fact]
@@ -331,7 +339,8 @@ public sealed class ImageBuildAppSourceTests
         var source = ImagesViewModel();
         var method = ExtractMember(source, "public async Task<ImageBuildResult> BuildImageAsync", "public async Task LoadInspectAsync");
 
-        method.Should().Contain("_serviceClient.BuildImageAsync(request)");
+        method.Should().Contain("public async Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct = default)");
+        method.Should().Contain("_serviceClient.BuildImageAsync(request, ct)");
         method.Should().Contain("ImageBuildPresentation.FormatOutputPaneSummary");
         method.Should().Contain("await LoadImagesAsync()");
         method.Should().Contain("ex.FailureKind");
@@ -339,6 +348,53 @@ public sealed class ImageBuildAppSourceTests
         method.Should().NotContain("request.BuildArguments");
         method.Should().NotContain("request.BuildArgs");
         method.Should().NotContain("ex.Message");
+    }
+
+    [Fact]
+    public void ImagesViewModel_BuildImageAsync_ShouldWriteValueFreeCancelledSummary()
+    {
+        var source = ImagesViewModel();
+        var method = ExtractMember(source, "public async Task<ImageBuildResult> BuildImageAsync", "public async Task LoadInspectAsync");
+
+        method.Should().Contain("catch (OperationCanceledException) when (ct.IsCancellationRequested)");
+        method.Should().Contain("ImageBuildPresentation.FormatCancelledSummary(request.Tag)");
+        method.Should().Contain("RestoreAfterBuild();");
+        method.Should().Contain("throw;");
+        method.Should().NotContain("request.BuildArgs");
+        method.Should().NotContain("request.BuildArguments");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_ShouldExposeCancelActionWhileBuildingAndWireItToPresenter()
+    {
+        var page = ImagesPageCode();
+        var method = ExtractMember(page, "ShowBuildFromDockerfileDialogAsync", "private async void RefreshImages_Click");
+
+        method.Should().Contain("var cancelButton = new Button");
+        method.Should().Contain("Content = \"Cancel\"");
+        method.Should().Contain("AutomationProperties.SetName(cancelButton, \"Cancel build\")");
+        method.Should().Contain("cancelButton.Click += (_, _) => presenter.Cancel();");
+        method.Should().Contain("cancelButton.Visibility = presenter.IsBuilding ? Visibility.Visible : Visibility.Collapsed;");
+        method.Should().Contain("cancelButton.IsEnabled = presenter.CanCancel;");
+        method.Should().Contain("form.Children.Add(cancelButton);");
+        method.Should().Contain("ImageBuildDialogStatusKind.Cancelled => InfoBarSeverity.Informational");
+    }
+
+    [Fact]
+    public void ImageBuildDialogPresenter_ShouldOwnCancellationStateAndPassTokenToBuild()
+    {
+        var presenter = DialogPresenter();
+        var page = ImagesPageCode();
+
+        presenter.Should().Contain("Func<ImageBuildRequest, CancellationToken, Task<ImageBuildResult>>");
+        presenter.Should().Contain("public bool IsCancelling");
+        presenter.Should().Contain("public bool CanCancel => IsBuilding && !IsCancelling;");
+        presenter.Should().Contain("public void Cancel()");
+        presenter.Should().Contain("CancellationTokenSource? _buildCancellation;");
+        presenter.Should().Contain("await _buildImageAsync(request, cancellation.Token)");
+        presenter.Should().Contain("ImageBuildDialogStatusKind.Cancelled");
+        presenter.Should().Contain("\"Build cancelled\"");
+        page.Should().Contain("_viewModel.BuildImageAsync");
     }
 
     [Fact]
@@ -370,12 +426,15 @@ public sealed class ImageBuildAppSourceTests
             "public async Task<ImageBuildResult> BuildImageAsync",
             "public async Task<string> RunContainerAsync");
 
-        build.Should().Contain("SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false)");
+        build.Should().Contain("SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false, ct: ct)");
         build.Should().NotContain("_output");
         build.Should().NotContain("ReadAsStringAsync");
 
         var send = ExtractMember(client, "private async Task<(string Body", "private bool ShouldLogRequest");
         send.Should().Contain("bool includeResponseBodyPreview = true");
+        send.Should().Contain("CancellationToken ct = default");
+        send.Should().Contain("_http.SendAsync(request, ct)");
+        send.Should().Contain("ReadAsStringAsync(ct)");
 
         var previewBranchStart = send.IndexOf("if (includeResponseBodyPreview)", StringComparison.Ordinal);
         previewBranchStart.Should().BeGreaterThanOrEqualTo(0);
@@ -410,6 +469,7 @@ public sealed class ImageBuildAppSourceTests
         images.Should().Contain("SendAndReadBodyAsync(request)");
         pull.Should().Contain("SendAndReadBodyAsync(request)");
         send.Should().Contain("bool includeResponseBodyPreview = true");
+        send.Should().Contain("CancellationToken ct = default");
         send.Should().Contain(
             "if (includeResponseBodyPreview)",
             "the default path still logs the response body preview");

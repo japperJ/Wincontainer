@@ -259,7 +259,7 @@ public partial class ImagesViewModel : ViewModelBase
         }
     }
 
-    public async Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request)
+    public async Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         IsLoading = true;
@@ -268,7 +268,15 @@ public partial class ImagesViewModel : ViewModelBase
         ImageBuildResult result;
         try
         {
-            result = await _serviceClient.BuildImageAsync(request);
+            result = await _serviceClient.BuildImageAsync(request, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _output.Write(
+                ImageBuildPresentation.FormatCancelledSummary(request.Tag),
+                Services.LogLevel.Warning);
+            RestoreAfterBuild();
+            throw;
         }
         catch (ImageBuildApiException ex)
         {
