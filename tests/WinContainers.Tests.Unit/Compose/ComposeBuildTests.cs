@@ -153,6 +153,68 @@ public sealed class ComposeBuildTests
     }
 
     [Fact]
+    public void ParseBuild_StdinDockerfile_RemainsBlockedAsStdinAtImportAndReviewEvenWhenLiteralDashFileExists()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("-", "FROM scratch\n");
+        temp.WriteFile("Dockerfile", "FROM scratch\n");
+        var composePath = temp.WriteFile("compose.yml", """
+            name: demo
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: "-"
+            """);
+
+        var desired = ComposeFileParser.ParseFile(composePath);
+
+        desired.Services["web"].Build!.Dockerfile.Should().Be("-");
+        var review = ComposeReviewPlanner.Build(
+            desired,
+            WslcCapabilities.AllSupported(),
+            ComposeReviewPlanner.EmptySnapshot());
+        review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "build.dockerfile"
+            && row.Outcome == ComposeReviewOutcome.Blocked
+            && row.Message.Contains("stdin", StringComparison.OrdinalIgnoreCase));
+        review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+    }
+
+    [Fact]
+    public void ParseBuild_UnresolvedRelativeContext_KeepsRelativeDockerfileUnresolvedAndBlocksReview()
+    {
+        const string yaml = """
+            name: demo
+            services:
+              web:
+                build:
+                  context: ./app
+                  dockerfile: docker/Dockerfile
+            """;
+
+        var desired = ComposeFileParser.Parse(yaml, new ComposeParseOptions { DefaultProjectName = "demo" });
+
+        var build = desired.Services["web"].Build!;
+        build.Context.Should().Be("./app");
+        build.Dockerfile.Should().Be("docker/Dockerfile");
+        Path.IsPathFullyQualified(build.Dockerfile!).Should().BeFalse();
+
+        var review = ComposeReviewPlanner.Build(
+            desired,
+            WslcCapabilities.AllSupported(),
+            ComposeReviewPlanner.EmptySnapshot());
+        review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        review.Rows.Should().NotContain(row =>
+            row.Service == "web" && row.Setting == "build.dockerfile" && row.Outcome == ComposeReviewOutcome.Blocked);
+    }
+
+    [Fact]
     public void ParseBuild_InvalidContextAndMissingDockerfile_ProduceBlockedRows()
     {
         using var temp = new TempDirectory();

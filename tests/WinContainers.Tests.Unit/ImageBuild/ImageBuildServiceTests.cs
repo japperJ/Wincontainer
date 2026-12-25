@@ -635,6 +635,59 @@ public sealed class ImageBuildServiceTests : IDisposable
             .Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Theory]
+    [InlineData("-")]
+    [InlineData(" - ")]
+    public void ResolveBuildPaths_ShouldKeepStdinDockerfileUnresolvedAndReportStdinIssue(string rawDockerfile)
+    {
+        var context = _workspace.CreateDirectory("stdin-dockerfile-context");
+        _workspace.WriteFile(Path.Combine("stdin-dockerfile-context", "-"), "FROM scratch");
+
+        var validation = ImageBuildService.ResolveBuildPaths(context, rawDockerfile);
+
+        validation.ContextPath.Should().Be(Path.GetFullPath(context));
+        validation.Dockerfile.Should().Be(rawDockerfile);
+        validation.IsValid.Should().BeFalse();
+        validation.Issues.Should().ContainSingle(issue =>
+            issue.Setting == "build.dockerfile"
+            && issue.Message.Contains("stdin", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("./app")]
+    public void ResolveBuildPaths_ShouldLeaveDockerfileUnresolvedWhenRelativeContextHasNoProjectDirectory(
+        string rawContext)
+    {
+        var validation = ImageBuildService.ResolveBuildPaths(rawContext, Path.Combine("docker", "Dockerfile"));
+
+        validation.ContextPath.Should().Be(rawContext);
+        validation.Dockerfile.Should().Be(Path.Combine("docker", "Dockerfile"));
+        validation.IsValid.Should().BeFalse();
+        validation.Issues.Should().ContainSingle(issue =>
+            issue.Setting == "build.context"
+            && issue.Message.Contains("no Compose project directory", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ResolveBuildPaths_ShouldKeepExistingPathResolutionForAbsoluteContext()
+    {
+        var context = _workspace.CreateDirectory("resolved-context");
+        var existing = _workspace.WriteFile(Path.Combine("resolved-context", "docker", "Dockerfile.dev"), "FROM scratch");
+
+        var valid = ImageBuildService.ResolveBuildPaths(context, Path.Combine("docker", "Dockerfile.dev"));
+        valid.IsValid.Should().BeTrue();
+        valid.ContextPath.Should().Be(Path.GetFullPath(context));
+        valid.Dockerfile.Should().Be(Path.GetFullPath(existing));
+
+        var missing = ImageBuildService.ResolveBuildPaths(context, "missing.Dockerfile");
+        missing.IsValid.Should().BeFalse();
+        missing.Dockerfile.Should().Be(Path.GetFullPath(Path.Combine(context, "missing.Dockerfile")));
+        missing.Issues.Should().ContainSingle(issue =>
+            issue.Setting == "build.dockerfile"
+            && issue.Message.Contains("existing file", StringComparison.OrdinalIgnoreCase));
+    }
+
     [Fact]
     public void ImageBuildRuntimeSources_ShouldNotLogCommandsOrArguments()
     {

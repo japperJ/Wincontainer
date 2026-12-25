@@ -400,6 +400,81 @@ public sealed class ComposeReviewContractTests : IDisposable
     }
 
     [Fact]
+    public async Task Import_UnresolvedRelativeContext_DoesNotPersistDockerfileResolvedAgainstProcessCwd()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: unresolvedbuild
+            services:
+              web:
+                build:
+                  context: ./app
+                  dockerfile: docker/Dockerfile
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        imported.Review.CanApply.Should().BeFalse();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        var storedBuild = harness.Store.Get("unresolvedbuild")!.Desired.Services["web"].Build!;
+        storedBuild.Context.Should().Be("./app");
+        storedBuild.Dockerfile.Should().Be("docker/Dockerfile");
+        Path.IsPathFullyQualified(storedBuild.Dockerfile!).Should().BeFalse();
+
+        var review = await harness.Service.ReviewAsync("unresolvedbuild");
+
+        review.Should().NotBeNull();
+        review!.CanApply.Should().BeFalse();
+        review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        harness.Driver.BuildRequests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ImportAndReview_StdinDockerfile_RemainsBlockedAsStdinEvenWhenLiteralDashFileExists()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "stdin-dockerfile");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "-"), "FROM scratch\n");
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = """
+            name: stdindockerfile
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: "-"
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        imported.Review.CanApply.Should().BeFalse();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "build.dockerfile"
+            && row.Outcome == ComposeReviewOutcome.Blocked
+            && row.Message.Contains("stdin", StringComparison.OrdinalIgnoreCase));
+        harness.Store.Get("stdindockerfile")!.Desired.Services["web"].Build!.Dockerfile.Should().Be("-");
+
+        var review = await harness.Service.ReviewAsync("stdindockerfile");
+
+        review.Should().NotBeNull();
+        review!.CanApply.Should().BeFalse();
+        review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "build.dockerfile"
+            && row.Outcome == ComposeReviewOutcome.Blocked
+            && row.Message.Contains("stdin", StringComparison.OrdinalIgnoreCase));
+        harness.Driver.BuildRequests.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Review_UnblocksStoredBuildPathsWhenMissingContextAndDockerfileAppear()
     {
         var harness = new Harness(_directory);

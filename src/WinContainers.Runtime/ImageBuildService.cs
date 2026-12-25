@@ -279,11 +279,16 @@ public sealed class ImageBuildService
 
     private static string TryResolveDockerfilePath(string rawDockerfile, string contextPath)
     {
+        if (IsStdin(rawDockerfile))
+            return rawDockerfile;
+
         try
         {
-            return Path.IsPathFullyQualified(rawDockerfile)
-                ? Path.GetFullPath(rawDockerfile)
-                : Path.GetFullPath(rawDockerfile, contextPath);
+            if (Path.IsPathFullyQualified(rawDockerfile))
+                return Path.GetFullPath(rawDockerfile);
+            if (!Path.IsPathFullyQualified(contextPath))
+                return rawDockerfile;
+            return Path.GetFullPath(rawDockerfile, contextPath);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
