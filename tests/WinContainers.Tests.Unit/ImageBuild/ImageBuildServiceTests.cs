@@ -659,6 +659,197 @@ public sealed class ImageBuildServiceTests : IDisposable
             && issue.Message.Contains("existing file", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ResolveBuildPaths_ShouldReportMissingContextPath(string rawContext)
+    {
+        var validation = ImageBuildService.ResolveBuildPaths(rawContext);
+
+        validation.IsValid.Should().BeFalse();
+        validation.ContextPath.Should().Be(rawContext);
+        validation.Issues.Should().ContainSingle(issue =>
+            issue.Setting == "build.context"
+            && issue.Message == "A build context path is required.");
+    }
+
+    [Theory]
+    [InlineData("-", "stdin")]
+    [InlineData(" - ", "stdin")]
+    [InlineData(@"\\?\C:\temp", "device namespace")]
+    [InlineData(@"\\.\C:\temp", "device namespace")]
+    [InlineData("//?/C:/temp", "device namespace")]
+    [InlineData("//./C:/temp", "device namespace")]
+    public void ResolveBuildPaths_ShouldReportRejectedContextWithSameMessageAsValidation(
+        string rawContext,
+        string expectedFragment)
+    {
+        var validation = ImageBuildService.ResolveBuildPaths(rawContext);
+        var exception = FluentActions.Invoking(() => ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = rawContext
+        })).Should().Throw<ImageBuildValidationException>().Which;
+
+        validation.IsValid.Should().BeFalse();
+        validation.ContextPath.Should().Be(rawContext);
+        var issue = validation.Issues.Should().ContainSingle(issue =>
+            issue.Setting == "build.context"
+            && issue.Message.Contains(expectedFragment, StringComparison.OrdinalIgnoreCase)).Subject;
+        issue.Message.Should().Be(exception.Message);
+    }
+
+    [Fact]
+    public void ResolveBuildPaths_ShouldReportControlCharactersInContextWithSameMessageAsValidation()
+    {
+        var rawContext = _workspace.Root + "\n";
+        var validation = ImageBuildService.ResolveBuildPaths(rawContext);
+        var exception = FluentActions.Invoking(() => ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = rawContext
+        })).Should().Throw<ImageBuildValidationException>().Which;
+
+        validation.IsValid.Should().BeFalse();
+        validation.ContextPath.Should().Be(rawContext);
+        var issue = validation.Issues.Should().ContainSingle(issue => issue.Setting == "build.context").Subject;
+        issue.Message.Should().Contain("control characters");
+        issue.Message.Should().Be(exception.Message);
+    }
+
+    [Fact]
+    public void ResolveBuildPaths_ShouldReportMissingAndFileContextsWithSameMessagesAsValidation()
+    {
+        var missing = Path.Combine(_workspace.Root, "missing-context");
+        var missingValidation = ImageBuildService.ResolveBuildPaths(missing);
+        var missingException = FluentActions.Invoking(() => ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = missing
+        })).Should().Throw<ImageBuildValidationException>().Which;
+
+        missingValidation.IsValid.Should().BeFalse();
+        missingValidation.ContextPath.Should().Be(missing);
+        var missingIssue = missingValidation.Issues.Should().ContainSingle(issue =>
+            issue.Setting == "build.context").Subject;
+        missingIssue.Message.Should().Contain("existing directory");
+        missingIssue.Message.Should().Be(missingException.Message);
+
+        var file = _workspace.WriteFile("not-a-directory.txt", "content");
+        var fileValidation = ImageBuildService.ResolveBuildPaths(file);
+        var fileException = FluentActions.Invoking(() => ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = file
+        })).Should().Throw<ImageBuildValidationException>().Which;
+
+        fileValidation.IsValid.Should().BeFalse();
+        fileValidation.ContextPath.Should().Be(file);
+        var fileIssue = fileValidation.Issues.Should().ContainSingle(issue =>
+            issue.Setting == "build.context").Subject;
+        fileIssue.Message.Should().Contain("existing directory");
+        fileIssue.Message.Should().Be(fileException.Message);
+    }
+
+    [Fact]
+    public void ResolveBuildPaths_ShouldResolveRelativeContextAgainstProjectDirectory()
+    {
+        var projectDirectory = _workspace.CreateDirectory("relative-project");
+        var contextDirectory = _workspace.CreateDirectory(Path.Combine("relative-project", "context"));
+        var dockerfile = _workspace.WriteFile(
+            Path.Combine("relative-project", "context", "Dockerfile"),
+            "FROM scratch");
+
+        var validation = ImageBuildService.ResolveBuildPaths("context", "Dockerfile", projectDirectory);
+
+        validation.IsValid.Should().BeTrue();
+        validation.ContextPath.Should().Be(Path.GetFullPath(contextDirectory));
+        validation.Dockerfile.Should().Be(Path.GetFullPath(dockerfile));
+        validation.Issues.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ResolveBuildPaths_ShouldKeepResolvedCandidateWhenRelativeContextIsMissing()
+    {
+        var projectDirectory = _workspace.CreateDirectory("relative-missing-project");
+
+        var validation = ImageBuildService.ResolveBuildPaths("missing-context", "Dockerfile", projectDirectory);
+
+        validation.IsValid.Should().BeFalse();
+        validation.ContextPath.Should().Be(Path.GetFullPath(Path.Combine(projectDirectory, "missing-context")));
+        validation.Dockerfile.Should().Be(Path.GetFullPath("Dockerfile", validation.ContextPath));
+        validation.Issues.Should().ContainSingle(issue =>
+            issue.Setting == "build.context"
+            && issue.Message.Contains("existing directory", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ResolveBuildPaths_ShouldUseSameDockerfileValidationMessagesAsThrowingPath()
+    {
+        var context = _workspace.CreateDirectory("dockerfile-message-context");
+        Directory.CreateDirectory(Path.Combine(context, "dir-as-dockerfile"));
+
+        var cases = new (string Dockerfile, string Fragment)[]
+        {
+            ("-", "stdin"),
+            (" - ", "stdin"),
+            (@"\\?\C:\temp\Dockerfile", "device namespace"),
+            (@"\\.\C:\temp\Dockerfile", "device namespace"),
+            ("bad\nDockerfile", "control characters"),
+            ("missing.Dockerfile", "existing file"),
+            ("dir-as-dockerfile", "existing file")
+        };
+
+        foreach (var (dockerfile, fragment) in cases)
+        {
+            var validation = ImageBuildService.ResolveBuildPaths(context, dockerfile);
+            var exception = FluentActions.Invoking(() => ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
+            {
+                Tag = "app:latest",
+                ContextPath = context,
+                Dockerfile = dockerfile
+            })).Should().Throw<ImageBuildValidationException>().Which;
+
+            validation.IsValid.Should().BeFalse();
+            var issue = validation.Issues.Should().ContainSingle(issue =>
+                issue.Setting == "build.dockerfile").Subject;
+            issue.Message.Should().Contain(fragment);
+            issue.Message.Should().Be(exception.Message);
+        }
+    }
+
+    [Fact]
+    public void ResolveBuildPaths_ShouldResolveDockerfileVariantsLikeDirectValidation()
+    {
+        var context = _workspace.CreateDirectory(Path.Combine("variants", "context"));
+        var relative = _workspace.WriteFile(Path.Combine("variants", "context", "docker", "Dockerfile.dev"), "FROM scratch");
+        var parent = _workspace.WriteFile(Path.Combine("variants", "shared", "Dockerfile.parent"), "FROM scratch");
+        var absolute = _workspace.WriteFile(Path.Combine("elsewhere", "Dockerfile.absolute"), "FROM scratch");
+
+        var relativeDockerfile = Path.Combine("docker", "Dockerfile.dev");
+        var relativeValidation = ImageBuildService.ResolveBuildPaths(context, relativeDockerfile);
+        relativeValidation.IsValid.Should().BeTrue();
+        relativeValidation.Dockerfile.Should().Be(Path.GetFullPath(relative));
+
+        var parentDockerfile = Path.Combine("..", "shared", "Dockerfile.parent");
+        var parentValidation = ImageBuildService.ResolveBuildPaths(context, parentDockerfile);
+        parentValidation.IsValid.Should().BeTrue();
+        parentValidation.Dockerfile.Should().Be(Path.GetFullPath(parent));
+
+        var absoluteValidation = ImageBuildService.ResolveBuildPaths(context, absolute);
+        absoluteValidation.IsValid.Should().BeTrue();
+        absoluteValidation.Dockerfile.Should().Be(Path.GetFullPath(absolute));
+
+        var normalized = ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = context,
+            Dockerfile = relativeDockerfile
+        });
+        normalized.ContextPath.Should().Be(relativeValidation.ContextPath);
+        normalized.Dockerfile.Should().Be(relativeValidation.Dockerfile);
+    }
+
     [Fact]
     public void ImageBuildRuntimeSources_ShouldNotLogCommandsOrArguments()
     {
