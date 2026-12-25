@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="WinContainers_App.Pages.ImageBuildDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:converters="using:WinContainers_App.Converters"
+    Title="Build from Dockerfile"
+    PrimaryButtonText="Build"
+    CloseButtonText="Close"
+    DefaultButton="Primary"
+    IsPrimaryButtonEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+    PrimaryButtonClick="OnPrimaryButtonClick"
+    Closing="OnClosing">
+
+    <ContentDialog.Resources>
+        <converters:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter" />
+        <converters:ImageBuildStatusSeverityConverter x:Key="StatusSeverityConverter" />
+        <Style x:Key="SecondaryTextBlockStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
+    </ContentDialog.Resources>
+
+    <ScrollViewer MaxHeight="620" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="8" Width="520">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox
+                    x:Name="ContextBox"
+                    Grid.Column="0"
+                    Header="Build Context"
+                    PlaceholderText="Choose a Build Context..."
+                    IsReadOnly="True"
+                    Text="{x:Bind State.ContextPath, Mode=OneWay}"
+                    IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                    AutomationProperties.Name="Build Context" />
+                <Button
+                    x:Name="BrowseButton"
+                    Grid.Column="1"
+                    Content="Browse..."
+                    VerticalAlignment="Bottom"
+                    Click="OnBrowseClick"
+                    IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                    AutomationProperties.Name="Browse for Build Context" />
+            </Grid>
+
+            <TextBox
+                x:Name="DockerfileBox"
+                Header="Dockerfile path (optional)"
+                PlaceholderText="Dockerfile (relative to Build Context)"
+                Text="{x:Bind State.Dockerfile, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                AutomationProperties.Name="Dockerfile path" />
+
+            <TextBox
+                x:Name="TagBox"
+                Header="Image tag"
+                PlaceholderText="e.g. my-app:latest"
+                Text="{x:Bind State.Tag, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                AutomationProperties.Name="Image tag" />
+
+            <TextBox
+                x:Name="BuildArgumentsBox"
+                Header="Build Arguments (KEY=VALUE per line, masked)"
+                PlaceholderText="KEY=VALUE"
+                AcceptsReturn="True"
+                TextWrapping="Wrap"
+                Height="76"
+                IsSpellCheckEnabled="False"
+                IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                AutomationProperties.Name="Build Arguments" />
+
+            <TextBlock
+                x:Name="BuildArgumentsHintText"
+                Text="Values are masked and cleared after the build is submitted."
+                Style="{StaticResource SecondaryTextBlockStyle}"
+                TextWrapping="Wrap" />
+
+            <TextBox
+                x:Name="TargetBox"
+                Header="Target (optional)"
+                PlaceholderText="e.g. runtime"
+                Text="{x:Bind State.Target, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                AutomationProperties.Name="Target" />
+
+            <TextBox
+                x:Name="LabelsBox"
+                Header="Labels (KEY=VALUE per line)"
+                PlaceholderText="org.example.label=value"
+                AcceptsReturn="True"
+                TextWrapping="Wrap"
+                Height="64"
+                IsSpellCheckEnabled="False"
+                Text="{x:Bind State.Labels, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                AutomationProperties.Name="Labels" />
+
+            <StackPanel Orientation="Horizontal" Spacing="16">
+                <CheckBox
+                    x:Name="NoCacheCheckBox"
+                    Content="No cache"
+                    IsChecked="{x:Bind State.NoCache, Mode=TwoWay}"
+                    IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                    AutomationProperties.Name="No cache" />
+                <CheckBox
+                    x:Name="PullCheckBox"
+                    Content="Pull base image"
+                    IsChecked="{x:Bind State.Pull, Mode=TwoWay}"
+                    IsEnabled="{x:Bind State.CanSubmit, Mode=OneWay}"
+                    AutomationProperties.Name="Pull base image" />
+            </StackPanel>
+
+            <ProgressBar
+                x:Name="BuildProgressBar"
+                IsIndeterminate="True"
+                Visibility="{x:Bind State.IsBuilding, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+            <TextBlock
+                x:Name="ProgressText"
+                Text="{x:Bind State.ProgressText, Mode=OneWay}"
+                Style="{StaticResource SecondaryTextBlockStyle}"
+                Visibility="{x:Bind State.IsBuilding, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+            <Button
+                x:Name="CancelButton"
+                Content="Cancel"
+                Click="OnCancelClick"
+                Visibility="{x:Bind State.IsBuilding, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}"
+                IsEnabled="{x:Bind State.CanCancel, Mode=OneWay}"
+                AutomationProperties.Name="Cancel build" />
+
+            <InfoBar
+                x:Name="StatusBar"
+                IsOpen="{x:Bind State.IsStatusOpen, Mode=OneWay}"
+                IsClosable="False"
+                Severity="{x:Bind State.StatusKind, Mode=OneWay, Converter={StaticResource StatusSeverityConverter}}"
+                Title="{x:Bind State.StatusTitle, Mode=OneWay}"
+                Message="{x:Bind State.StatusMessage, Mode=OneWay}" />
+
+            <ScrollViewer
+                x:Name="OutputScroll"
+                MaxHeight="240"
+                VerticalScrollBarVisibility="Auto"
+                Visibility="{x:Bind State.HasOutput, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
+                <TextBox
+                    x:Name="OutputBox"
+                    Text="{x:Bind State.OutputText, Mode=OneWay}"
+                    IsReadOnly="True"
+                    AcceptsReturn="True"
+                    TextWrapping="Wrap"
+                    FontFamily="Consolas"
+                    IsSpellCheckEnabled="False"
+                    AutomationProperties.Name="Build output" />
+            </ScrollViewer>
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

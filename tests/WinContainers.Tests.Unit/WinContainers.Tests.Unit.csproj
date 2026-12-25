@@ -33,6 +33,8 @@
              Link="ImageBuild\App\ImageBuildApiException.cs" />
     <Compile Include="..\..\src\WinContainers.App\Services\ImageBuildDialogPresenter.cs"
              Link="ImageBuild\App\ImageBuildDialogPresenter.cs" />
+    <Compile Include="..\..\src\WinContainers.App\Services\ImageBuildDialogState.cs"
+             Link="ImageBuild\App\ImageBuildDialogState.cs" />
   </ItemGroup>
 
   <ItemGroup>
