@@ -206,4 +206,59 @@ public sealed class ImageBuildAppSourceTests
         send.Should().Contain("[API][Request] {request.Method} {request.RequestUri}");
         send.Should().NotContain("request.Content");
     }
+
+    [Fact]
+    public void BuildImageClient_ShouldNeverLogResponseBodyPreview()
+    {
+        var client = ServiceClient();
+        var build = ExtractMember(
+            client,
+            "public async Task<ImageBuildResult> BuildImageAsync",
+            "public async Task<string> RunContainerAsync");
+
+        build.Should().Contain("SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false)");
+        build.Should().NotContain("_output");
+        build.Should().NotContain("ReadAsStringAsync");
+
+        var send = ExtractMember(client, "private async Task<(string Body", "private bool ShouldLogRequest");
+        send.Should().Contain("bool includeResponseBodyPreview = true");
+
+        var previewBranchStart = send.IndexOf("if (includeResponseBodyPreview)", StringComparison.Ordinal);
+        previewBranchStart.Should().BeGreaterThanOrEqualTo(0);
+        var previewBranchEnd = send.IndexOf("else", previewBranchStart, StringComparison.Ordinal);
+        previewBranchEnd.Should().BeGreaterThan(previewBranchStart);
+        var previewBranch = send[previewBranchStart..previewBranchEnd];
+        previewBranch.Should().Contain("[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}");
+
+        var statusOnlyLogEnd = send.IndexOf("LogLevel.Debug);", previewBranchEnd, StringComparison.Ordinal);
+        statusOnlyLogEnd.Should().BeGreaterThan(previewBranchEnd);
+        var statusOnlyBranch = send[previewBranchEnd..statusOnlyLogEnd];
+        statusOnlyBranch.Should().Contain("[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}\"");
+        statusOnlyBranch.Should().NotContain("preview");
+        statusOnlyBranch.Should().NotContain("body");
+    }
+
+    [Fact]
+    public void ServiceClient_OtherEndpoints_ShouldKeepResponseBodyPreviewLoggingByDefault()
+    {
+        var client = ServiceClient();
+        var images = ExtractMember(
+            client,
+            "public async Task<string> GetImagesAsync",
+            "public async Task<string> PullImageAsync");
+        var pull = ExtractMember(
+            client,
+            "public async Task<string> PullImageAsync",
+            "public async Task<ImageBuildResult> BuildImageAsync");
+        var send = ExtractMember(client, "private async Task<(string Body", "private bool ShouldLogRequest");
+
+        // Non-build endpoints keep the default parameter and the existing response preview log line.
+        images.Should().Contain("SendAndReadBodyAsync(request)");
+        pull.Should().Contain("SendAndReadBodyAsync(request)");
+        send.Should().Contain("bool includeResponseBodyPreview = true");
+        send.Should().Contain(
+            "if (includeResponseBodyPreview)",
+            "the default path still logs the response body preview");
+        send.Should().Contain("[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}");
+    }
 }
