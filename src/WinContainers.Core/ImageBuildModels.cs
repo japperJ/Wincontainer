@@ -45,9 +45,9 @@ public static class ImageBuildFailureGuidance
     public const string PolicyBlocked =
         "The image build was blocked by WSLC registry policy. Add the base image registry to "
         + "WSLContainerRegistryAllowlist or use an allowlisted base image.";
-    public const string Timeout =
-        "The image build timed out after 30 minutes and was stopped.";
-    public const string TimeoutDialog = Timeout + " Partial output is shown below.";
+    public static readonly string Timeout =
+        $"The image build timed out after {TimeoutMinutes} minutes and was stopped.";
+    public static readonly string TimeoutDialog = Timeout + " Partial output is shown below.";
     public const string OutputTruncatedNotice = "(output truncated to the last 256 KiB)";
 }
 
@@ -84,17 +84,14 @@ public static class ImageBuildFailureKinds
     public static ImageBuildFailureDescriptor Describe(string? failureKind) => failureKind switch
     {
         PolicyBlocked => new ImageBuildFailureDescriptor(
-            PolicyBlocked,
             DialogTitle: "Blocked by policy",
             SummaryPrefix: "Image build blocked by policy",
             Guidance: ImageBuildFailureGuidance.PolicyBlocked),
         Timeout => new ImageBuildFailureDescriptor(
-            Timeout,
             DialogTitle: "Build timed out",
             SummaryPrefix: "Image build timed out",
             Guidance: ImageBuildFailureGuidance.TimeoutDialog),
         _ => new ImageBuildFailureDescriptor(
-            BuildFailed,
             DialogTitle: "Build failed",
             SummaryPrefix: "Image build failed",
             Guidance: string.Empty,
@@ -103,7 +100,6 @@ public static class ImageBuildFailureKinds
 }
 
 public sealed record ImageBuildFailureDescriptor(
-    string FailureKind,
     string DialogTitle,
     string SummaryPrefix,
     string Guidance,
