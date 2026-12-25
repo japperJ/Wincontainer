@@ -169,4 +169,3 @@ public sealed class RunContainerHealthProbeTests
         ReadHttpHealth(response).Should().Be("unavailable");
     }
 }
-

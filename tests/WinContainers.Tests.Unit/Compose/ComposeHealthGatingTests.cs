@@ -350,4 +350,3 @@ public sealed class ComposeHealthGatingTests : IDisposable
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult("ok");
     }
 }
-

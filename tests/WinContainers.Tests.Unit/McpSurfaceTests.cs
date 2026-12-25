@@ -492,4 +492,3 @@ public class McpSurfaceTests
         return path;
     }
 }
-
