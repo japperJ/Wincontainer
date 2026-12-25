@@ -78,6 +78,11 @@ public sealed class ComposeCapabilityProbeTests
         Options:
               --build-arg   Set build-time variables
           -f, --file        Name of the Dockerfile
+              --label       Set metadata for the image
+              --no-cache    Do not use cache when building the image
+              --pull        Always attempt to pull a newer version of the image
+              --tag         Name and optionally a tag in the name:tag format
+              --target      Set the target build stage to build
         """;
 
     private const string MinimalRunHelp = """
@@ -253,6 +258,45 @@ public sealed class ComposeCapabilityProbeTests
         capabilities.Supports(WslcCapabilityNames.Dns).Should().BeTrue();
         capabilities.Supports(WslcCapabilityNames.DnsSearch).Should().BeTrue();
         capabilities.Supports(WslcCapabilityNames.DnsOptions).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("--file")]
+    [InlineData("--tag")]
+    [InlineData("--build-arg")]
+    [InlineData("--target")]
+    [InlineData("--label")]
+    [InlineData("--no-cache")]
+    [InlineData("--pull")]
+    public void Parse_ImageBuildHelpMissingAnyEmittedFlag_DoesNotReportImageBuildCapability(string missingFlag)
+    {
+        var lines = new List<string>
+        {
+            "Builds an image from a Dockerfile.",
+            "",
+            "Usage:  wslc image build [options] <path>",
+            "",
+            "Options:"
+        };
+        foreach (var flag in new[] { "--file", "--tag", "--build-arg", "--target", "--label", "--no-cache", "--pull" })
+        {
+            if (flag == missingFlag)
+                continue;
+            lines.Add($"      {flag}   option");
+        }
+
+        var capabilities = WslcCapabilityProbe.Parse(
+            "wslc 3.0.5.0",
+            CurrentRunHelp,
+            CurrentNetworkCreateHelp,
+            CurrentVolumeCreateHelp,
+            CurrentNetworkConnectHelp,
+            CurrentStopHelp,
+            string.Join('\n', lines));
+
+        capabilities.ProbeSucceeded.Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.ImageBuild).Should().BeFalse();
+        capabilities.MissingCapabilities.Should().Contain(WslcCapabilityNames.ImageBuild);
     }
 
     [Fact]

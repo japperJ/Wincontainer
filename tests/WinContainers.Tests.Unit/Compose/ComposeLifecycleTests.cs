@@ -363,7 +363,7 @@ public sealed class ComposeLifecycleTests : IDisposable
         var up = await harness.Service.ApplyAsync("demo", ComposeOperation.Up, imported.Review.ReviewToken);
         up.Success.Should().BeTrue(up.Message);
 
-        var blockedYaml = goodYaml + "    build: .\n";
+        var blockedYaml = goodYaml + "    privileged: true\n";
         var blockedImport = await harness.Service.ImportAsync(new ComposeImportRequest(blockedYaml));
         blockedImport.Review.HasBlockers.Should().BeTrue();
         blockedImport.Review.Plan!.Entries.Single().Action.Should().Be(ComposeServiceAction.Blocked);

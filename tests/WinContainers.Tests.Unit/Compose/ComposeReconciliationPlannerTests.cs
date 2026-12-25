@@ -128,7 +128,7 @@ public sealed class ComposeReconciliationPlannerTests
         {
             ReviewRows =
             [
-                new ComposeReviewRow("web", "build", ComposeReviewOutcome.Blocked, "Dockerfile builds are not supported yet.")
+                new ComposeReviewRow("web", "build", ComposeReviewOutcome.Blocked, "Service build configuration is blocked.")
             ]
         };
 
@@ -209,7 +209,7 @@ public sealed class ComposeReconciliationPlannerTests
         {
             ReviewRows =
             [
-                new ComposeReviewRow("web", "build", ComposeReviewOutcome.Blocked, "Dockerfile builds are not supported yet.")
+                new ComposeReviewRow("web", "build", ComposeReviewOutcome.Blocked, "Service build configuration is blocked.")
             ]
         };
         var applied = Applied(Snapshot(appliedService, imageIdentity: "sha256:old"));
@@ -242,7 +242,7 @@ public sealed class ComposeReconciliationPlannerTests
         {
             ReviewRows =
             [
-                new ComposeReviewRow("web", "build", ComposeReviewOutcome.Blocked, "Dockerfile builds are not supported yet.")
+                new ComposeReviewRow("web", "build", ComposeReviewOutcome.Blocked, "Service build configuration is blocked.")
             ]
         };
         var container = Container(web, "Up 2 minutes");

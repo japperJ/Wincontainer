@@ -9,6 +9,22 @@ namespace WinContainers.Runtime;
 /// </summary>
 public static class WslcCapabilityProbe
 {
+    /// <summary>
+    /// Flags <c>WslcCommands.ImageBuild</c> can emit. Image Build support is reported only when
+    /// the installed <c>image build --help</c> advertises every one so Compose and direct builds
+    /// fail explicitly instead of invoking an unsupported option.
+    /// </summary>
+    public static readonly IReadOnlyList<string> ImageBuildRequiredFlags =
+    [
+        "--file",
+        "--tag",
+        "--build-arg",
+        "--target",
+        "--label",
+        "--no-cache",
+        "--pull"
+    ];
+
     public static WslcCapabilities Parse(
         string? versionOutput,
         string? runHelp,
@@ -81,8 +97,8 @@ public static class WslcCapabilityProbe
             supported.Add(WslcCapabilityNames.StopTimeout);
         }
 
-        if (imageBuildOk)
-            AddIfFlag(supported, imageBuildHelp, "--build-arg", WslcCapabilityNames.ImageBuild);
+        if (imageBuildOk && ImageBuildRequiredFlags.All(flag => HasFlag(imageBuildHelp, flag)))
+            supported.Add(WslcCapabilityNames.ImageBuild);
 
         var supportedList = WslcCapabilityNames.All.Where(supported.Contains).ToList();
         var missingList = WslcCapabilityNames.All.Where(name => !supported.Contains(name)).ToList();

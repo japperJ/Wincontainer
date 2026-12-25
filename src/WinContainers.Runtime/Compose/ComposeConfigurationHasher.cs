@@ -57,6 +57,22 @@ public static class ComposeConfigurationHasher
                         mode = config.Mode
                     }),
                     hasBuild = pair.Value.HasBuild,
+                    build = pair.Value.Build is { } buildConfig
+                        ? new
+                        {
+                            context = buildConfig.Context,
+                            dockerfile = buildConfig.Dockerfile,
+                            args = buildConfig.Args
+                                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                                .Select(entry => new { name = entry.Key, value = entry.Value }),
+                            target = buildConfig.Target,
+                            labels = buildConfig.Labels
+                                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                                .Select(entry => new { name = entry.Key, value = entry.Value }),
+                            pull = buildConfig.Pull,
+                            noCache = buildConfig.NoCache
+                        }
+                        : null,
                     dependsOn = pair.Value.DependsOn
                         .OrderBy(entry => entry.Key, StringComparer.Ordinal)
                         .Select(entry => new { service = entry.Key, condition = entry.Value }),
@@ -209,7 +225,23 @@ public static class ComposeConfigurationHasher
             stopGracePeriod = service.StopGracePeriod,
             stopSignal = service.StopSignal,
             deployResources = service.DeployResources,
-            hasBuild = service.HasBuild
+            hasBuild = service.HasBuild,
+            build = service.Build is { } buildConfig
+                ? new
+                {
+                    context = buildConfig.Context,
+                    dockerfile = buildConfig.Dockerfile,
+                    args = buildConfig.Args
+                        .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                        .Select(entry => new { name = entry.Key, value = entry.Value }),
+                    target = buildConfig.Target,
+                    labels = buildConfig.Labels
+                        .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                        .Select(entry => new { name = entry.Key, value = entry.Value }),
+                    pull = buildConfig.Pull,
+                    noCache = buildConfig.NoCache
+                }
+                : null
         };
 
         return Hash(canonical);

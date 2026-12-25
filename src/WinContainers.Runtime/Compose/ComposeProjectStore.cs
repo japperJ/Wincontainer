@@ -187,6 +187,13 @@ public sealed class ComposeProjectStore
                 protectedEnvironment = _protector.Protect(serialized);
             }
 
+            string? protectedBuildArgs = null;
+            if (service.Build is { Args.Count: > 0 } buildConfig)
+            {
+                var serialized = JsonSerializer.Serialize(buildConfig.Args, JsonOptions);
+                protectedBuildArgs = _protector.Protect(serialized);
+            }
+
             services.Add(new ServiceDocument
             {
                 Name = service.Name,
@@ -258,6 +265,21 @@ public sealed class ComposeProjectStore
                     }
                     : null,
                 HasBuild = service.HasBuild,
+                Build = service.Build is { } storedBuild
+                    ? new BuildDocument
+                    {
+                        Context = storedBuild.Context,
+                        Dockerfile = storedBuild.Dockerfile,
+                        Target = storedBuild.Target,
+                        Labels = storedBuild.Labels.ToDictionary(
+                            pair => pair.Key,
+                            pair => pair.Value,
+                            StringComparer.Ordinal),
+                        Pull = storedBuild.Pull,
+                        NoCache = storedBuild.NoCache,
+                        ProtectedArgs = protectedBuildArgs
+                    }
+                    : null,
                 ProtectedEnvironment = protectedEnvironment
             });
         }
@@ -397,6 +419,35 @@ public sealed class ComposeProjectStore
                 };
             }
 
+            ComposeBuildConfig? build = null;
+            if (service.Build is { } buildDocument)
+            {
+                Dictionary<string, string> buildArgs;
+                if (string.IsNullOrEmpty(buildDocument.ProtectedArgs))
+                {
+                    buildArgs = new Dictionary<string, string>(StringComparer.Ordinal);
+                }
+                else
+                {
+                    var plaintext = _protector.Unprotect(buildDocument.ProtectedArgs);
+                    buildArgs = JsonSerializer.Deserialize<Dictionary<string, string>>(plaintext, JsonOptions)
+                        ?? new Dictionary<string, string>(StringComparer.Ordinal);
+                }
+
+                build = new ComposeBuildConfig
+                {
+                    Context = buildDocument.Context,
+                    Dockerfile = buildDocument.Dockerfile,
+                    Args = buildArgs,
+                    Target = buildDocument.Target,
+                    Labels = buildDocument.Labels is null
+                        ? new Dictionary<string, string>(StringComparer.Ordinal)
+                        : new Dictionary<string, string>(buildDocument.Labels, StringComparer.Ordinal),
+                    Pull = buildDocument.Pull,
+                    NoCache = buildDocument.NoCache
+                };
+            }
+
             services[service.Name] = new ComposeServiceConfig
             {
                 Name = service.Name,
@@ -450,7 +501,7 @@ public sealed class ComposeProjectStore
                     Mode = config.Mode
                 }).ToList() ?? [],
                 Healthcheck = healthcheck,
-                HasBuild = service.HasBuild
+                Build = build
             };
         }
 
@@ -634,7 +685,19 @@ public sealed class ComposeProjectStore
         public List<MountDocument>? Configs { get; set; } = [];
         public HealthcheckDocument? Healthcheck { get; set; }
         public bool HasBuild { get; set; }
+        public BuildDocument? Build { get; set; }
         public string? ProtectedEnvironment { get; set; }
+    }
+
+    private sealed class BuildDocument
+    {
+        public string Context { get; set; } = string.Empty;
+        public string? Dockerfile { get; set; }
+        public string? Target { get; set; }
+        public Dictionary<string, string>? Labels { get; set; } = new(StringComparer.Ordinal);
+        public bool Pull { get; set; }
+        public bool NoCache { get; set; }
+        public string? ProtectedArgs { get; set; }
     }
 
     private sealed class DependencyDocument

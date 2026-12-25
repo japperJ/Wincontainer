@@ -49,7 +49,6 @@ public sealed class ComposeDiagnosticsTests
                 restart: always
                 deploy:
                   replicas: 2
-                build: .
                 depends_on:
                   db:
                     condition: service_healthy
@@ -78,9 +77,6 @@ public sealed class ComposeDiagnosticsTests
             row.Service == "web" && row.Setting == "deploy.replicas"
             && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>
-            row.Service == "web" && row.Setting == "build"
-            && row.Outcome == ComposeReviewOutcome.Blocked);
-        desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "depends_on"
             && row.Outcome == ComposeReviewOutcome.Supported);
          desired.ReviewRows.Should().Contain(row =>
@@ -92,7 +88,7 @@ public sealed class ComposeDiagnosticsTests
 
         var rowsJson = System.Text.Json.JsonSerializer.Serialize(desired.ReviewRows);
         rowsJson.Should().NotContain(SecretValue);
-         desired.Services["web"].HasBuild.Should().BeTrue();
+         desired.Services["web"].HasBuild.Should().BeFalse();
          desired.Services["web"].Restart.Should().Be("always");
         desired.Services["web"].DependsOn["db"].Should().Be("service_healthy");
         desired.Services["web"].Networks["backend"].Aliases.Should().Equal("web");

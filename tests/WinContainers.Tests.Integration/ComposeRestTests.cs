@@ -644,7 +644,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
 
             using var blockedImport = await client.PostAsJsonAsync(
                 "/api/compose/projects",
-                new { yaml = MinimalYaml + "\n    build: ." });
+                new { yaml = MinimalYaml + "\n    privileged: true" });
             blockedImport.StatusCode.Should().Be(HttpStatusCode.OK);
             var blockedBody = await blockedImport.Content.ReadAsStringAsync();
             blockedBody.Should().Contain("Blocked");

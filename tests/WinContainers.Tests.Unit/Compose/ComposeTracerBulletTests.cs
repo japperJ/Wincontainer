@@ -515,7 +515,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
               builder:
                 image: builder:latest
                 profiles: [dev]
-                build: .
+                privileged: true
             """;
         var harness = new Harness(_directory);
 
@@ -528,7 +528,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
             && row.Setting == "profiles"
             && row.Outcome == ComposeReviewOutcome.Ignored);
         imported.Review.Rows.Should().NotContain(row =>
-            row.Service == "builder" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+            row.Service == "builder" && row.Setting == "privileged" && row.Outcome == ComposeReviewOutcome.Blocked);
         harness.Store.Get("profiled")!.Desired.Services.Should().ContainKeys("web", "debug", "metrics", "builder");
 
         var up = await harness.Service.ApplyAsync("profiled", ComposeOperation.Up, imported.Review.ReviewToken);
@@ -595,7 +595,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
               builder:
                 image: builder:latest
                 profiles: [dev]
-                build: .
+                privileged: true
             """;
         var defaultHarness = new Harness(_directory);
         var imported = await defaultHarness.Service.ImportAsync(new ComposeImportRequest(yaml));
