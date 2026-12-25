@@ -64,6 +64,27 @@ public static class ComposeResourceNaming
         volume.External ? volume.RuntimeName : Volume(project, volume.Name);
 
     public static string DefaultContainer(string project, string service) => $"{project}_{service}";
+
+    /// <summary>
+    /// Effective image tag for a Dockerfile-backed Compose Service when no <c>image:</c> is
+    /// declared: <c>${project}-${service}</c>, lowercased and sanitized for image naming.
+    /// Container naming is intentionally unchanged by Image Build support.
+    /// </summary>
+    public static string DefaultBuildImage(string project, string service)
+    {
+        var raw = $"{project}-{service}".Trim().ToLowerInvariant();
+        var builder = new System.Text.StringBuilder(raw.Length);
+        foreach (var character in raw)
+        {
+            if (char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or '-')
+                builder.Append(character);
+            else if (builder.Length > 0 && builder[^1] != '-')
+                builder.Append('-');
+        }
+
+        var sanitized = builder.ToString().Trim('-', '_', '.');
+        return sanitized.Length == 0 ? "compose-image" : sanitized;
+    }
 }
 
 /// <summary>
@@ -154,6 +175,40 @@ public sealed record ComposeDeployResources
     public int? PidsLimit { get; init; }
 }
 
+/// <summary>
+/// Typed Dockerfile build configuration for a Compose Service. <see cref="Context"/> and
+/// <see cref="Dockerfile"/> are resolved to absolute paths when validation succeeds; Build
+/// Arguments values are protected when persisted and must never appear in public payloads.
+/// </summary>
+public sealed record ComposeBuildConfig
+{
+    public string Context { get; init; } = string.Empty;
+    public string? Dockerfile { get; init; }
+    public IReadOnlyDictionary<string, string> Args { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+    public string? Target { get; init; }
+    public IReadOnlyDictionary<string, string> Labels { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+    public bool Pull { get; init; }
+    public bool NoCache { get; init; }
+
+    public IReadOnlyList<string> ArgumentNames => Args.Keys
+        .OrderBy(name => name, StringComparer.Ordinal)
+        .ToList();
+
+    public WinContainers.Core.ImageBuildRequest ToImageBuildRequest(string tag) => new()
+    {
+        Tag = tag,
+        ContextPath = Context,
+        Dockerfile = Dockerfile,
+        BuildArgs = Args.Count == 0 ? null : new Dictionary<string, string>(Args, StringComparer.Ordinal),
+        Target = Target,
+        Labels = Labels.Count == 0 ? null : new Dictionary<string, string>(Labels, StringComparer.Ordinal),
+        NoCache = NoCache,
+        Pull = Pull
+    };
+}
+
 public sealed record ComposeServiceConfig
 {
     public required string Name { get; init; }
@@ -184,7 +239,8 @@ public sealed record ComposeServiceConfig
     public string? StopGracePeriod { get; init; }
     public string? StopSignal { get; init; }
     public ComposeDeployResources? DeployResources { get; init; }
-    public bool HasBuild { get; init; }
+    public ComposeBuildConfig? Build { get; init; }
+    public bool HasBuild => Build is not null;
 }
 
 /// <summary>
@@ -328,6 +384,9 @@ public sealed record ComposeServiceSummary(
     int VolumeCount)
 {
     public IReadOnlyList<string> Profiles { get; init; } = [];
+
+    /// <summary>Build Argument names only; values are protected and never part of public contracts.</summary>
+    public IReadOnlyList<string> BuildArgumentNames { get; init; } = [];
 }
 
 public sealed record ComposeReview(

@@ -167,7 +167,8 @@ internal static class ComposeReviewPlanner
                 environmentNames,
                 service.Volumes.Count)
             {
-                Profiles = service.Profiles.ToList()
+                Profiles = service.Profiles.ToList(),
+                BuildArgumentNames = service.Build?.ArgumentNames ?? []
             });
 
             if (service.Profiles.Count > 0)
@@ -179,6 +180,7 @@ internal static class ComposeReviewPlanner
                     $"Service is active for the selected profiles: {string.Join(", ", service.Profiles)}."));
             }
 
+            AddBuildRow(rows, desired, service, capabilities);
             AddImageRow(rows, desired, service, inventory);
             AddContainerNameRow(rows, desired, service, capabilities, inventory);
             AddPortsRow(rows, service, capabilities);
@@ -214,6 +216,18 @@ internal static class ComposeReviewPlanner
                      string.IsNullOrEmpty(row.Service)
                      || services.Any(service => string.Equals(service.Service, row.Service, StringComparison.Ordinal))))
         {
+            // Parser-level Supported build rows describe configuration only; the planner's build
+            // row adds live ImageBuild capability evidence for the same service.
+            if (!string.IsNullOrEmpty(diagnostic.Service)
+                && diagnostic.Setting == "build"
+                && diagnostic.Outcome == ComposeReviewOutcome.Supported
+                && desired.Services.TryGetValue(diagnostic.Service, out var diagnosticService)
+                && diagnosticService.Build is not null
+                && rows.Any(row => row.Service == diagnostic.Service && row.Setting == "build"))
+            {
+                continue;
+            }
+
             rows.Add(diagnostic with
             {
                 Message = ComposeRedaction.Redact(diagnostic.Message, desired)
@@ -299,6 +313,119 @@ internal static class ComposeReviewPlanner
             $"Runtime inventory inspected: {inventory.Containers.Count} container(s), {inventory.Volumes.Count} volume(s), {inventory.Networks.Count} network(s), {inventory.Images.Count} image(s)."));
     }
 
+    private static void AddBuildRow(
+        List<ComposeReviewRow> rows,
+        ComposeDesiredConfiguration desired,
+        ComposeServiceConfig service,
+        WslcCapabilities capabilities)
+    {
+        var build = service.Build;
+        if (build is null)
+            return;
+
+        // Parser diagnostics already recorded a Blocked build row (unsupported keys or invalid
+        // paths); review copies those rows rather than adding a duplicate capability row.
+        if (desired.ReviewRows.Any(row =>
+                row.Service == service.Name
+                && row.Setting == "build"
+                && row.Outcome == ComposeReviewOutcome.Blocked))
+        {
+            return;
+        }
+
+        var pathIssues = ValidateBuildPaths(service);
+        if (pathIssues.Count > 0)
+        {
+            foreach (var issue in pathIssues)
+            {
+                rows.Add(new ComposeReviewRow(
+                    service.Name,
+                    issue.Setting,
+                    ComposeReviewOutcome.Blocked,
+                    issue.Message));
+            }
+
+            rows.Add(new ComposeReviewRow(
+                service.Name,
+                "build",
+                ComposeReviewOutcome.Blocked,
+                "Service build configuration has invalid paths that must be resolved before apply."));
+            return;
+        }
+
+        if (!capabilities.Supports(WslcCapabilityNames.ImageBuild))
+        {
+            rows.Add(new ComposeReviewRow(
+                service.Name,
+                "build",
+                ComposeReviewOutcome.Blocked,
+                "Dockerfile builds require engine support for --file, --tag, --build-arg, --target, --label, --no-cache, and --pull; the installed wslc runtime does not report image_build support."));
+            return;
+        }
+
+        var image = string.IsNullOrWhiteSpace(service.Image)
+            ? ComposeResourceNaming.DefaultBuildImage(desired.ProjectName, service.Name)
+            : service.Image;
+        var message = $"Dockerfile build will produce image '{image}'.";
+        if (!string.IsNullOrWhiteSpace(build.Target))
+            message += $" Target stage: '{build.Target}'.";
+        var argumentNames = build.ArgumentNames;
+        if (argumentNames.Count > 0)
+            message += $" Build arguments configured: {string.Join(", ", argumentNames)}.";
+        message += " Engine image build capability is available.";
+        rows.Add(new ComposeReviewRow(
+            service.Name,
+            "build",
+            ComposeReviewOutcome.Supported,
+            message));
+    }
+
+    private static List<(string Setting, string Message)> ValidateBuildPaths(ComposeServiceConfig service)
+    {
+        var issues = new List<(string Setting, string Message)>();
+        var build = service.Build;
+        if (build is null)
+            return issues;
+
+        var tag = string.IsNullOrWhiteSpace(service.Image)
+            ? ComposeResourceNaming.DefaultBuildImage("compose-project", service.Name)
+            : service.Image;
+        string normalizedContext;
+        try
+        {
+            var normalized = ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
+            {
+                Tag = tag,
+                ContextPath = build.Context
+            });
+            normalizedContext = normalized.ContextPath;
+        }
+        catch (ImageBuildValidationException ex)
+        {
+            issues.Add(("build.context", ex.Message));
+            return issues;
+        }
+
+        if (!string.IsNullOrWhiteSpace(build.Dockerfile))
+        {
+            try
+            {
+                _ = ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
+                {
+                    Tag = tag,
+                    ContextPath = normalizedContext,
+                    Dockerfile = build.Dockerfile
+                });
+            }
+            catch (ImageBuildValidationException ex)
+            {
+                issues.Add(("build.dockerfile", ex.Message));
+            }
+        }
+
+        return issues;
+    }
+
     private static void AddImageRow(
         List<ComposeReviewRow> rows,
         ComposeDesiredConfiguration desired,
@@ -312,6 +439,16 @@ internal static class ComposeReviewPlanner
                 "image",
                 ComposeReviewOutcome.Blocked,
                 "Service declares no image."));
+            return;
+        }
+
+        if (service.Build is not null)
+        {
+            rows.Add(new ComposeReviewRow(
+                service.Name,
+                "image",
+                ComposeReviewOutcome.Supported,
+                $"Image '{service.Image}' will be built from the Dockerfile before apply."));
             return;
         }
 

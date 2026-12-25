@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <None Include="Compose\Fixtures\**\*.yml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Compose\Fixtures\Dockerfile" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

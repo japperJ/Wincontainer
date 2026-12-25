@@ -501,7 +501,7 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
           web:
             image: nginx:alpine
             container_name: alpha-web
-            build: .
+            privileged: true
             volumes:
               - data:/data
               - shared:/shared
@@ -510,7 +510,7 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
           proxy:
             image: nginx:alpine
             container_name: alpha-proxy
-            build: .
+            privileged: true
             networks:
               - shared_net
         networks:

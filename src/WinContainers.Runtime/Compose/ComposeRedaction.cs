@@ -26,6 +26,15 @@ public static class ComposeRedaction
                         secrets.Add(value);
                 }
 
+                if (service.Build is not null)
+                {
+                    foreach (var value in service.Build.Args.Values)
+                    {
+                        if (!string.IsNullOrEmpty(value))
+                            secrets.Add(value);
+                    }
+                }
+
                 foreach (var volume in service.Volumes)
                 {
                     if (volume.Source.Length >= 2)
