@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 using WinContainers.Runtime;
 using WinContainers.Runtime.Compose;
@@ -40,12 +41,13 @@ public sealed class AgentToolRegistry
     public AgentToolRegistry(
         IWslcDriver driver,
         ComposeFileSaver compose,
-        IComposeProjectService? composeProjectService)
+        IComposeProjectService? composeProjectService,
+        ImageBuildService? imageBuildService = null)
     {
         ArgumentNullException.ThrowIfNull(driver);
         ArgumentNullException.ThrowIfNull(compose);
 
-        _implementations = new ToolImplementations(driver, compose, composeProjectService);
+        _implementations = new ToolImplementations(driver, compose, composeProjectService, imageBuildService);
         var methods = typeof(ToolImplementations)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
 
@@ -86,7 +88,7 @@ public sealed class AgentToolRegistry
     /// <summary>Returns whether a tool call can materially affect the host or container state.</summary>
     public static bool RequiresConfirmation(string name, IReadOnlyDictionary<string, object?>? arguments)
     {
-        if (DestructiveToolNames.Contains(name) || name is "exec_command" or "deploy_compose_stack")
+        if (DestructiveToolNames.Contains(name) || name is "exec_command" or "deploy_compose_stack" or "build_image")
             return true;
 
         return name == "run_container"
@@ -134,6 +136,7 @@ public sealed class AgentToolRegistry
             "run_container" => $"Run container from image '{Get("image")}'",
             "exec_command" => $"Run command in container '{Get("id")}': {Get("command")}",
             "pull_image" => $"Pull image '{Get("image")}'",
+            "build_image" => BuildImagePreview(args),
             "remove_image" => $"Remove image '{Get("id")}'",
             "create_volume" => $"Create volume '{Get("name")}'",
             "remove_volume" => $"Remove volume '{Get("name")}'",
@@ -161,6 +164,64 @@ public sealed class AgentToolRegistry
         : value is IEnumerable values
             ? string.Join(",", values.Cast<object?>().Select(item => item?.ToString()))
             : value?.ToString() ?? string.Empty;
+
+    private static string BuildImagePreview(IReadOnlyDictionary<string, object?> args)
+    {
+        var tag = args.TryGetValue("tag", out var tagValue) ? tagValue?.ToString() : null;
+        var contextPath = args.TryGetValue("contextPath", out var contextValue) ? contextValue?.ToString() : null;
+        var preview = $"Build image '{tag}' from context '{contextPath}'";
+
+        if (args.TryGetValue("target", out var targetValue) && HasNonEmptyValue(targetValue))
+            preview += $" with target: {FormatPreviewScalar(targetValue)}";
+
+        if (args.TryGetValue("buildArgs", out var buildArgsValue))
+        {
+            var names = GetMapKeys(buildArgsValue);
+            if (names.Count > 0)
+                preview += $" with build arguments: {string.Join(", ", names)}";
+        }
+
+        return preview;
+    }
+
+    private static string FormatPreviewScalar(object? value) => value is string text
+        ? text
+        : value is null or IEnumerable
+            ? string.Empty
+            : value.ToString() ?? string.Empty;
+
+    private static IReadOnlyList<string> GetMapKeys(object? value)
+    {
+        if (value is null)
+            return [];
+
+        if (value is JsonElement element)
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+                return [];
+            return NormalizeKeys(element.EnumerateObject().Select(property => property.Name));
+        }
+
+        if (value is IDictionary dictionary)
+        {
+            return NormalizeKeys(dictionary.Keys.Cast<object?>().Select(key => key?.ToString()));
+        }
+
+        if (value is IEnumerable<KeyValuePair<string, object?>> objectPairs)
+            return NormalizeKeys(objectPairs.Select(pair => pair.Key));
+
+        if (value is IEnumerable<KeyValuePair<string, string>> stringPairs)
+            return NormalizeKeys(stringPairs.Select(pair => pair.Key));
+
+        return [];
+    }
+
+    private static IReadOnlyList<string> NormalizeKeys(IEnumerable<string?> keys) => keys
+        .Where(name => !string.IsNullOrWhiteSpace(name))
+        .Select(name => name!)
+        .Distinct(StringComparer.Ordinal)
+        .OrderBy(name => name, StringComparer.Ordinal)
+        .ToList();
 }
 
 /// <summary>
@@ -173,16 +234,25 @@ public sealed class ToolImplementations
     private readonly IWslcDriver _driver;
     private readonly ComposeFileSaver _compose;
     private readonly IComposeProjectService? _composeProjectService;
+    private readonly ImageBuildService _imageBuildService;
     private Func<ComposeReview, AgentStep, CancellationToken, Task<bool>>? _composeApprovalHandler;
+
+    private static readonly JsonSerializerOptions ImageBuildJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false
+    };
 
     public ToolImplementations(
         IWslcDriver driver,
         ComposeFileSaver compose,
-        IComposeProjectService? composeProjectService = null)
+        IComposeProjectService? composeProjectService = null,
+        ImageBuildService? imageBuildService = null)
     {
         _driver = driver;
         _compose = compose;
         _composeProjectService = composeProjectService;
+        _imageBuildService = imageBuildService ?? new ImageBuildService(driver);
     }
 
     internal void SetComposeApprovalHandler(
@@ -260,6 +330,33 @@ public sealed class ToolImplementations
     [Description("Pull an image from a registry.")]
     public async Task<string> pull_image([Description("Image name, e.g. 'nginx:latest'")] string image, CancellationToken ct)
         => await _driver.PullImageAsync(image, ct);
+
+    [Description("Build an image from a Dockerfile and local build context. Build Arguments values are protected and never returned; only argument names appear in confirmation previews. Returns a redacted structured result with success, tag, output, truncated, exitCode, and optional failureKind.")]
+    public async Task<string> build_image(
+        [Description("Tag for the built image, e.g. 'myapp:latest'")] string tag,
+        [Description("Existing fully qualified local directory path used as the build context")] string contextPath,
+        [Description("Optional Dockerfile path, relative to the build context")] string? dockerfile = null,
+        [Description("Optional Build Arguments map from argument name to value")] Dictionary<string, string>? buildArgs = null,
+        [Description("Optional multi-stage build target")] string? target = null,
+        [Description("Optional image labels map")] Dictionary<string, string>? labels = null,
+        [Description("Do not use the build cache")] bool noCache = false,
+        [Description("Always attempt to pull newer base images")] bool pull = false,
+        CancellationToken ct = default)
+    {
+        var request = new ImageBuildRequest
+        {
+            Tag = tag,
+            ContextPath = contextPath,
+            Dockerfile = dockerfile,
+            BuildArgs = buildArgs is null ? null : new Dictionary<string, string>(buildArgs, StringComparer.Ordinal),
+            Target = target,
+            Labels = labels is null ? null : new Dictionary<string, string>(labels, StringComparer.Ordinal),
+            NoCache = noCache,
+            Pull = pull
+        };
+        var result = await _imageBuildService.BuildAsync(request, ct);
+        return JsonSerializer.Serialize(result, ImageBuildJsonOptions);
+    }
 
     [Description("List all downloaded images.")]
     public async Task<string> list_images(CancellationToken ct) => await _driver.GetImagesAsync(ct);
