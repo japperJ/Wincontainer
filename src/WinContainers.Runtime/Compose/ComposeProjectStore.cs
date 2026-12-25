@@ -320,13 +320,15 @@ public sealed class ComposeProjectStore
                     Name = config.Name,
                     ProtectedValue = _protector.Protect(config.Content)
                 }).ToList(),
-            ReviewRows = desired.ReviewRows.Select(row => new RowDocument
-            {
-                Service = row.Service,
-                Setting = row.Setting,
-                Outcome = row.Outcome,
-                Message = row.Message
-            }).ToList()
+            ReviewRows = desired.ReviewRows
+                .Where(row => !ComposeBuildReview.IsRecomputableRow(row))
+                .Select(row => new RowDocument
+                {
+                    Service = row.Service,
+                    Setting = row.Setting,
+                    Outcome = row.Outcome,
+                    Message = row.Message
+                }).ToList()
         };
     }
 
@@ -541,7 +543,9 @@ public sealed class ComposeProjectStore
                 row.Service,
                 row.Setting,
                 row.Outcome,
-                row.Message)).ToList() ?? []
+                row.Message))
+                .Where(row => !ComposeBuildReview.IsRecomputableRow(row))
+                .ToList() ?? []
         };
 
         ComposeAppliedSnapshot? applied = null;

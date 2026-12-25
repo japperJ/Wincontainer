@@ -178,7 +178,7 @@ public sealed class AgentToolRegistry
         {
             var names = GetMapKeys(buildArgsValue);
             if (names.Count > 0)
-                preview += $" with build arguments: {string.Join(", ", names)}";
+                preview += $" with Build Arguments: {string.Join(", ", names)}";
         }
 
         return preview;
@@ -483,13 +483,17 @@ internal static class ComposeAgentResult
         "runtime_error", "blocked_configuration", "preflight_failed", "project_not_found",
         "invalid_token", "token_expired", "config_drift", "inventory_drift", "image_drift",
         "compose_unavailable", "invalid_request", "review_unavailable", "approval_required",
-        "compose_deployment_failed", "not_applied", "staging_cleanup_failed", "preflight_failed",
-        "build_failed", "policy_blocked", "timeout"
+        "compose_deployment_failed", "not_applied", "staging_cleanup_failed",
+        ImageBuildFailureKinds.BuildFailed,
+        ImageBuildFailureKinds.PolicyBlocked,
+        ImageBuildFailureKinds.Timeout
     };
 
     private static readonly IReadOnlySet<string> FailureKinds = new HashSet<string>(StringComparer.Ordinal)
     {
-        "build_failed", "policy_blocked", "timeout"
+        ImageBuildFailureKinds.BuildFailed,
+        ImageBuildFailureKinds.PolicyBlocked,
+        ImageBuildFailureKinds.Timeout
     };
 
     private static readonly IReadOnlySet<string> ServiceActions = new HashSet<string>(StringComparer.Ordinal)
@@ -602,7 +606,7 @@ internal static class ComposeAgentResult
         string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureReasons, "operation_failed");
 
     private static string? SafeFailureKind(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureKinds, "build_failed");
+        string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureKinds, ImageBuildFailureKinds.BuildFailed);
 
     private static string SafeValue(string? value, IReadOnlySet<string> allowed, string fallback) =>
         value is not null && allowed.Contains(value) ? value : fallback;

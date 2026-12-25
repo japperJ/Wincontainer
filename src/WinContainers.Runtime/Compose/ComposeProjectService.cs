@@ -2159,7 +2159,26 @@ public sealed class ComposeProjectService(
                     serviceOutcomes);
             }
 
-            identities[service.Name] = await driver.GetImageIdentityAsync(service.Image, ct);
+            var identity = await driver.GetImageIdentityAsync(service.Image, ct);
+            if (identity.HasError)
+            {
+                var message = ComposeRedaction.Redact(
+                    $"Image identity for built image '{service.Image}' could not be resolved: {identity.Error}",
+                    desired);
+                serviceOutcomes.Add(new ComposeServiceOutcome(
+                    service.Name,
+                    "build",
+                    "failed",
+                    null,
+                    message));
+                AddNotCreatedOutcomes(
+                    desired,
+                    serviceOutcomes,
+                    "Service was not created because an earlier built image identity could not be resolved.");
+                return FailRuntime(project, ComposeOperation.Up, message, [], serviceOutcomes);
+            }
+
+            identities[service.Name] = identity;
         }
 
         return null;

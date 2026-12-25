@@ -794,7 +794,7 @@ public static class ComposeFileParser
                     ParseEnvironment(serviceName, pair.Value, explicitEnvironment, context);
                     break;
                 case "build":
-                    build = ParseBuild(projectName, serviceName, pair.Value, diagnostics, context);
+                    build = ParseBuild(serviceName, pair.Value, diagnostics, context);
                     break;
                 case "profiles":
                     profiles = ParseProfiles(serviceName, pair.Value);
@@ -928,25 +928,6 @@ public static class ComposeFileParser
             image = ComposeResourceNaming.DefaultBuildImage(projectName, serviceName);
         if (string.IsNullOrWhiteSpace(image))
             throw new ComposeParseException($"Service '{serviceName}' must declare an 'image'.");
-
-        if (build is not null
-            && !diagnostics.Any(row =>
-                row.Service == serviceName
-                && row.Setting == "build"
-                && row.Outcome == ComposeReviewOutcome.Blocked))
-        {
-            var message = $"Dockerfile build will produce image '{image}'.";
-            if (!string.IsNullOrWhiteSpace(build.Target))
-                message += $" Target stage: '{build.Target}'.";
-            var argumentNames = build.ArgumentNames;
-            if (argumentNames.Count > 0)
-                message += $" Build arguments configured: {string.Join(", ", argumentNames)}.";
-            diagnostics.Add(new ComposeReviewRow(
-                serviceName,
-                "build",
-                ComposeReviewOutcome.Supported,
-                message));
-        }
 
         return new ComposeServiceConfig
         {
@@ -1640,7 +1621,6 @@ public static class ComposeFileParser
     }
 
     private static ComposeBuildConfig ParseBuild(
-        string projectName,
         string serviceName,
         object? node,
         List<ComposeReviewRow> diagnostics,
@@ -1653,13 +1633,6 @@ public static class ComposeFileParser
         string? target = null;
         var pull = false;
         var noCache = false;
-        var blocked = false;
-
-        void Block(string setting, string message)
-        {
-            blocked = true;
-            diagnostics.Add(new ComposeReviewRow(serviceName, setting, ComposeReviewOutcome.Blocked, message));
-        }
 
         if (node is string scalar)
         {
@@ -1699,9 +1672,11 @@ public static class ComposeFileParser
                         noCache = pair.Value is not null && ParseBoolean(pair.Value, $"Service '{serviceName}' build no_cache");
                         break;
                     default:
-                        Block(
+                        diagnostics.Add(new ComposeReviewRow(
+                            serviceName,
                             $"build.{pair.Key}",
-                            $"Build setting '{pair.Key}' is not supported yet and must be removed before apply.");
+                            ComposeReviewOutcome.Blocked,
+                            $"Build setting '{pair.Key}' is not supported yet and must be removed before apply."));
                         break;
                 }
             }
@@ -1711,78 +1686,15 @@ public static class ComposeFileParser
             throw new ComposeParseException($"Service '{serviceName}' build must be a string or mapping.");
         }
 
-        var validationTag = ComposeResourceNaming.DefaultBuildImage(projectName, serviceName);
-        var resolvedContext = TryResolveBuildContext(rawContext, context, out var contextError);
-        var contextValueForModel = resolvedContext ?? rawContext;
-        string? dockerfileForModel = rawDockerfile;
-        var contextValid = false;
-
-        if (resolvedContext is null)
-        {
-            Block("build.context", contextError ?? "The build context path is not valid.");
-        }
-        else
-        {
-            try
-            {
-                var normalizedContext = ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
-                {
-                    Tag = validationTag,
-                    ContextPath = resolvedContext
-                });
-                contextValueForModel = normalizedContext.ContextPath;
-                contextValid = true;
-            }
-            catch (ImageBuildValidationException ex)
-            {
-                Block("build.context", ex.Message);
-                contextValueForModel = resolvedContext;
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(rawDockerfile))
-        {
-            if (contextValid)
-            {
-                try
-                {
-                    var normalized = ImageBuildService.ValidateAndNormalize(new ImageBuildRequest
-                    {
-                        Tag = validationTag,
-                        ContextPath = contextValueForModel,
-                        Dockerfile = rawDockerfile
-                    });
-                    dockerfileForModel = normalized.Dockerfile;
-                }
-                catch (ImageBuildValidationException ex)
-                {
-                    Block("build.dockerfile", ex.Message);
-                    dockerfileForModel = TryResolveDockerfile(rawDockerfile, contextValueForModel);
-                }
-            }
-            else
-            {
-                dockerfileForModel = TryResolveDockerfile(rawDockerfile, contextValueForModel);
-            }
-        }
-        else
-        {
-            dockerfileForModel = null;
-        }
-
-        if (blocked)
-        {
-            diagnostics.Add(new ComposeReviewRow(
-                serviceName,
-                "build",
-                ComposeReviewOutcome.Blocked,
-                "Service build configuration has unsupported settings or invalid paths that must be resolved before apply."));
-        }
+        var pathValidation = ImageBuildService.ResolveBuildPaths(
+            rawContext,
+            rawDockerfile,
+            context.ProjectDirectory);
 
         return new ComposeBuildConfig
         {
-            Context = contextValueForModel,
-            Dockerfile = dockerfileForModel,
+            Context = pathValidation.ContextPath,
+            Dockerfile = pathValidation.Dockerfile,
             Args = args,
             Target = target,
             Labels = labels,
@@ -1844,52 +1756,6 @@ public static class ComposeFileParser
         }
 
         throw new ComposeParseException($"Service '{serviceName}' build args must be a mapping or list.");
-    }
-
-    private static string? TryResolveBuildContext(string rawContext, ParseContext context, out string? error)
-    {
-        if (string.IsNullOrWhiteSpace(rawContext))
-        {
-            error = "A build context path is required.";
-            return null;
-        }
-
-        if (Path.IsPathFullyQualified(rawContext))
-        {
-            error = null;
-            return rawContext;
-        }
-
-        if (string.IsNullOrWhiteSpace(context.ProjectDirectory))
-        {
-            error = "The relative build context cannot be resolved because no Compose project directory is known.";
-            return null;
-        }
-
-        try
-        {
-            error = null;
-            return Path.GetFullPath(rawContext, context.ProjectDirectory);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            error = "The build context path is not a valid filesystem path.";
-            return null;
-        }
-    }
-
-    private static string? TryResolveDockerfile(string rawDockerfile, string resolvedContext)
-    {
-        try
-        {
-            return Path.IsPathFullyQualified(rawDockerfile)
-                ? Path.GetFullPath(rawDockerfile)
-                : Path.GetFullPath(rawDockerfile, resolvedContext);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return rawDockerfile;
-        }
     }
 
     private static List<string> ParseProfiles(string serviceName, object? node)

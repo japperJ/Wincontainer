@@ -45,16 +45,16 @@ public sealed class MaskedMultilineInput
 
         var oldDisplayed = sender.Text ?? string.Empty;
         var proposed = args.NewText ?? string.Empty;
-        _actualText = ImageBuildForm.ApplyMaskedSelectionEdit(
+        var edited = ImageBuildForm.ApplyMaskedSelectionEdit(
             _actualText,
             sender.SelectionStart,
             sender.SelectionLength,
             oldDisplayed,
             proposed);
+        _actualText = edited.ActualText;
 
         var masked = ImageBuildForm.MaskBuildArguments(_actualText);
-        var insertedLength = Math.Max(0, proposed.Length - Math.Max(0, oldDisplayed.Length - sender.SelectionLength));
-        var caret = Math.Clamp(sender.SelectionStart + insertedLength, 0, masked.Length);
+        var caret = Math.Clamp(edited.CaretIndex, 0, masked.Length);
 
         _updating = true;
         try

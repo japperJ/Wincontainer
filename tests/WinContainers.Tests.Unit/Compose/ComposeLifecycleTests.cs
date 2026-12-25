@@ -599,6 +599,53 @@ public sealed class ComposeLifecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplyUp_BuiltImageIdentityLookupFailure_AbortsHonestlyWithoutMutationOrRecreate()
+    {
+        var harness = new Harness(_directory);
+        const string buildSecret = "identity-secret-token";
+        const string yaml = """
+            name: buildidentityfail
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    TOKEN: "identity-secret-token"
+                container_name: buildidentityfail-web
+            """;
+        var composePath = CreateBuildProject(yaml);
+        harness.Driver.ImageIdentities["buildidentityfail-web"] = "sha256:identity-v1";
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: composePath));
+        var firstUp = await harness.Service.ApplyAsync("buildidentityfail", ComposeOperation.Up, imported.Review.ReviewToken);
+        firstUp.Success.Should().BeTrue(firstUp.Message);
+        harness.Store.Get("buildidentityfail")!.Applied!.Services["web"].ImageIdentity.Should().Be("sha256:identity-v1");
+
+        harness.Driver.ClearCalls();
+        harness.Driver.BuildHandler = _ =>
+        {
+            harness.Driver.ImageIdentities["buildidentityfail-web"] = "sha256:identity-v2";
+            harness.Driver.ImageIdentityErrors["buildidentityfail-web"] =
+                $"wslc error (1): inspect failed with TOKEN={buildSecret}";
+            return Task.FromResult(new ImageBuildExecutionResult(0, "built v2", string.Empty, false));
+        };
+        var review = await harness.Service.ReviewAsync("buildidentityfail");
+        var failed = await harness.Service.ApplyAsync("buildidentityfail", ComposeOperation.Up, review!.ReviewToken);
+
+        failed.Success.Should().BeFalse();
+        failed.FailureReason.Should().Be("runtime_error");
+        failed.Message.Should().Contain("identity").And.NotContain(buildSecret);
+        var failedService = failed.Services.Should().ContainSingle(entry => entry.Service == "web").Subject;
+        failedService.Action.Should().Be("build");
+        failedService.Status.Should().Be("failed");
+        failedService.Error.Should().Contain("identity").And.NotContain(buildSecret);
+        JsonSerializer.Serialize(failed).Should().NotContain(buildSecret);
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Driver.RemovedContainers.Should().BeEmpty();
+        harness.Driver.RunSpecs.Should().BeEmpty();
+        harness.Store.Get("buildidentityfail")!.Applied!.Services["web"].ImageIdentity.Should().Be("sha256:identity-v1");
+    }
+
+    [Fact]
     public async Task PlanExceedingInstanceCapIsRejectedCleanly()
     {
         var harness = new Harness(_directory);
@@ -1254,6 +1301,7 @@ public sealed class ComposeLifecycleTests : IDisposable
         public List<string> StoppedContainers { get; } = [];
         public List<string> RestartedContainers { get; } = [];
         public Dictionary<string, string> ImageIdentities { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> ImageIdentityErrors { get; } = new(StringComparer.Ordinal);
         public string? RunError { get; set; }
         public string? RunErrorForContainerName { get; set; }
         public Func<ContainerRunSpec, Task>? BeforeRun { get; set; }
@@ -1408,6 +1456,8 @@ public sealed class ComposeLifecycleTests : IDisposable
         public Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct)
         {
             AllCalls.Add("identity");
+            if (ImageIdentityErrors.TryGetValue(image, out var error))
+                return Task.FromResult(new ImageIdentityEvidence(image, Error: error));
             var identity = ImageIdentities.TryGetValue(image, out var configured)
                 ? configured
                 : $"sha256:{image}";

@@ -14,6 +14,7 @@ public sealed class ImageBuildAppSourceTests
     private static string ServiceContract() => AppSource.Read("Services/IWslcServiceClient.cs");
     private static string ServiceClient() => AppSource.Read("Services/WslcServiceClient.cs");
     private static string MaskedInput() => AppSource.Read("Services/MaskedMultilineInput.cs");
+    private static string DialogPresenter() => AppSource.Read("Services/ImageBuildDialogPresenter.cs");
 
     private static string ExtractMember(string source, string startMarker, string endMarker)
     {
@@ -62,7 +63,51 @@ public sealed class ImageBuildAppSourceTests
 
         masked.Should().Contain("ImageBuildForm.MaskBuildArguments");
         masked.Should().Contain("ImageBuildForm.ApplyMaskedSelectionEdit");
+        masked.Should().Contain("edited.CaretIndex");
+        masked.Should().NotContain("insertedLength");
         masked.Should().Contain("BeforeTextChanging");
+    }
+
+    [Theory]
+    [InlineData("contextBox", "Build Context")]
+    [InlineData("browseButton", "Browse for build context folder")]
+    [InlineData("dockerfileBox", "Dockerfile path")]
+    [InlineData("tagBox", "Image tag")]
+    [InlineData("buildArgumentsBox", "Build Arguments")]
+    [InlineData("targetBox", "Target")]
+    [InlineData("labelsBox", "Labels")]
+    [InlineData("noCacheCheckBox", "No cache")]
+    [InlineData("pullCheckBox", "Pull base image")]
+    [InlineData("outputBox", "Build output")]
+    public void ImagesPage_BuildDialog_ShouldNameEveryInteractiveControl(string control, string accessibleName)
+    {
+        var code = ImagesPageCode();
+
+        code.Should().Contain($"AutomationProperties.SetName({control}, \"{accessibleName}\")");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_ShouldKeepWorkflowAndDisplayPolicyOutOfCodeBehind()
+    {
+        var page = ImagesPageCode();
+        var presenter = DialogPresenter();
+
+        page.Should().NotContain("ImageBuildForm.Parse");
+        page.Should().NotContain("FormatDialogErrorTitle");
+        page.Should().NotContain("FormatDialogOutput");
+        page.Should().NotContain("HttpStatusCode");
+        page.Should().NotContain("catch (ImageBuildApiException");
+        page.Should().NotContain("ShowStatus(");
+        page.Should().Contain("new ImageBuildDialogPresenter(_viewModel.BuildImageAsync)");
+
+        presenter.Should().Contain("ImageBuildForm.Parse(input)");
+        presenter.Should().Contain("ImageBuildPresentation.FormatDialogOutput(result)");
+        presenter.Should().Contain("ImageBuildPresentation.FormatDialogErrorTitle(result.FailureKind)");
+        presenter.Should().Contain("catch (ImageBuildApiException ex)");
+        presenter.Should().Contain("HttpStatusCode.BadRequest");
+        presenter.Should().Contain("ImageBuildFailureKinds.Describe(ex.FailureKind)");
+        presenter.Should().Contain("IsBuilding = true");
+        presenter.Should().NotContain("Microsoft.UI.Xaml");
     }
 
     [Fact]
@@ -80,7 +125,10 @@ public sealed class ImageBuildAppSourceTests
         code.Should().Contain("Visibility.Visible");
         code.Should().Contain("dialog.PrimaryButtonClick");
         code.Should().Contain("args.Cancel = true");
-        code.Should().Contain("isBuilding");
+        code.Should().Contain("presenter.IsBuilding");
+        var presenter = DialogPresenter();
+        presenter.Should().Contain("IsBuilding");
+        presenter.Should().Contain("ProgressText = $\"Building image {request.Tag}...\"");
     }
 
     [Fact]
@@ -89,10 +137,9 @@ public sealed class ImageBuildAppSourceTests
         var code = ImagesPageCode();
         var method = ExtractMember(code, "ShowBuildFromDockerfileDialogAsync", "private async void RefreshImages_Click");
 
-        var clearIndex = method.IndexOf("buildArgumentsInput.Clear();", StringComparison.Ordinal);
+        var clearIndex = method.IndexOf("buildArgumentsInput.Clear()", StringComparison.Ordinal);
         clearIndex.Should().BeGreaterThanOrEqualTo(0);
-        method.IndexOf("_viewModel.BuildImageAsync(", StringComparison.Ordinal)
-            .Should().BeGreaterThan(clearIndex);
+        method.Should().Contain("await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());");
         method.Should().Contain("BuildArguments: buildArgumentsInput.ActualText");
         method.Should().NotContain("ApplicationData.Current");
     }
@@ -131,7 +178,7 @@ public sealed class ImageBuildAppSourceTests
         var method = ExtractMember(source, "public async Task<ImageBuildResult> BuildImageAsync", "public async Task LoadInspectAsync");
 
         method.Should().Contain("_serviceClient.BuildImageAsync(request)");
-        method.Should().Contain("ImageBuildForm.FormatOutputPaneSummary");
+        method.Should().Contain("ImageBuildPresentation.FormatOutputPaneSummary");
         method.Should().Contain("await LoadImagesAsync()");
         method.Should().Contain("ex.FailureKind");
         method.Should().NotContain("result.Output");

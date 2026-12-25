@@ -57,22 +57,7 @@ public static class ComposeConfigurationHasher
                         mode = config.Mode
                     }),
                     hasBuild = pair.Value.HasBuild,
-                    build = pair.Value.Build is { } buildConfig
-                        ? new
-                        {
-                            context = buildConfig.Context,
-                            dockerfile = buildConfig.Dockerfile,
-                            args = buildConfig.Args
-                                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                                .Select(entry => new { name = entry.Key, value = entry.Value }),
-                            target = buildConfig.Target,
-                            labels = buildConfig.Labels
-                                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                                .Select(entry => new { name = entry.Key, value = entry.Value }),
-                            pull = buildConfig.Pull,
-                            noCache = buildConfig.NoCache
-                        }
-                        : null,
+                    build = CanonicalBuild(pair.Value.Build),
                     dependsOn = pair.Value.DependsOn
                         .OrderBy(entry => entry.Key, StringComparer.Ordinal)
                         .Select(entry => new { service = entry.Key, condition = entry.Value }),
@@ -226,25 +211,31 @@ public static class ComposeConfigurationHasher
             stopSignal = service.StopSignal,
             deployResources = service.DeployResources,
             hasBuild = service.HasBuild,
-            build = service.Build is { } buildConfig
-                ? new
-                {
-                    context = buildConfig.Context,
-                    dockerfile = buildConfig.Dockerfile,
-                    args = buildConfig.Args
-                        .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                        .Select(entry => new { name = entry.Key, value = entry.Value }),
-                    target = buildConfig.Target,
-                    labels = buildConfig.Labels
-                        .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                        .Select(entry => new { name = entry.Key, value = entry.Value }),
-                    pull = buildConfig.Pull,
-                    noCache = buildConfig.NoCache
-                }
-                : null
+            build = CanonicalBuild(service.Build)
         };
 
         return Hash(canonical);
+    }
+
+    private static object? CanonicalBuild(ComposeBuildConfig? build)
+    {
+        if (build is null)
+            return null;
+
+        return new
+        {
+            context = build.Context,
+            dockerfile = build.Dockerfile,
+            args = build.Args
+                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry => new { name = entry.Key, value = entry.Value }),
+            target = build.Target,
+            labels = build.Labels
+                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry => new { name = entry.Key, value = entry.Value }),
+            pull = build.Pull,
+            noCache = build.NoCache
+        };
     }
 
     private static IReadOnlyList<ServiceNetworkFingerprint> BuildServiceNetworks(
