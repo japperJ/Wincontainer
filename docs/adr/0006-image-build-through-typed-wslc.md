@@ -78,8 +78,14 @@ HTTP 403 `{ error, failureKind: "policy_blocked" }`; executed builds return HTTP
 accepts the same parameters, adds no human elicitation (matching other
 non-destructive image operations), and returns the same redacted structured result
 JSON. The In-App Assistant `build_image` tool requires confirmation like
-`exec_command`, shows only the tag, Build Context path, optional target, and argument
-names in its preview, and returns the same redacted structured result.
+`exec_command` and is not classified as a destructive removal. That confirmation is
+gated by the assistant's **Require confirmation for destructive actions** setting
+(`ConfirmDestructiveActions`, default on), exactly like `exec_command`: with the
+setting on, the agent prompts before running the build, and with it off `build_image`
+runs without a prompt. Unlike `deploy_compose_stack`, which always uses its own
+explicit approval on the redacted Compatibility Review, `build_image` has no
+always-on approval path. Its preview shows only the tag, Build Context path, optional
+target, and Build Arguments names, and it returns the same redacted structured result.
 
 ## Considered options
 
@@ -88,6 +94,9 @@ names in its preview, and returns the same redacted structured result.
   a new stream contract.
 - Expose `--secret` and `--output`: rejected for now; they need their own
   secret-staging and export contracts.
+- Make `build_image` confirmation always-on like `deploy_compose_stack`: rejected
+  because the agreed behavior is `exec_command` parity, where the user's confirmation
+  setting governs prompting; the default setting still prompts before builds.
 - Pre-read the WSL registry allow-list policy from HKLM: rejected because the
   engine already enforces it across CLI/SDK versions and error-text
   classification is testable without registry privileges.

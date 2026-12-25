@@ -119,6 +119,21 @@ public sealed class BuildImageAgentToolTests
     }
 
     [Fact]
+    public async Task BuildImage_ShouldFollowExecCommandConfirmationGating_WhenConfirmDestructiveActionsDisabled()
+    {
+        using var harness = new Harness(confirmDestructiveActions: false, confirm: _ => false);
+        harness.Client.EnqueueToolCall("call-1", "build_image", BuildArguments(harness));
+        harness.Client.EnqueueText("Built the image.");
+
+        await harness.Agent.RunTurnAsync([], "Build the image.", CancellationToken.None);
+
+        harness.Observer.ConfirmationRequests.Should().BeEmpty();
+        var step = harness.Observer.FinishedSteps.Should().ContainSingle(step => step.Name == "build_image").Subject;
+        step.Success.Should().BeTrue();
+        harness.Driver.ImageBuildRequests.Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task BuildImage_ShouldReturnRedactedStructuredSuccessResult()
     {
         using var harness = new Harness(
@@ -267,7 +282,8 @@ public sealed class BuildImageAgentToolTests
 
         public Harness(
             Func<AgentStep, bool>? confirm = null,
-            Func<ImageBuildRequest, CancellationToken, Task<ImageBuildExecutionResult>>? onBuild = null)
+            Func<ImageBuildRequest, CancellationToken, Task<ImageBuildExecutionResult>>? onBuild = null,
+            bool confirmDestructiveActions = true)
         {
             _root = Path.Combine(Path.GetTempPath(), "wincontainer-ai-build-" + Guid.NewGuid().ToString("N"));
             ContextPath = Path.Combine(_root, "context");
@@ -287,7 +303,7 @@ public sealed class BuildImageAgentToolTests
                 Registry,
                 Observer,
                 _ => Task.FromResult("snapshot"),
-                confirmDestructiveActions: true,
+                confirmDestructiveActions,
                 retryDelaySeconds: 0);
         }
 

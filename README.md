@@ -691,12 +691,12 @@ WinContainers includes a built-in AI assistant that manages containers, images, 
 - Answer questions about your containers, images, volumes, and networks.
 - Start, stop, and remove containers on request. To restart a container, it stops and starts it.
 - Pull, build, and remove images, create and remove volumes and networks.
-- Build images from a Dockerfile; confirmation shows the tag, Build Context path, optional target, and Build Arguments names only, and Build Arguments values are never returned or shown.
+- Build images from a Dockerfile; when confirmation is on, the prompt shows the tag, Build Context path, optional target, and Build Arguments names only, and Build Arguments values are never returned or shown.
 - Run commands inside a running container.
 - Generate `docker-compose` files for multi-service setups and save them under `Documents\WinContainers\compose` when asked.
 - Review and deploy Compose Projects through `deploy_compose_stack` with an explicit redacted Compatibility Review approval before any mutation.
 - Show each tool action as a step card with the exact command it ran.
-- Ask for confirmation before destructive actions (removing containers, images, volumes, or networks) and before building an image.
+- When **Require confirmation for destructive actions** is on (the default), ask for confirmation before destructive actions (removing containers, images, volumes, or networks), before running a command in a container, and before building an image. `build_image` follows the same setting as `exec_command`; `deploy_compose_stack` always requires explicit approval on its redacted Compatibility Review.
 - Use the same WSLC runtime as the main application and MCP server.
 
 ### Providers
