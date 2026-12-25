@@ -1,5 +1,4 @@
 using Microsoft.UI.Xaml.Controls;
-using WinContainers.Core;
 
 namespace WinContainers_App.Services;
 
@@ -45,7 +44,7 @@ public sealed class MaskedMultilineInput
 
         var oldDisplayed = sender.Text ?? string.Empty;
         var proposed = args.NewText ?? string.Empty;
-        var edited = ImageBuildForm.ApplyMaskedSelectionEdit(
+        var edited = MaskedInputEditor.ApplyMaskedSelectionEdit(
             _actualText,
             sender.SelectionStart,
             sender.SelectionLength,
@@ -53,7 +52,7 @@ public sealed class MaskedMultilineInput
             proposed);
         _actualText = edited.ActualText;
 
-        var masked = ImageBuildForm.MaskBuildArguments(_actualText);
+        var masked = MaskedInputEditor.MaskBuildArguments(_actualText);
         var caret = Math.Clamp(edited.CaretIndex, 0, masked.Length);
 
         _updating = true;

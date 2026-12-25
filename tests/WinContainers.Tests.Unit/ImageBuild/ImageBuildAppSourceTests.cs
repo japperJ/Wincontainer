@@ -6,7 +6,8 @@ namespace WinContainers.Tests.Unit.ImageBuild;
 /// Source-contract tests for the Images page Build from Dockerfile action and dialog. The dialog
 /// markup and bindings live in <c>Pages/ImageBuildDialog.xaml</c>, the page code-behind only opens
 /// it, and display state mapping lives in the UI-agnostic <c>ImageBuildDialogState</c> adapter.
-/// Pure parsing/validation/formatting behavior is covered by ImageBuildFormTests.
+/// Pure parsing/validation is covered by ImageBuildFormTests; UI presentation and masked editor
+/// behavior are covered by ImageBuildPresentationTests and MaskedInputEditorTests.
 /// </summary>
 public sealed class ImageBuildAppSourceTests
 {
@@ -125,8 +126,9 @@ public sealed class ImageBuildAppSourceTests
         code.Should().Contain("State.DismissStatus();");
         code.Should().Contain("new MaskedMultilineInput(BuildArgumentsBox)");
 
-        masked.Should().Contain("ImageBuildForm.MaskBuildArguments");
-        masked.Should().Contain("ImageBuildForm.ApplyMaskedSelectionEdit");
+        masked.Should().Contain("MaskedInputEditor.MaskBuildArguments");
+        masked.Should().Contain("MaskedInputEditor.ApplyMaskedSelectionEdit");
+        masked.Should().NotContain("ImageBuildForm.");
         masked.Should().Contain("edited.CaretIndex");
         masked.Should().NotContain("insertedLength");
         masked.Should().Contain("BeforeTextChanging");
@@ -210,7 +212,7 @@ public sealed class ImageBuildAppSourceTests
         presenter.Should().Contain("ImageBuildPresentation.FormatDialogErrorTitle(result.FailureKind)");
         presenter.Should().Contain("catch (ImageBuildApiException ex)");
         presenter.Should().Contain("HttpStatusCode.BadRequest");
-        presenter.Should().Contain("ImageBuildFailureKinds.Describe(exception.FailureKind)");
+        presenter.Should().Contain("ImageBuildPresentation.DescribeFailure(exception.FailureKind)");
         presenter.Should().Contain("IsBuilding = true");
         presenter.Should().NotContain("Microsoft.UI.Xaml");
     }

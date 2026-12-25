@@ -78,8 +78,6 @@ public static class ImageBuildFailureGuidance
         + "WSLContainerRegistryAllowlist or use an allowlisted base image.";
     public static readonly string Timeout =
         $"The image build timed out after {TimeoutMinutes} minutes and was stopped.";
-    public static readonly string TimeoutDialog = Timeout + " Partial output is shown below.";
-    public const string OutputTruncatedNotice = "(output truncated to the last 256 KiB)";
 }
 
 public static class ImageBuildFailureKinds
@@ -108,36 +106,4 @@ public static class ImageBuildFailureKinds
         failureKind = null;
         return false;
     }
-
-    /// <summary>
-    /// Single descriptor for failure-kind wording so Runtime, UI, and output formatting agree.
-    /// </summary>
-    public static ImageBuildFailureDescriptor Describe(string? failureKind) => failureKind switch
-    {
-        PolicyBlocked => new ImageBuildFailureDescriptor(
-            DialogTitle: "Blocked by policy",
-            SummaryPrefix: "Image build blocked by policy",
-            Guidance: ImageBuildFailureGuidance.PolicyBlocked),
-        Timeout => new ImageBuildFailureDescriptor(
-            DialogTitle: "Build timed out",
-            SummaryPrefix: "Image build timed out",
-            Guidance: ImageBuildFailureGuidance.TimeoutDialog),
-        _ => new ImageBuildFailureDescriptor(
-            DialogTitle: "Build failed",
-            SummaryPrefix: "Image build failed",
-            Guidance: string.Empty,
-            UseExitCodeMessage: true)
-    };
-}
-
-public sealed record ImageBuildFailureDescriptor(
-    string DialogTitle,
-    string SummaryPrefix,
-    string Guidance,
-    bool UseExitCodeMessage = false)
-{
-    public string FormatDialogMessage(int exitCode) =>
-        UseExitCodeMessage
-            ? $"The image build failed with exit code {exitCode}. See the output below for details."
-            : Guidance;
 }
