@@ -263,7 +263,7 @@ public sealed partial class ImagesPage : Page
         var contextBox = new TextBox
         {
             Header = "Build Context",
-            PlaceholderText = "Choose a build context folder...",
+            PlaceholderText = "Choose a Build Context...",
             IsReadOnly = true
         };
         AutomationProperties.SetName(contextBox, "Build Context");
@@ -273,7 +273,7 @@ public sealed partial class ImagesPage : Page
             Content = "Browse...",
             VerticalAlignment = VerticalAlignment.Bottom
         };
-        AutomationProperties.SetName(browseButton, "Browse for build context folder");
+        AutomationProperties.SetName(browseButton, "Browse for Build Context");
 
         var contextGrid = new Grid { ColumnSpacing = 8 };
         contextGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -285,7 +285,7 @@ public sealed partial class ImagesPage : Page
         var dockerfileBox = new TextBox
         {
             Header = "Dockerfile path (optional)",
-            PlaceholderText = "Dockerfile (relative to build context)"
+            PlaceholderText = "Dockerfile (relative to Build Context)"
         };
         AutomationProperties.SetName(dockerfileBox, "Dockerfile path");
 
@@ -307,10 +307,11 @@ public sealed partial class ImagesPage : Page
         };
         AutomationProperties.SetName(buildArgumentsBox, "Build Arguments");
         var buildArgumentsInput = new MaskedMultilineInput(buildArgumentsBox);
+        var secondaryTextStyle = (Style)Resources["SecondaryTextBlockStyle"];
         var buildArgumentsHint = new TextBlock
         {
             Text = "Values are masked and cleared after the build is submitted.",
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            Style = secondaryTextStyle,
             TextWrapping = TextWrapping.Wrap
         };
 
@@ -355,7 +356,7 @@ public sealed partial class ImagesPage : Page
         var progressText = new TextBlock
         {
             Visibility = Visibility.Collapsed,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            Style = secondaryTextStyle
         };
 
         var outputBox = new TextBox
@@ -418,7 +419,9 @@ public sealed partial class ImagesPage : Page
             pullCheckBox
         };
 
-        var presenter = new ImageBuildDialogPresenter(_viewModel.BuildImageAsync);
+        var presenter = new ImageBuildDialogPresenter(
+            _viewModel.BuildImageAsync,
+            App.Services.GetRequiredService<ILogger<ImageBuildDialogPresenter>>());
 
         void ApplyState()
         {

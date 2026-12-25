@@ -110,9 +110,9 @@ public sealed class ImageBuildService
             foreach (var pair in request.BuildArgs)
             {
                 if (string.IsNullOrWhiteSpace(pair.Key))
-                    throw new ImageBuildValidationException("Build argument names must not be blank.");
+                    throw new ImageBuildValidationException("Build Argument names must not be blank.");
                 if (pair.Key.Contains('=', StringComparison.Ordinal))
-                    throw new ImageBuildValidationException("Build argument names must not contain '='.");
+                    throw new ImageBuildValidationException("Build Argument names must not contain '='.");
             }
         }
 
@@ -124,7 +124,7 @@ public sealed class ImageBuildService
     }
 
     /// <summary>
-    /// Resolves a Compose build context (relative to <paramref name="projectDirectory"/> when
+    /// Resolves a Compose Build Context (relative to <paramref name="projectDirectory"/> when
     /// known) and optional Dockerfile with the same rules as <see cref="ValidateAndNormalize"/>,
     /// returning best-effort normalized model paths plus any path diagnostics instead of throwing.
     /// </summary>
@@ -171,12 +171,12 @@ public sealed class ImageBuildService
         bool allowProjectRelativeContext)
     {
         if (string.IsNullOrWhiteSpace(rawContext))
-            return (rawContext ?? string.Empty, "A build context path is required.");
+            return (rawContext ?? string.Empty, "A Build Context path is required.");
 
         var validationError = ValidatePath(
             rawContext,
-            "The build context cannot be '-' because stdin builds are not supported.",
-            "build context path");
+            "The Build Context cannot be '-' because stdin builds are not supported.",
+            "Build Context path");
         if (validationError is not null)
             return (rawContext, validationError);
 
@@ -187,12 +187,12 @@ public sealed class ImageBuildService
         }
         else if (!allowProjectRelativeContext)
         {
-            return (rawContext, "The build context path must be a fully qualified directory path.");
+            return (rawContext, "The Build Context path must be a fully qualified directory path.");
         }
         else if (string.IsNullOrWhiteSpace(projectDirectory))
         {
             return (rawContext,
-                "The relative build context cannot be resolved because no Compose project directory is known.");
+                "The relative Build Context cannot be resolved because no Compose project directory is known.");
         }
         else
         {
@@ -202,13 +202,13 @@ public sealed class ImageBuildService
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
-                return (rawContext, "The build context path is not a valid filesystem path.");
+                return (rawContext, "The Build Context path is not a valid filesystem path.");
             }
 
             var candidateError = ValidatePath(
                 candidate,
-                "The build context cannot be '-' because stdin builds are not supported.",
-                "build context path");
+                "The Build Context cannot be '-' because stdin builds are not supported.",
+                "Build Context path");
             if (candidateError is not null)
                 return (candidate, candidateError);
         }
@@ -220,11 +220,11 @@ public sealed class ImageBuildService
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            return (candidate, "The build context path is not a valid filesystem path.");
+            return (candidate, "The Build Context path is not a valid filesystem path.");
         }
 
         if (!Directory.Exists(contextPath))
-            return (candidate, "The build context path must be an existing directory.");
+            return (candidate, "The Build Context path must be an existing directory.");
 
         return (contextPath, null);
     }

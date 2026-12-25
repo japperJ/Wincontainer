@@ -48,6 +48,8 @@ public sealed class ImageBuildAppSourceTests
         code.Should().Contain("PickSingleFolderAsync()");
         code.Should().Contain("InitializeWithWindow.Initialize(picker, hwnd)");
         code.Should().Contain("\"Build Context\"");
+        code.Should().Contain("\"Choose a Build Context...\"");
+        code.Should().Contain("\"Dockerfile (relative to Build Context)\"");
         code.Should().Contain("\"Dockerfile");
         code.Should().Contain("optional");
         code.Should().Contain("\"Image tag\"");
@@ -70,7 +72,7 @@ public sealed class ImageBuildAppSourceTests
 
     [Theory]
     [InlineData("contextBox", "Build Context")]
-    [InlineData("browseButton", "Browse for build context folder")]
+    [InlineData("browseButton", "Browse for Build Context")]
     [InlineData("dockerfileBox", "Dockerfile path")]
     [InlineData("tagBox", "Image tag")]
     [InlineData("buildArgumentsBox", "Build Arguments")]
@@ -87,6 +89,15 @@ public sealed class ImageBuildAppSourceTests
     }
 
     [Fact]
+    public void ImagesPage_BuildDialog_ShouldUseGlossaryTermsInUserFacingText()
+    {
+        var code = ImagesPageCode();
+
+        code.Should().NotContain("build context");
+        code.Should().NotContain("build args");
+    }
+
+    [Fact]
     public void ImagesPage_BuildDialog_ShouldKeepWorkflowAndDisplayPolicyOutOfCodeBehind()
     {
         var page = ImagesPageCode();
@@ -98,16 +109,38 @@ public sealed class ImageBuildAppSourceTests
         page.Should().NotContain("HttpStatusCode");
         page.Should().NotContain("catch (ImageBuildApiException");
         page.Should().NotContain("ShowStatus(");
-        page.Should().Contain("new ImageBuildDialogPresenter(_viewModel.BuildImageAsync)");
+        page.Should().Contain("new ImageBuildDialogPresenter(");
+        page.Should().Contain("_viewModel.BuildImageAsync");
+        page.Should().Contain("App.Services.GetRequiredService<ILogger<ImageBuildDialogPresenter>>()");
 
         presenter.Should().Contain("ImageBuildForm.Parse(input)");
         presenter.Should().Contain("ImageBuildPresentation.FormatDialogOutput(result)");
         presenter.Should().Contain("ImageBuildPresentation.FormatDialogErrorTitle(result.FailureKind)");
         presenter.Should().Contain("catch (ImageBuildApiException ex)");
         presenter.Should().Contain("HttpStatusCode.BadRequest");
-        presenter.Should().Contain("ImageBuildFailureKinds.Describe(ex.FailureKind)");
+        presenter.Should().Contain("ImageBuildFailureKinds.Describe(exception.FailureKind)");
         presenter.Should().Contain("IsBuilding = true");
         presenter.Should().NotContain("Microsoft.UI.Xaml");
+    }
+
+    [Fact]
+    public void ImageBuildDialogPresenter_ShouldCatchSpecificFailuresAndLogRedactedUnexpectedFailures()
+    {
+        var presenter = DialogPresenter();
+
+        presenter.Should().Contain("catch (ImageBuildApiException ex)");
+        presenter.Should().Contain("catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)");
+        presenter.Should().Contain("catch (OperationCanceledException)");
+        presenter.Should().Contain("catch (HttpRequestException)");
+        presenter.Should().Contain("catch (Exception ex)");
+        presenter.Should().Contain("ILogger<ImageBuildDialogPresenter>");
+        presenter.Should().Contain("_logger.LogError(");
+        presenter.Should().Contain("ImageBuildService.RedactBuildArgumentValues(");
+        presenter.Should().Contain("Build cancelled");
+        presenter.Should().Contain("Build timed out");
+        presenter.Should().Contain("Connection error");
+        presenter.Should().NotContain("Build failed\", ex.Message");
+        presenter.Should().NotContain("Status = new ImageBuildDialogStatus(ImageBuildDialogStatusKind.Error, \"Build failed\", ex.Message)");
     }
 
     [Fact]
@@ -230,6 +263,39 @@ public sealed class ImageBuildAppSourceTests
         method.Should().Contain("await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());");
         method.Should().Contain("BuildArguments: buildArgumentsInput.ActualText");
         method.Should().NotContain("ApplicationData.Current");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_SecondaryText_ShouldUseThemeAwareStyleInsteadOfStaticBrushLookup()
+    {
+        var xaml = ImagesPageXaml();
+        var code = ImagesPageCode();
+        var method = ExtractMember(
+            code,
+            "private async Task ShowBuildFromDockerfileDialogAsync",
+            "private async void RefreshImages_Click");
+
+        xaml.Should().Contain("x:Key=\"SecondaryTextBlockStyle\"");
+        var style = ExtractMember(xaml, "x:Key=\"SecondaryTextBlockStyle\"", "</Style>");
+        style.Should().Contain("TargetType=\"TextBlock\"");
+        style.Should().Contain("Property=\"Foreground\"");
+        style.Should().Contain("{ThemeResource TextFillColorSecondaryBrush}");
+
+        // The dialog must not snapshot theme brushes through a static resource lookup/cast.
+        code.Should().NotContain("TextFillColorSecondaryBrush");
+        code.Should().NotContain("Application.Current.Resources");
+        code.Should().NotContain("SolidColorBrush");
+
+        var styleLookup = "var secondaryTextStyle = (Style)Resources[\"SecondaryTextBlockStyle\"];";
+        method.Should().Contain(styleLookup);
+        var firstLookup = method.IndexOf(styleLookup, StringComparison.Ordinal);
+        method.IndexOf(styleLookup, firstLookup + styleLookup.Length, StringComparison.Ordinal)
+            .Should().Be(-1, "the shared secondary text style should be looked up once");
+
+        var hint = ExtractMember(method, "var buildArgumentsHint = new TextBlock", "};");
+        var progress = ExtractMember(method, "var progressText = new TextBlock", "};");
+        hint.Should().Contain("Style = secondaryTextStyle");
+        progress.Should().Contain("Style = secondaryTextStyle");
     }
 
     [Fact]

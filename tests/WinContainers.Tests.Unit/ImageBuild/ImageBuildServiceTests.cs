@@ -25,7 +25,7 @@ public sealed class ImageBuildServiceTests : IDisposable
         });
 
         var exception = await act.Should().ThrowAsync<ImageBuildValidationException>();
-        exception.Which.Message.Should().Contain("build context");
+        exception.Which.Message.Should().Contain("Build Context");
         driver.ImageBuildRequests.Should().BeEmpty();
     }
 
@@ -72,7 +72,36 @@ public sealed class ImageBuildServiceTests : IDisposable
         });
 
         await act.Should().ThrowAsync<ImageBuildValidationException>()
-            .WithMessage("*build context*");
+            .WithMessage("*Build Context*");
+        driver.ImageBuildRequests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task BuildAsync_ShouldValidateBuildArgumentNamesWithGlossaryTerms()
+    {
+        var driver = new FakeDriver();
+        var service = new ImageBuildService(driver);
+
+        var blankAct = () => service.BuildAsync(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = _workspace.Root,
+            BuildArgs = new Dictionary<string, string> { [" "] = "secret-value" }
+        });
+        var blankException = await blankAct.Should().ThrowAsync<ImageBuildValidationException>();
+        blankException.Which.Message.Should().Be("Build Argument names must not be blank.");
+        blankException.Which.Message.Should().NotContain("secret-value");
+
+        var equalsAct = () => service.BuildAsync(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = _workspace.Root,
+            BuildArgs = new Dictionary<string, string> { ["A=B"] = "secret-value" }
+        });
+        var equalsException = await equalsAct.Should().ThrowAsync<ImageBuildValidationException>();
+        equalsException.Which.Message.Should().Be("Build Argument names must not contain '='.");
+        equalsException.Which.Message.Should().NotContain("secret-value");
+
         driver.ImageBuildRequests.Should().BeEmpty();
     }
 
@@ -670,7 +699,7 @@ public sealed class ImageBuildServiceTests : IDisposable
         validation.ContextPath.Should().Be(rawContext);
         validation.Issues.Should().ContainSingle(issue =>
             issue.Setting == "build.context"
-            && issue.Message == "A build context path is required.");
+            && issue.Message == "A Build Context path is required.");
     }
 
     [Theory]
