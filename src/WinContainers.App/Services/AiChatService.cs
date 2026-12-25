@@ -26,14 +26,14 @@ public sealed class AiChatService
         AppSettingsService settingsService,
         IChatClientFactory clientFactory,
         IWslcDriver driver,
-        IComposeProjectService? composeProjectService = null,
-        ImageBuildService? imageBuildService = null)
+        ImageBuildService imageBuildService,
+        IComposeProjectService? composeProjectService = null)
     {
         _settingsService = settingsService;
         _clientFactory = clientFactory;
         _driver = driver;
         _composeProjectService = composeProjectService;
-        _imageBuildService = imageBuildService ?? new ImageBuildService(driver);
+        _imageBuildService = imageBuildService ?? throw new ArgumentNullException(nameof(imageBuildService));
     }
 
     /// <summary>Where generated compose files are saved.</summary>

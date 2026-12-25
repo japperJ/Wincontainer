@@ -193,7 +193,8 @@ public sealed class ComposeLifecycleTests : IDisposable
             reloadedStore,
             new ComposeReviewStore(harness.Clock),
             harness.Driver,
-            harness.Clock);
+            harness.Clock,
+            new ImageBuildService(harness.Driver));
         var reloaded = reloadedStore.Get("demo")!;
         reloaded.Applied!.Services["web"].Fingerprint.Should().NotBeNullOrWhiteSpace();
         reloaded.Applied.Services["web"].ImageIdentity.Should().NotBeNullOrWhiteSpace();
@@ -1231,7 +1232,7 @@ public sealed class ComposeLifecycleTests : IDisposable
             Store = new ComposeProjectStore(directory, Protector);
             Clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
             Driver = new RecordingDriver();
-            Service = new ComposeProjectService(Store, new ComposeReviewStore(Clock), Driver, Clock);
+            Service = new ComposeProjectService(Store, new ComposeReviewStore(Clock), Driver, Clock, new ImageBuildService(Driver));
         }
 
         public RecordingProtector Protector { get; }
