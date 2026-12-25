@@ -239,13 +239,16 @@ public class WincontainerTools
         string Service,
         string Action,
         string Status,
-        string? ContainerId);
+        string? ContainerId,
+        string? Error,
+        string? FailureKind);
 
     private sealed record ComposeMcpMutationOutcome(
         string ProjectName,
         ComposeOperation Operation,
         bool Success,
         string? FailureReason,
+        string? FailureKind,
         string? Message,
         IReadOnlyList<ComposeMcpServiceOutcome> Services,
         IReadOnlyList<string> CreatedResources,
@@ -295,12 +298,15 @@ public class WincontainerTools
                 outcome.Operation,
                 outcome.Success,
                 outcome.FailureReason,
+                outcome.FailureKind,
                 outcome.Message,
                 outcome.Services.Select(service => new ComposeMcpServiceOutcome(
                     service.Service,
                     service.Action,
                     service.Status,
-                    service.ContainerId)).ToList(),
+                    service.ContainerId,
+                    service.Error,
+                    service.FailureKind)).ToList(),
                 outcome.CreatedResources,
                 outcome.RetainedResources),
             JsonOptions);

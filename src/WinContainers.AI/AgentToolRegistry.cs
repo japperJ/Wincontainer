@@ -483,14 +483,20 @@ internal static class ComposeAgentResult
         "runtime_error", "blocked_configuration", "preflight_failed", "project_not_found",
         "invalid_token", "token_expired", "config_drift", "inventory_drift", "image_drift",
         "compose_unavailable", "invalid_request", "review_unavailable", "approval_required",
-        "compose_deployment_failed", "not_applied", "staging_cleanup_failed", "preflight_failed"
+        "compose_deployment_failed", "not_applied", "staging_cleanup_failed", "preflight_failed",
+        "build_failed", "policy_blocked", "timeout"
+    };
+
+    private static readonly IReadOnlySet<string> FailureKinds = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "build_failed", "policy_blocked", "timeout"
     };
 
     private static readonly IReadOnlySet<string> ServiceActions = new HashSet<string>(StringComparer.Ordinal)
     {
         "create", "created", "recreate", "recreated", "start", "started", "stop", "stopped",
         "remove", "removed", "restart", "restarted", "kept", "keep", "wait", "configure",
-        "configured", "pull"
+        "configured", "pull", "build"
     };
 
     private static readonly IReadOnlySet<string> ServiceStatuses = new HashSet<string>(StringComparer.Ordinal)
@@ -553,11 +559,13 @@ internal static class ComposeAgentResult
             operation = outcome.Operation.ToString().ToLowerInvariant(),
             success = outcome.Success,
             failureReason = SafeFailureReason(outcome.FailureReason),
+            failureKind = SafeFailureKind(outcome.FailureKind),
             services = outcome.Services.Select(service => new
             {
                 service = service.Service,
                 action = SafeValue(service.Action, ServiceActions, "operation"),
-                status = SafeValue(service.Status, ServiceStatuses, "unknown")
+                status = SafeValue(service.Status, ServiceStatuses, "unknown"),
+                failureKind = SafeFailureKind(service.FailureKind)
             }).ToList(),
             serviceCount = outcome.Services.Count,
             createdResourceCount = outcome.CreatedResources.Count,
@@ -592,6 +600,9 @@ internal static class ComposeAgentResult
 
     private static string? SafeFailureReason(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureReasons, "operation_failed");
+
+    private static string? SafeFailureKind(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureKinds, "build_failed");
 
     private static string SafeValue(string? value, IReadOnlySet<string> allowed, string fallback) =>
         value is not null && allowed.Contains(value) ? value : fallback;
