@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
@@ -6,6 +7,7 @@ using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
 using WinContainers.Service.Host;
+using WinContainers.Service.Mcp;
 
 namespace WinContainers.Tests.Integration;
 
@@ -229,6 +231,306 @@ public sealed class ImageBuildRestTests : ServiceHostTestBase
             }
         });
         driver.BuildRequests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task McpBuildImage_ShouldRegisterCanonicalSchemaAndExecuteWithoutElicitation()
+    {
+        using var workspace = new TempWorkspace();
+        var context = workspace.CreateDirectory("mcp-context");
+        workspace.WriteFile(Path.Combine("mcp-context", "Dockerfile"), "FROM scratch");
+        var driver = new ImageBuildRestDriver
+        {
+            OnBuild = request => new ImageBuildExecutionResult(
+                0,
+                $"built {request.Tag} TOKEN={SecretValue}",
+                $"warning {SecretValue}",
+                TimedOut: false)
+        };
+        var logger = new RecordingRequestLogger { McpLoggingEnabled = true };
+        var originalPolicy = McpDestructiveConfirmationPolicy.Enabled;
+        McpDestructiveConfirmationPolicy.SetEnabled(true);
+
+        try
+        {
+            await WithHostAsync(driver, logger, async client =>
+            {
+                client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                await InitializeMcpAsync(client);
+
+                using var toolsResponse = await client.PostAsync("/mcp", CreateMcpToolsListRequest());
+                toolsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+                using var toolsDoc = ParseMcpEnvelope(await toolsResponse.Content.ReadAsStringAsync());
+                var tools = toolsDoc.RootElement.GetProperty("result").GetProperty("tools");
+                var buildTool = tools.EnumerateArray()
+                    .Single(tool => tool.GetProperty("name").GetString() == "build_image");
+                var schema = buildTool.GetProperty("inputSchema");
+                var properties = schema.GetProperty("properties");
+                properties.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(
+                [
+                    "tag", "contextPath", "dockerfile", "buildArgs", "target", "labels", "noCache", "pull"
+                ]);
+                SchemaTypeIncludes(properties.GetProperty("tag"), "string");
+                SchemaTypeIncludes(properties.GetProperty("contextPath"), "string");
+                SchemaTypeIncludes(properties.GetProperty("dockerfile"), "string");
+                SchemaTypeIncludes(properties.GetProperty("buildArgs"), "object");
+                SchemaTypeIncludes(properties.GetProperty("target"), "string");
+                SchemaTypeIncludes(properties.GetProperty("labels"), "object");
+                SchemaTypeIncludes(properties.GetProperty("noCache"), "boolean");
+                SchemaTypeIncludes(properties.GetProperty("pull"), "boolean");
+                schema.GetProperty("required").EnumerateArray()
+                    .Select(value => value.GetString())
+                    .Should().BeEquivalentTo(["tag", "contextPath"]);
+
+                using var callResponse = await client.PostAsync(
+                    "/mcp",
+                    CreateMcpToolCallRequest("build_image", new
+                    {
+                        tag = "app:latest",
+                        contextPath = context,
+                        dockerfile = "Dockerfile",
+                        buildArgs = new Dictionary<string, string> { ["TOKEN"] = SecretValue },
+                        target = "runtime",
+                        labels = new Dictionary<string, string> { ["org.example.build"] = "yes" },
+                        noCache = true,
+                        pull = true
+                    }));
+                callResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+                var callBody = await callResponse.Content.ReadAsStringAsync();
+                callBody.Should().NotContain(SecretValue);
+                callBody.Should().NotContain("elicitation");
+                var text = ExtractMcpText(callBody);
+                text.Should().NotContain(SecretValue);
+                using var resultDoc = JsonDocument.Parse(text);
+                var root = resultDoc.RootElement;
+                root.GetProperty("success").GetBoolean().Should().BeTrue();
+                root.GetProperty("tag").GetString().Should().Be("app:latest");
+                root.GetProperty("output").GetString().Should().Contain("***");
+                root.GetProperty("output").GetString().Should().NotContain(SecretValue);
+                root.GetProperty("truncated").GetBoolean().Should().BeFalse();
+                root.GetProperty("exitCode").GetInt32().Should().Be(0);
+                root.TryGetProperty("failureKind", out _).Should().BeFalse();
+
+                var sent = driver.BuildRequests.Should().ContainSingle().Subject;
+                sent.ContextPath.Should().Be(Path.GetFullPath(context));
+                sent.Dockerfile.Should().Be(Path.GetFullPath(Path.Combine(context, "Dockerfile")));
+                sent.BuildArgs!["TOKEN"].Should().Be(SecretValue);
+                sent.Target.Should().Be("runtime");
+                sent.Labels!["org.example.build"].Should().Be("yes");
+                sent.NoCache.Should().BeTrue();
+                sent.Pull.Should().BeTrue();
+            });
+        }
+        finally
+        {
+            McpDestructiveConfirmationPolicy.SetEnabled(originalPolicy);
+        }
+
+        logger.Logs.Should().NotBeEmpty();
+        logger.Logs.Should().Contain(log => log.Contains("/mcp [tools/call build_image]", StringComparison.Ordinal));
+        logger.Logs.Should().Contain(log => log.EndsWith(" ok", StringComparison.Ordinal));
+        foreach (var log in logger.Logs)
+        {
+            log.Should().NotContain(SecretValue);
+            log.Should().NotContain("--build-arg");
+        }
+    }
+
+    [Fact]
+    public async Task McpBuildImage_ShouldReturnToolErrorForValidationWithoutInvokingDriver()
+    {
+        using var workspace = new TempWorkspace();
+        workspace.CreateDirectory("mcp-validation-context");
+        var driver = new ImageBuildRestDriver();
+        var logger = new RecordingRequestLogger { McpLoggingEnabled = true };
+        var originalPolicy = McpDestructiveConfirmationPolicy.Enabled;
+        McpDestructiveConfirmationPolicy.SetEnabled(true);
+
+        try
+        {
+            await WithHostAsync(driver, logger, async client =>
+            {
+                client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                await InitializeMcpAsync(client);
+
+                using var response = await client.PostAsync(
+                    "/mcp",
+                    CreateMcpToolCallRequest("build_image", new
+                    {
+                        tag = "app:latest",
+                        contextPath = "-",
+                        buildArgs = new Dictionary<string, string> { ["TOKEN"] = SecretValue }
+                    }));
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+                var body = await response.Content.ReadAsStringAsync();
+                body.Should().NotContain(SecretValue);
+                using var envelope = ParseMcpEnvelope(body);
+                envelope.RootElement.GetProperty("result").GetProperty("isError").GetBoolean().Should().BeTrue();
+                ExtractMcpText(body).Should().Contain("build context");
+            });
+        }
+        finally
+        {
+            McpDestructiveConfirmationPolicy.SetEnabled(originalPolicy);
+        }
+
+        driver.BuildRequests.Should().BeEmpty();
+        logger.Logs.Should().NotBeEmpty();
+        foreach (var log in logger.Logs)
+        {
+            log.Should().NotContain(SecretValue);
+            log.Should().NotContain("--build-arg");
+        }
+    }
+
+    [Fact]
+    public async Task McpBuildImage_ShouldRedactExecutedFailureOutputAndLogs()
+    {
+        using var workspace = new TempWorkspace();
+        var context = workspace.CreateDirectory("mcp-failure-context");
+        var driver = new ImageBuildRestDriver
+        {
+            OnBuild = _ => new ImageBuildExecutionResult(
+                1,
+                $"Step 1/2 : RUN echo {SecretValue}",
+                $"ERROR: dockerfile build failed using {SecretValue}",
+                TimedOut: false)
+        };
+        var logger = new RecordingRequestLogger { McpLoggingEnabled = true };
+        var originalPolicy = McpDestructiveConfirmationPolicy.Enabled;
+        McpDestructiveConfirmationPolicy.SetEnabled(true);
+
+        try
+        {
+            await WithHostAsync(driver, logger, async client =>
+            {
+                client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                await InitializeMcpAsync(client);
+
+                using var response = await client.PostAsync(
+                    "/mcp",
+                    CreateMcpToolCallRequest("build_image", new
+                    {
+                        tag = "app:latest",
+                        contextPath = context,
+                        buildArgs = new Dictionary<string, string> { ["TOKEN"] = SecretValue }
+                    }));
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+                var body = await response.Content.ReadAsStringAsync();
+                body.Should().NotContain(SecretValue);
+                var text = ExtractMcpText(body);
+                text.Should().NotContain(SecretValue);
+                using var resultDoc = JsonDocument.Parse(text);
+                var root = resultDoc.RootElement;
+                root.GetProperty("success").GetBoolean().Should().BeFalse();
+                root.GetProperty("tag").GetString().Should().Be("app:latest");
+                root.GetProperty("failureKind").GetString().Should().Be("build_failed");
+                var output = root.GetProperty("output").GetString()!;
+                output.Should().Contain("ERROR: dockerfile build failed");
+                output.Should().Contain("***");
+                output.Should().NotContain(SecretValue);
+                root.GetProperty("truncated").GetBoolean().Should().BeFalse();
+                root.GetProperty("exitCode").GetInt32().Should().Be(1);
+            });
+        }
+        finally
+        {
+            McpDestructiveConfirmationPolicy.SetEnabled(originalPolicy);
+        }
+
+        driver.BuildRequests.Should().ContainSingle();
+        logger.Logs.Should().NotBeEmpty();
+        foreach (var log in logger.Logs)
+        {
+            log.Should().NotContain(SecretValue);
+            log.Should().NotContain("--build-arg");
+        }
+    }
+
+    [Fact]
+    public async Task McpBuildImage_ShouldClassifyPolicyDenialWithoutLeakingArguments()
+    {
+        using var workspace = new TempWorkspace();
+        var context = workspace.CreateDirectory("mcp-policy-context");
+        var driver = new ImageBuildRestDriver
+        {
+            OnBuild = _ => new ImageBuildExecutionResult(
+                1,
+                string.Empty,
+                $"WSLC_E_REGISTRY_BLOCKED_BY_POLICY response for secret {SecretValue}",
+                TimedOut: false)
+        };
+        var logger = new RecordingRequestLogger { McpLoggingEnabled = true };
+        var originalPolicy = McpDestructiveConfirmationPolicy.Enabled;
+        McpDestructiveConfirmationPolicy.SetEnabled(true);
+
+        try
+        {
+            await WithHostAsync(driver, logger, async client =>
+            {
+                client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                await InitializeMcpAsync(client);
+
+                using var response = await client.PostAsync(
+                    "/mcp",
+                    CreateMcpToolCallRequest("build_image", new
+                    {
+                        tag = "app:latest",
+                        contextPath = context,
+                        buildArgs = new Dictionary<string, string> { ["TOKEN"] = SecretValue }
+                    }));
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+                var body = await response.Content.ReadAsStringAsync();
+                body.Should().NotContain(SecretValue);
+                var text = ExtractMcpText(body);
+                text.Should().NotContain(SecretValue);
+                using var resultDoc = JsonDocument.Parse(text);
+                var root = resultDoc.RootElement;
+                root.GetProperty("success").GetBoolean().Should().BeFalse();
+                root.GetProperty("failureKind").GetString().Should().Be("policy_blocked");
+                var output = root.GetProperty("output").GetString()!;
+                output.Should().Contain("***");
+                output.Should().Contain("WSLContainerRegistryAllowlist");
+                output.Should().Contain("allowlisted base image");
+                output.Should().NotContain(SecretValue);
+            });
+        }
+        finally
+        {
+            McpDestructiveConfirmationPolicy.SetEnabled(originalPolicy);
+        }
+
+        logger.Logs.Should().NotBeEmpty();
+        foreach (var log in logger.Logs)
+        {
+            log.Should().NotContain(SecretValue);
+            log.Should().NotContain("--build-arg");
+        }
+    }
+
+    private static void SchemaTypeIncludes(JsonElement property, string expectedType)
+    {
+        var type = property.GetProperty("type");
+        if (type.ValueKind == JsonValueKind.String)
+        {
+            type.GetString().Should().Be(expectedType);
+            return;
+        }
+
+        type.EnumerateArray().Select(value => value.GetString()).Should().Contain(expectedType);
+    }
+
+    private static JsonDocument ParseMcpEnvelope(string body)
+    {
+        var dataLine = body
+            .Split('\n')
+            .Select(line => line.Trim())
+            .First(line => line.StartsWith("data: ", StringComparison.Ordinal));
+        return JsonDocument.Parse(dataLine["data: ".Length..]);
     }
 
     [Fact]
