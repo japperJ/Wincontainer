@@ -1191,6 +1191,9 @@ public sealed class ComposeTracerBulletTests : IDisposable
 
     private sealed class RecordingDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly List<FakeContainer> _containers = [];
         private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _networks = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _volumes = new(StringComparer.Ordinal);
@@ -1387,3 +1390,4 @@ public sealed class ComposeTracerBulletTests : IDisposable
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult("ok");
     }
 }
+

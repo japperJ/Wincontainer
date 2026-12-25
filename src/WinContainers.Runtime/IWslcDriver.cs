@@ -22,6 +22,7 @@ public interface IWslcDriver
     Task<string> RemoveImageAsync(string id, CancellationToken ct);
     Task<string> InspectImageAsync(string id, CancellationToken ct);
     Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct);
+    Task<ImageBuildExecutionResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct);
     Task<string> GetVolumesAsync(CancellationToken ct);
     Task<string> CreateVolumeAsync(string name, CancellationToken ct);
     Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct);
