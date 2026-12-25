@@ -11,7 +11,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     private const int DefaultTimeoutMs = 30000;
     private const int RuntimeProbeTimeoutMs = 15000;
     private const int SlowTimeoutMs = 120000;
-    internal const int ImageBuildTimeoutMs = 1800000;
+    internal const int ImageBuildTimeoutMs = ImageBuildFailureGuidance.TimeoutMinutes * 60 * 1000;
     private const int OutputCleanupTimeoutMs = 5000;
     private const long MaxImageTarBytes = 512L * 1024 * 1024;
     internal const long MaxImageBase64Chars = ((MaxImageTarBytes + 2) / 3) * 4;
