@@ -547,7 +547,7 @@ internal static class ComposeAgentResult
                 $"- service {service.Service}: image={service.Image}, container={service.ContainerName ?? "(default)"}, " +
                 $"ports=[{string.Join(", ", service.Ports)}], env names=[{string.Join(", ", service.EnvironmentVariables)}], volumes={service.VolumeCount}");
         }
-        foreach (var row in review.Rows.Where(row => row.Outcome != ComposeReviewOutcome.Supported))
+        foreach (var row in review.GetDisplayRows())
         {
             var service = string.IsNullOrWhiteSpace(row.Service) ? "project" : row.Service;
             lines.Add($"- {service} {row.Setting}: {row.Outcome.ToString().ToLowerInvariant()} — {row.Message}");

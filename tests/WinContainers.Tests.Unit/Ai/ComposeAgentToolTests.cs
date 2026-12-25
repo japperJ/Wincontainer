@@ -60,6 +60,36 @@ public sealed class ComposeAgentToolTests
     }
 
     [Fact]
+    public async Task DeployComposeStack_PreviewIncludesSupportedBuildRowAndHidesOtherSupportedRows()
+    {
+        var harness = Create(confirmDestructiveActions: true, confirm: _ => true);
+        harness.Compose.Rows =
+        [
+            new ComposeReviewRow(
+                "web",
+                "build",
+                ComposeReviewOutcome.Supported,
+                "Dockerfile build will produce image 'demo-web'. Build Arguments configured: TOKEN. Engine image build capability is available."),
+            new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "Image 'nginx' is available locally."),
+            new ComposeReviewRow("web", "ports", ComposeReviewOutcome.Blocked, "ports require --publish")
+        ];
+        harness.Client.EnqueueToolCall("call-1", "deploy_compose_stack", new Dictionary<string, object?>
+        {
+            ["yaml"] = "name: demo\nservices:\n  web:\n    image: nginx"
+        });
+        harness.Client.EnqueueText("The Compose Project is running.");
+
+        await harness.Agent.RunTurnAsync([], "Deploy the Compose project.", CancellationToken.None);
+
+        var preview = harness.Observer.ConfirmationRequests.Should().ContainSingle().Subject.Preview;
+        preview.Should().Contain("web build: supported");
+        preview.Should().Contain("Build Arguments configured: TOKEN.");
+        preview.Should().Contain("Engine image build capability is available.");
+        preview.Should().Contain("web ports: blocked");
+        preview.Should().NotContain("Image 'nginx' is available locally.");
+    }
+
+    [Fact]
     public async Task DeployComposeStack_DenialDoesNotApply()
     {
         var harness = Create(confirmDestructiveActions: true, confirm: _ => false);
@@ -251,16 +281,18 @@ public sealed class ComposeAgentToolTests
             Success = true,
             Services = [new ComposeServiceOutcome("web", "created", "running")]
         };
+        public IReadOnlyList<ComposeReviewRow> Rows { get; set; } =
+        [
+            new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "supported"),
+            new ComposeReviewRow("web", "ports", ComposeReviewOutcome.Blocked, "ports require --publish")
+        ];
 
-        private static ComposeReview BuildReview() => new(
+        private ComposeReview BuildReview() => new(
             "demo",
             "config-hash",
             "review-token",
             DateTimeOffset.UtcNow.AddMinutes(10),
-            [
-                new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "supported"),
-                new ComposeReviewRow("web", "ports", ComposeReviewOutcome.Blocked, "ports require --publish")
-            ],
+            Rows,
             [new ComposeServiceSummary("web", "nginx", null, [], ["API_TOKEN"], 0)]);
 
         public Task<ComposeImportResult> ImportAsync(ComposeImportRequest request, CancellationToken ct = default)
