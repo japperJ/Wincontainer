@@ -598,4 +598,3 @@ internal sealed class ImmediateReadinessScheduler(Action<TimeSpan>? advance) : I
         return Task.CompletedTask;
     }
 }
-

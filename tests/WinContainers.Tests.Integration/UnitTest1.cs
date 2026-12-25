@@ -958,4 +958,3 @@ internal sealed class TestRequestLogger : WinContainers.Core.Models.IApiRequestL
         McpLogs.Add($"{methodInfo}|{outcome}");
     }
 }
-

@@ -1040,4 +1040,3 @@ public class TemplateInstallPreviewToolTests
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => throw new NotSupportedException();
     }
 }
-

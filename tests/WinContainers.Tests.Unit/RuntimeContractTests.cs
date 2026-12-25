@@ -2767,4 +2767,3 @@ public class RuntimeContractTests
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult(string.Empty);
     }
 }
-
