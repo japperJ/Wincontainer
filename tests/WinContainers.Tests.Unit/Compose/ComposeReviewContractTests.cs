@@ -225,7 +225,7 @@ public sealed class ComposeReviewContractTests : IDisposable
         buildRow.Message.Should().Contain("buildrows-web");
         buildRow.Message.Should().Contain("Target stage: 'runtime'");
         buildRow.Message.Should().Contain("TOKEN");
-        buildRow.Message.Should().Contain("Engine image build capability is available.");
+        buildRow.Message.Should().Contain("Engine Image Build capability is available.");
         buildRow.Message.Should().NotContain(BuildArgSecret);
         imported.Review.GetDisplayRows().Should().NotContain(row =>
             row.Outcome == ComposeReviewOutcome.Supported && row.Setting != "build");
