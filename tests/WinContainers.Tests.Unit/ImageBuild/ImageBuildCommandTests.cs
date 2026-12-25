@@ -89,6 +89,19 @@ public sealed class ImageBuildCommandTests
     }
 
     [Fact]
+    public void ImageBuild_ShouldDescribeMissingBuildContextWithGlossaryTerm()
+    {
+        var act = () => WslcCommands.ImageBuild(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = " "
+        });
+
+        act.Should().Throw<ArgumentException>()
+            .Which.Message.Should().Contain("Build Context");
+    }
+
+    [Fact]
     public void ImageBuild_ShouldNotEmitOptionalFlagsWhenUnset()
     {
         var command = WslcCommands.ImageBuild(new ImageBuildRequest

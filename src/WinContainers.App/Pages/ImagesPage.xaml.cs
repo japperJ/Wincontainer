@@ -263,7 +263,7 @@ public sealed partial class ImagesPage : Page
         var contextBox = new TextBox
         {
             Header = "Build Context",
-            PlaceholderText = "Choose a build context folder...",
+            PlaceholderText = "Choose a Build Context...",
             IsReadOnly = true
         };
         AutomationProperties.SetName(contextBox, "Build Context");
@@ -273,7 +273,7 @@ public sealed partial class ImagesPage : Page
             Content = "Browse...",
             VerticalAlignment = VerticalAlignment.Bottom
         };
-        AutomationProperties.SetName(browseButton, "Browse for build context folder");
+        AutomationProperties.SetName(browseButton, "Browse for Build Context");
 
         var contextGrid = new Grid { ColumnSpacing = 8 };
         contextGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -285,7 +285,7 @@ public sealed partial class ImagesPage : Page
         var dockerfileBox = new TextBox
         {
             Header = "Dockerfile path (optional)",
-            PlaceholderText = "Dockerfile (relative to build context)"
+            PlaceholderText = "Dockerfile (relative to Build Context)"
         };
         AutomationProperties.SetName(dockerfileBox, "Dockerfile path");
 
