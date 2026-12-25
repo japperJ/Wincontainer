@@ -9,7 +9,8 @@ namespace WinContainers_App.Services;
 public enum ImageBuildDialogStatusKind
 {
     Success,
-    Error
+    Error,
+    Cancelled
 }
 
 public sealed record ImageBuildDialogStatus(
@@ -24,11 +25,12 @@ public sealed record ImageBuildDialogStatus(
 /// </summary>
 public sealed class ImageBuildDialogPresenter
 {
-    private readonly Func<ImageBuildRequest, Task<ImageBuildResult>> _buildImageAsync;
+    private readonly Func<ImageBuildRequest, CancellationToken, Task<ImageBuildResult>> _buildImageAsync;
     private readonly ILogger<ImageBuildDialogPresenter> _logger;
+    private CancellationTokenSource? _buildCancellation;
 
     public ImageBuildDialogPresenter(
-        Func<ImageBuildRequest, Task<ImageBuildResult>> buildImageAsync,
+        Func<ImageBuildRequest, CancellationToken, Task<ImageBuildResult>> buildImageAsync,
         ILogger<ImageBuildDialogPresenter>? logger = null)
     {
         _buildImageAsync = buildImageAsync ?? throw new ArgumentNullException(nameof(buildImageAsync));
@@ -36,12 +38,26 @@ public sealed class ImageBuildDialogPresenter
     }
 
     public bool IsBuilding { get; private set; }
+    public bool IsCancelling { get; private set; }
     public bool CanSubmit => !IsBuilding;
+    public bool CanCancel => IsBuilding && !IsCancelling;
     public string ProgressText { get; private set; } = string.Empty;
     public string? OutputText { get; private set; }
     public ImageBuildDialogStatus? Status { get; private set; }
 
     public event Action? StateChanged;
+
+    public void Cancel()
+    {
+        var cancellation = _buildCancellation;
+        if (!IsBuilding || IsCancelling || cancellation is null)
+            return;
+
+        IsCancelling = true;
+        ProgressText = "Cancelling image build...";
+        Notify();
+        cancellation.Cancel();
+    }
 
     public async Task SubmitAsync(ImageBuildFormInput input, Action? onRequestAccepted = null)
     {
@@ -64,7 +80,10 @@ public sealed class ImageBuildDialogPresenter
 
         var request = parsed.Request!;
         onRequestAccepted?.Invoke();
+        using var cancellation = new CancellationTokenSource();
+        _buildCancellation = cancellation;
         IsBuilding = true;
+        IsCancelling = false;
         ProgressText = $"Building image {request.Tag}...";
         Status = null;
         OutputText = null;
@@ -72,7 +91,7 @@ public sealed class ImageBuildDialogPresenter
 
         try
         {
-            var result = await _buildImageAsync(request);
+            var result = await _buildImageAsync(request, cancellation.Token);
             var displayOutput = ImageBuildService.RedactBuildArgumentValues(
                 ImageBuildPresentation.FormatDialogOutput(result),
                 request.BuildArgs);
@@ -101,7 +120,8 @@ public sealed class ImageBuildDialogPresenter
         {
             SetFailure(
                 "Build cancelled",
-                "The image build was cancelled before it completed.");
+                "The image build was cancelled before it completed.",
+                ImageBuildDialogStatusKind.Cancelled);
         }
         catch (HttpRequestException)
         {
@@ -118,7 +138,9 @@ public sealed class ImageBuildDialogPresenter
         }
         finally
         {
+            _buildCancellation = null;
             IsBuilding = false;
+            IsCancelling = false;
             ProgressText = string.Empty;
             Notify();
         }
@@ -147,9 +169,12 @@ public sealed class ImageBuildDialogPresenter
         OutputText = string.IsNullOrWhiteSpace(message) ? null : message;
     }
 
-    private void SetFailure(string title, string message)
+    private void SetFailure(
+        string title,
+        string message,
+        ImageBuildDialogStatusKind kind = ImageBuildDialogStatusKind.Error)
     {
-        Status = new ImageBuildDialogStatus(ImageBuildDialogStatusKind.Error, title, message);
+        Status = new ImageBuildDialogStatus(kind, title, message);
         OutputText = null;
     }
 

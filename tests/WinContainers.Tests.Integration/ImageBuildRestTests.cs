@@ -518,6 +518,54 @@ public sealed class ImageBuildRestTests : ServiceHostTestBase
         }
     }
 
+    [Fact]
+    public async Task PostBuild_ShouldPropagateRequestAbortCancellationToDriverTokenizer()
+    {
+        using var workspace = new TempWorkspace();
+        var context = workspace.CreateDirectory("cancel-context");
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var driver = new ImageBuildRestDriver
+        {
+            OnBuildAsync = async (_, ct) =>
+            {
+                started.TrySetResult(true);
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelled.TrySetResult(true);
+                    throw;
+                }
+
+                return new ImageBuildExecutionResult(0, "completed", string.Empty, false);
+            }
+        };
+
+        await WithHostAsync(driver, null, async client =>
+        {
+            using var requestCts = new CancellationTokenSource();
+            var requestTask = client.PostAsJsonAsync(
+                "/api/images/build",
+                new
+                {
+                    tag = "app:latest",
+                    contextPath = context,
+                    buildArgs = new Dictionary<string, string> { ["TOKEN"] = SecretValue }
+                },
+                requestCts.Token);
+
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            requestCts.Cancel();
+
+            await FluentActions.Awaiting(() => requestTask)
+                .Should().ThrowAsync<OperationCanceledException>();
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        });
+    }
+
     private static void SchemaTypeIncludes(JsonElement property, string expectedType)
     {
         var type = property.GetProperty("type");
@@ -685,11 +733,14 @@ public sealed class ImageBuildRestTests : ServiceHostTestBase
     private sealed class ImageBuildRestDriver : IWslcDriver
     {
         public Func<ImageBuildRequest, ImageBuildExecutionResult>? OnBuild { get; set; }
+        public Func<ImageBuildRequest, CancellationToken, Task<ImageBuildExecutionResult>>? OnBuildAsync { get; set; }
         public List<ImageBuildRequest> BuildRequests { get; } = [];
 
         public Task<ImageBuildExecutionResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct)
         {
             BuildRequests.Add(request);
+            if (OnBuildAsync is not null)
+                return OnBuildAsync(request, ct);
             return Task.FromResult(OnBuild?.Invoke(request)
                 ?? new ImageBuildExecutionResult(0, "build output", string.Empty, false));
         }
