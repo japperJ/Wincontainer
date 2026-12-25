@@ -961,9 +961,15 @@ public class TemplateInstallPreviewToolTests
 
         public Task<string> GetVersionAsync(CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
+
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => throw new NotSupportedException();
 
@@ -985,6 +991,8 @@ public class TemplateInstallPreviewToolTests
 
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => throw new NotSupportedException();
+
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => throw new NotSupportedException();
@@ -993,7 +1001,22 @@ public class TemplateInstallPreviewToolTests
 
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => throw new NotSupportedException();
+
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+
+        public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+
+            Task.FromResult(string.Empty);
+
+
+        public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+
+            Task.FromResult(string.Empty);
+
 
         public Task<string> RunContainerAsync(
             string image,
@@ -1006,6 +1029,8 @@ public class TemplateInstallPreviewToolTests
             string? entrypoint = null,
             string? command = null)
             => throw new NotSupportedException();
+
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) => throw new NotSupportedException();
 
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => throw new NotSupportedException();
 

@@ -60,6 +60,18 @@ public sealed class ContainerAgent
         _confirmDestructiveActions = confirmDestructiveActions;
         _retryDelaySeconds = Math.Max(0, retryDelaySeconds);
         _maxAttempts = Math.Max(1, maxAttempts);
+
+        // Compose deployment has its own approval boundary inside the tool: the approval
+        // prompt is built from the redacted Compatibility Review, never from raw YAML. It is
+        // intentionally installed regardless of _confirmDestructiveActions so auto-approve
+        // cannot bypass reviewed Compose mutation.
+        _registry.SetComposeApprovalHandler(async (review, approvalStep, approvalCt) =>
+        {
+            var allowed = await _observer.OnConfirmDestructiveAsync(approvalStep, approvalCt);
+            if (!allowed)
+                approvalStep.Declined = true;
+            return allowed;
+        });
     }
 
     /// <summary>
@@ -302,7 +314,11 @@ public sealed class ContainerAgent
             return false;
         }
 
-        var requiresConfirmation = _confirmDestructiveActions
+        // deploy_compose_stack performs its own approval after import, using only the
+        // redacted review. Never run the generic pre-tool prompt for it because its arguments
+        // contain the user's raw YAML.
+        var requiresConfirmation = !string.Equals(call.Name, "deploy_compose_stack", StringComparison.Ordinal)
+            && _confirmDestructiveActions
             && AgentToolRegistry.RequiresConfirmation(call.Name, arguments);
         if (requiresConfirmation)
         {
@@ -323,7 +339,13 @@ public sealed class ContainerAgent
             var args = new AIFunctionArguments(arguments.ToDictionary(kv => kv.Key, kv => kv.Value));
             var result = await tool.Function.InvokeAsync(args, ct);
             step.Output = TrimOutput(result?.ToString());
-            step.Success = true;
+            if (string.Equals(call.Name, "deploy_compose_stack", StringComparison.Ordinal)
+                && HasComposeFailure(step.Output, "approval_required"))
+            {
+                step.Declined = true;
+            }
+            step.Success = !step.Declined && (!string.Equals(call.Name, "deploy_compose_stack", StringComparison.Ordinal)
+                || IsSuccessfulComposeResult(step.Output));
         }
         catch (OperationCanceledException)
         {
@@ -340,6 +362,40 @@ public sealed class ContainerAgent
         }
 
         return true;
+    }
+
+    private static bool IsSuccessfulComposeResult(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+            return false;
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(output);
+            return document.RootElement.TryGetProperty("success", out var success)
+                && success.ValueKind == System.Text.Json.JsonValueKind.True;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasComposeFailure(string? output, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(output))
+            return false;
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(output);
+            return document.RootElement.TryGetProperty("failureReason", out var value)
+                && string.Equals(value.GetString(), reason, StringComparison.Ordinal);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     private static string? TrimOutput(string? output)
@@ -367,7 +423,11 @@ public sealed class ContainerAgent
             - Finish each reply with a complete sentence and a final answer. Do not leave a sentence unfinished.
             - After an action, briefly tell the user what you did and why.
             - If a tool returns an error, explain it in plain words and suggest a fix.
-            - When the user wants a multi-service setup, write a docker-compose file with the save_compose_file tool and tell them the file path.
+            - For a multi-service deployment, use deploy_compose_stack. It imports the YAML,
+              presents a redacted Compatibility Review, and requires explicit human approval;
+              never try to bypass or simulate that approval.
+            - Use the save_compose_file tool only when the user explicitly asks to save a
+              docker-compose file to disk and tell them the file path.
             - Call tools only through standard function calling. Never output DSML or other special markup tokens such as <｜DSML｜...｜>; the app removes them.
             - Be concise. Do not use markdown headings. Use short paragraphs or bullet lists.
             """;

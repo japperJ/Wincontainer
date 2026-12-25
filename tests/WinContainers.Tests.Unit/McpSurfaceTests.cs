@@ -4,7 +4,10 @@ using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using WinContainers.Core.Compose;
 using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
+using WinContainers.Service.Mcp;
 using WinContainers.Tests.Unit.Ai;
 
 namespace WinContainers.Tests.Unit;
@@ -28,9 +31,11 @@ public class McpSurfaceTests
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => _inner.IsAvailableAsync(ct);
         public Task<string> GetVersionAsync(CancellationToken ct) => _inner.GetVersionAsync(ct);
+        public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
         public Task<string> GetContainersAsync(CancellationToken ct) => _inner.GetContainersAsync(ct);
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => _inner.StartContainerAsync(id, ct);
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => _inner.StopContainerAsync(id, ct);
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => _inner.RestartContainerAsync(id, ct);
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => _inner.RenameContainerAsync(id, name, ct);
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default) => _inner.RemoveContainerAsync(id, force, ct);
         public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult(ContainerInspect);
@@ -40,16 +45,29 @@ public class McpSurfaceTests
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => _inner.LoadImageAsync(tarPath, tarData, ct);
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => _inner.RemoveImageAsync(id, ct);
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult(ImageInspect);
+        public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            _inner.GetImageIdentityAsync(image, ct);
         public Task<string> GetVolumesAsync(CancellationToken ct) => _inner.GetVolumesAsync(ct);
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => _inner.CreateVolumeAsync(name, ct);
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => _inner.CreateVolumeAsync(name, labels, ct);
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => _inner.RemoveVolumeAsync(name, ct);
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => _inner.InspectVolumeAsync(name, ct);
         public Task<string> GetNetworksAsync(CancellationToken ct) => _inner.GetNetworksAsync(ct);
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => _inner.CreateNetworkAsync(name, ct);
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => _inner.CreateNetworkAsync(name, labels, ct);
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => _inner.InspectNetworkAsync(name, ct);
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => _inner.RemoveNetworkAsync(name, ct);
+        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+        public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+            Task.FromResult(string.Empty);
+
+        public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+            Task.FromResult(string.Empty);
+
         public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null)
             => _inner.RunContainerAsync(image, name, ports, volumes, env, ct, network, entrypoint, command);
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) => _inner.RunContainerAsync(spec, ct);
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => _inner.ExecCommandAsync(id, command, ct);
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => _inner.ExecShellAsync(id, shellCommand, shell, ct);
     }
@@ -286,6 +304,90 @@ public class McpSurfaceTests
         result.Should().Be("[]");
     }
 
+    [Fact]
+    public async Task ListStacks_IsReadOnlyAndReturnsRedactedStatus()
+    {
+        var service = new StubComposeProjectService
+        {
+            Statuses =
+            [
+                new ComposeProjectStatus(
+                    "demo",
+                    "hash",
+                    [new ComposeServiceStatus("web", "running", "container-id", "demo-web")])
+                {
+                    SourcePath = "C:\\private\\compose.yml"
+                }
+            ]
+        };
+
+        var result = await WinContainers.Service.Mcp.WincontainerTools.ListStacks(service, CancellationToken.None);
+
+        result.Should().Contain("demo");
+        result.Should().Contain("web");
+        result.Should().NotContain("compose.yml");
+        service.ListStatusCalls.Should().Be(1);
+        service.ApplyCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ComposeUp_RequiresReviewApprovalEvenWhenDestructivePolicyIsDisabled()
+    {
+        var originalPolicy = McpDestructiveConfirmationPolicy.Enabled;
+        McpDestructiveConfirmationPolicy.SetEnabled(false);
+        try
+        {
+            var service = new StubComposeProjectService
+            {
+                Review = new ComposeReview(
+                    "demo",
+                    "hash",
+                    "review-token",
+                    DateTimeOffset.UtcNow.AddMinutes(10),
+                    [new ComposeReviewRow("web", "environment", ComposeReviewOutcome.Supported, "API_TOKEN is redacted")],
+                    [new ComposeServiceSummary("web", "nginx:alpine", null, [], ["API_TOKEN"], 0)])
+            };
+            var server = CreateServer(new ScriptedDriver());
+
+            var result = await WinContainers.Service.Mcp.WincontainerTools.ComposeUp(
+                "demo",
+                null,
+                service,
+                server,
+                CancellationToken.None);
+
+            result.Should().Contain("elicitation_unsupported");
+            service.ReviewCalls.Should().Be(1);
+            service.ApplyCalls.Should().BeEmpty();
+            result.Should().NotContain("compose-secret");
+        }
+        finally
+        {
+            McpDestructiveConfirmationPolicy.SetEnabled(originalPolicy);
+        }
+    }
+
+    [Fact]
+    public async Task ComposePs_IsReadOnlyAndDoesNotAcceptInlineComposeInput()
+    {
+        var service = new StubComposeProjectService
+        {
+            Status = new ComposeProjectStatus(
+                "demo",
+                "hash",
+                [new ComposeServiceStatus("web", "stopped")])
+        };
+
+        var result = await WinContainers.Service.Mcp.WincontainerTools.ComposePs(
+            "demo",
+            service,
+            CancellationToken.None);
+
+        result.Should().Contain("stopped");
+        service.StatusCalls.Should().Be(1);
+        service.ApplyCalls.Should().BeEmpty();
+    }
+
     /// <summary>A minimal <see cref="McpServer"/> implementation that only needs to provide
     /// an <see cref="IServiceProvider"/> for the resource handlers.</summary>
     private sealed class FakeMcpServer : McpServer
@@ -309,6 +411,75 @@ public class McpSurfaceTests
         public override Task SendMessageAsync(JsonRpcMessage message, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public override IAsyncDisposable RegisterNotificationHandler(string method, Func<JsonRpcNotification, CancellationToken, ValueTask> handler) => null!;
         public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class StubComposeProjectService : IComposeProjectService
+    {
+        public ComposeReview? Review { get; init; }
+        public ComposeProjectStatus? Status { get; init; }
+        public IReadOnlyList<ComposeProjectStatus> Statuses { get; init; } = [];
+        public int ReviewCalls { get; private set; }
+        public int StatusCalls { get; private set; }
+        public int ListStatusCalls { get; private set; }
+        public List<(string Project, ComposeOperation Operation, string? Token)> ApplyCalls { get; } = [];
+
+        public Task<ComposeImportResult> ImportAsync(ComposeImportRequest request, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<ComposeReview?> ReviewAsync(string projectName, CancellationToken ct = default)
+        {
+            ReviewCalls++;
+            return Task.FromResult(Review);
+        }
+
+        public Task<ComposeReview?> ReviewAsync(string projectName, IReadOnlyList<string> profiles, CancellationToken ct = default)
+        {
+            ReviewCalls++;
+            return Task.FromResult(Review);
+        }
+
+        public Task<ComposeReconciliationPlan?> PlanAsync(string projectName, ComposeOperation operation, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<ComposeApplyOutcome> ApplyAsync(string projectName, ComposeOperation operation, string? reviewToken, CancellationToken ct = default)
+        {
+            ApplyCalls.Add((projectName, operation, reviewToken));
+            return Task.FromResult(new ComposeApplyOutcome
+            {
+                ProjectName = projectName,
+                Operation = operation,
+                Success = true
+            });
+        }
+
+        public Task<ComposeApplyOutcome> ApplyAsync(string projectName, ComposeOperation operation, string? reviewToken, IReadOnlyList<string> profiles, CancellationToken ct = default)
+        {
+            ApplyCalls.Add((projectName, operation, reviewToken));
+            return Task.FromResult(new ComposeApplyOutcome
+            {
+                ProjectName = projectName,
+                Operation = operation,
+                Success = true
+            });
+        }
+
+        public Task<ComposeApplyOutcome> StopAsync(string projectName, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<ComposeApplyOutcome> RemoveAsync(string projectName, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<ComposeProjectStatus?> GetStatusAsync(string projectName, CancellationToken ct = default)
+        {
+            StatusCalls++;
+            return Task.FromResult(Status);
+        }
+
+        public Task<IReadOnlyList<ComposeProjectStatus>> ListStatusAsync(CancellationToken ct = default)
+        {
+            ListStatusCalls++;
+            return Task.FromResult(Statuses);
+        }
     }
 
     private static string CreateTemporaryDirectory()

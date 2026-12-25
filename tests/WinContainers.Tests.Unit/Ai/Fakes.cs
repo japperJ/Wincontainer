@@ -93,6 +93,7 @@ public class FakeDriver : IWslcDriver
 {
     public List<string> StartedContainers { get; } = [];
     public List<string> StoppedContainers { get; } = [];
+    public List<string> RestartedContainers { get; } = [];
     public List<string> RemovedContainers { get; } = [];
     public List<(string Id, bool Force)> RemovedContainerCalls { get; } = [];
     public List<string> RemovedImages { get; } = [];
@@ -114,6 +115,7 @@ public class FakeDriver : IWslcDriver
 
     public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(Available);
     public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("1.0.0");
+    public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
     public virtual Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult(ContainersJson);
 
     public Task<string> StartContainerAsync(string id, CancellationToken ct)
@@ -126,6 +128,12 @@ public class FakeDriver : IWslcDriver
     {
         StoppedContainers.Add(id);
         return Task.FromResult($"stopped {id}");
+    }
+
+    public Task<string> RestartContainerAsync(string id, CancellationToken ct)
+    {
+        RestartedContainers.Add(id);
+        return Task.FromResult($"restarted {id}");
     }
 
     public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult($"renamed {id}");
@@ -164,9 +172,18 @@ public class FakeDriver : IWslcDriver
 
     public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
 
+    public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+        Task.FromResult(new WinContainers.Core.ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
+
     public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult(VolumesJson);
 
     public Task<string> CreateVolumeAsync(string name, CancellationToken ct)
+    {
+        CreatedVolumes.Add(name);
+        return Task.FromResult($"created volume {name}");
+    }
+
+    public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct)
     {
         CreatedVolumes.Add(name);
         return Task.FromResult($"created volume {name}");
@@ -190,11 +207,30 @@ public class FakeDriver : IWslcDriver
         return Task.FromResult($"created network {name}");
     }
 
+    public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct)
+    {
+        CreatedNetworks.Add(name);
+        return Task.FromResult($"created network {name}");
+    }
+
     public Task<string> RemoveNetworkAsync(string name, CancellationToken ct)
     {
         RemovedNetworks.Add(name);
         return Task.FromResult($"removed network {name}");
     }
+
+    public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+
+    public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+
+        Task.FromResult(string.Empty);
+
+
+    public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+
+        Task.FromResult(string.Empty);
+
 
     public Task<string> RunContainerAsync(
         string image,
@@ -212,6 +248,18 @@ public class FakeDriver : IWslcDriver
             env is null ? null : string.Join(",", env), network, entrypoint, command));
         return Task.FromResult($"ran {image}");
     }
+
+    public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) =>
+        RunContainerAsync(
+            spec.Image,
+            spec.Name,
+            spec.Ports,
+            spec.Volumes,
+            spec.Environment,
+            ct,
+            spec.Network,
+            spec.Entrypoint,
+            spec.Command);
 
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default)
     {

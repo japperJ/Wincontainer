@@ -403,9 +403,12 @@ public class RuntimeContractTests
             .ToHashSet();
 
         methods.Should().Contain(nameof(IWslcDriver.GetVersionAsync));
+        methods.Should().Contain(nameof(IWslcDriver.ProbeCapabilitiesAsync));
         methods.Should().Contain(nameof(IWslcDriver.GetContainersAsync));
         methods.Should().Contain(nameof(IWslcDriver.StartContainerAsync));
         methods.Should().Contain(nameof(IWslcDriver.StopContainerAsync));
+        methods.Should().Contain(nameof(IWslcDriver.RestartContainerAsync));
+        methods.Should().Contain(nameof(IWslcDriver.GetImageIdentityAsync));
         methods.Should().Contain(nameof(IWslcDriver.RemoveContainerAsync));
         methods.Should().Contain(nameof(IWslcDriver.GetImagesAsync));
         methods.Should().Contain(nameof(IWslcDriver.PullImageAsync));
@@ -418,7 +421,38 @@ public class RuntimeContractTests
         methods.Should().Contain(nameof(IWslcDriver.CreateNetworkAsync));
         methods.Should().Contain(nameof(IWslcDriver.RemoveNetworkAsync));
         methods.Should().Contain(nameof(IWslcDriver.InspectNetworkAsync));
+        methods.Should().Contain(nameof(IWslcDriver.RunContainerAsync));
         methods.Should().Contain(nameof(IContainerLogStreamer.StartLogStreamAsync));
+    }
+
+    [Fact]
+    public void WslcDriver_ShouldExposeTypedComposeDriverMethods()
+    {
+        typeof(IWslcDriver).GetMethod(
+                nameof(IWslcDriver.CreateVolumeAsync),
+                [typeof(string), typeof(IReadOnlyDictionary<string, string>), typeof(CancellationToken)])
+            .Should().NotBeNull();
+        typeof(IWslcDriver).GetMethod(
+                nameof(IWslcDriver.CreateNetworkAsync),
+                [typeof(string), typeof(IReadOnlyDictionary<string, string>), typeof(CancellationToken)])
+            .Should().NotBeNull();
+        typeof(IWslcDriver).GetMethod(
+                nameof(IWslcDriver.RunContainerAsync),
+                [typeof(ContainerRunSpec), typeof(CancellationToken)])
+            .Should().NotBeNull();
+
+        typeof(WslcDriver).GetMethod(
+                nameof(WslcDriver.CreateVolumeAsync),
+                [typeof(string), typeof(IReadOnlyDictionary<string, string>), typeof(CancellationToken)])
+            .Should().NotBeNull();
+        typeof(WslcDriver).GetMethod(
+                nameof(WslcDriver.CreateNetworkAsync),
+                [typeof(string), typeof(IReadOnlyDictionary<string, string>), typeof(CancellationToken)])
+            .Should().NotBeNull();
+        typeof(WslcDriver).GetMethod(
+                nameof(WslcDriver.RunContainerAsync),
+                [typeof(ContainerRunSpec), typeof(CancellationToken)])
+            .Should().NotBeNull();
     }
 
     [Fact]
@@ -1797,6 +1831,51 @@ public class RuntimeContractTests
     }
 
     [Fact]
+    public void StacksUi_ShouldReplaceComposeNavigationAndExposeReviewedLifecycleActions()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src/WinContainers.App"));
+        var navigation = File.ReadAllText(Path.Combine(root, "MainWindow.xaml"));
+        var dashboard = File.ReadAllText(Path.Combine(root, "Pages/DashboardPage.xaml"));
+        var stacks = File.ReadAllText(Path.Combine(root, "Pages/StacksControl.xaml"));
+        var codeBehind = File.ReadAllText(Path.Combine(root, "Pages/StacksControl.xaml.cs"));
+        var viewModel = File.ReadAllText(Path.Combine(root, "ViewModels/StacksViewModel.cs"));
+
+        navigation.Should().Contain("Content=\"Stacks\" Tag=\"Stacks\"");
+        navigation.Should().NotContain("Content=\"Compose\" Tag=\"Compose\"");
+        dashboard.Should().Contain("<local:StacksControl");
+        stacks.Should().Contain("Import YAML");
+        stacks.Should().Contain("Header=\"Paste Compose YAML\"");
+        stacks.Should().Contain("AcceptsReturn=\"True\"");
+        stacks.Should().Contain("TextWrapping=\"Wrap\"");
+        stacks.Should().Contain("Up").And.Contain("Restart").And.Contain("Stop").And.Contain("Down").And.Contain("Remove");
+        stacks.Should().Contain("Profiles");
+        stacks.Should().NotContain("{Binding");
+        viewModel.Should().Contain("ReviewToken");
+        viewModel.Should().Contain("CanApplyReview");
+        codeBehind.Should().Contain("ReviewAndApplyAsync");
+        codeBehind.Should().NotContain("review.HasBlockers");
+        codeBehind.Should().NotContain("project.ReviewToken");
+        File.Exists(Path.Combine(root, "Pages/ComposeControl.xaml")).Should().BeFalse();
+        var clientSource = File.ReadAllText(Path.Combine(root, "Services/WslcServiceClient.cs"));
+        clientSource.Should().Contain("reviewToken");
+        clientSource.Should().NotContain("effectiveToken");
+        var appSource = File.ReadAllText(Path.Combine(root, "App.xaml.cs"));
+        appSource.Should().Contain("composeProjectService: Services.GetRequiredService<IComposeProjectService>()");
+        appSource.Should().Contain("composeReviewStore: Services.GetRequiredService<IComposeReviewStore>()");
+    }
+
+    [Fact]
+    public void ContainersUi_ShouldRecognizeWincontainerComposeOwnershipLabel()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.App/Models/ContainerViewModel.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("wincontainer.compose.project");
+    }
+
+    [Fact]
     public void SettingsPage_ShouldShowTheAiEnableToggleAndCollapseProviderConfiguration()
     {
         var xamlPath = Path.GetFullPath(Path.Combine(
@@ -2222,7 +2301,7 @@ public class RuntimeContractTests
         var dashboard = File.ReadAllText(dashboardPath);
         var mainWindowCode = File.ReadAllText(mainWindowCodePath);
 
-        foreach (var tag in new[] { "Containers", "Images", "CreateContainer", "TemplateCatalog", "Compose", "Volumes", "Networks" })
+        foreach (var tag in new[] { "Containers", "Images", "CreateContainer", "TemplateCatalog", "Stacks", "Volumes", "Networks" })
         {
             mainWindow.Should().Contain($"Tag=\"{tag}\"");
             mainWindowCode.Should().Contain($"\"{tag}\"");
@@ -2625,9 +2704,11 @@ public class RuntimeContractTests
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
         public Task<string> GetContainersAsync(CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default) => Task.FromResult(string.Empty);
         public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
@@ -2637,15 +2718,28 @@ public class RuntimeContractTests
         public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => throw _cancellation;
         public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+            Task.FromResult(new ImageIdentityEvidence(image));
         public Task<string> GetVolumesAsync(CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> CreateVolumeAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> GetNetworksAsync(CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => Task.FromResult(string.Empty);
+        public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+        public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+            Task.FromResult(string.Empty);
+
+        public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+            Task.FromResult(string.Empty);
+
         public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null) => Task.FromResult(string.Empty);
+        public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) => Task.FromResult(string.Empty);
         public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult(string.Empty);
         public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default) => Task.FromResult(string.Empty);
     }

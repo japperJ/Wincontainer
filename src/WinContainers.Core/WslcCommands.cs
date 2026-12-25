@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace WinContainers.Core;
 
@@ -6,11 +7,36 @@ public static class WslcCommands
 {
     public static string Version() => "--version";
 
+    public static string RunHelp() => "run --help";
+
+    public static string NetworkCreateHelp() => "network create --help";
+
+    public static string VolumeCreateHelp() => "volume create --help";
+
+    public static string NetworkConnectHelp() => "network connect --help";
+
+    public static string ContainerStopHelp() => "container stop --help";
+
+    public static string ImageBuildHelp() => "image build --help";
+
     public static string ContainerPs() => "container ps --all --format json";
 
     public static string ContainerStart(string id) => $"container start {Quote(id)}";
 
     public static string ContainerStop(string id) => $"container stop {Quote(id)}";
+
+    public static string ContainerStop(string id, string? signal, int? timeoutSeconds)
+    {
+        var sb = new StringBuilder("container stop");
+        if (!string.IsNullOrWhiteSpace(signal))
+            sb.Append($" --signal {Quote(signal)}");
+        if (timeoutSeconds is not null)
+            sb.Append($" --time {timeoutSeconds.Value.ToString(CultureInfo.InvariantCulture)}");
+        sb.Append($" {Quote(id)}");
+        return sb.ToString();
+    }
+
+    public static string ContainerRestart(string id) => $"container restart {Quote(id)}";
 
     public static string ContainerRemove(string id, bool force = false) =>
         $"container rm {(force ? "--force " : string.Empty)}{Quote(id)}";
@@ -40,6 +66,15 @@ public static class WslcCommands
         return $"container exec {Quote(id)} {Quote(shell)} -c {Quote(shellCommand)}";
     }
 
+    public static string ContainerAddHostEntry(string id, string hostname, string ip)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(hostname);
+        ArgumentException.ThrowIfNullOrWhiteSpace(ip);
+        var shellCommand = $"printf '%s %s\\n' {ShellQuote(ip)} {ShellQuote(hostname)} >> /etc/hosts";
+        return ContainerExecShell(id, shellCommand);
+    }
+
     public static string ImageLs() => "image ls --format json";
 
     public static string ImagePull(string image) => $"image pull {Quote(image)}";
@@ -52,7 +87,13 @@ public static class WslcCommands
 
     public static string VolumeLs() => "volume ls --format json";
 
-    public static string VolumeCreate(string name) => $"volume create {Quote(name)}";
+    public static string VolumeCreate(string name, IReadOnlyDictionary<string, string>? labels = null)
+    {
+        var sb = new StringBuilder("volume create");
+        AppendLabels(sb, labels);
+        sb.Append($" {Quote(name)}");
+        return sb.ToString();
+    }
 
     public static string VolumeRemove(string name) => $"volume rm {Quote(name)}";
 
@@ -60,11 +101,30 @@ public static class WslcCommands
 
     public static string NetworkLs() => "network ls --format json";
 
-    public static string NetworkCreate(string name) => $"network create {Quote(name)}";
+    public static string NetworkCreate(string name, IReadOnlyDictionary<string, string>? labels = null)
+    {
+        var sb = new StringBuilder("network create");
+        AppendLabels(sb, labels);
+        sb.Append($" {Quote(name)}");
+        return sb.ToString();
+    }
 
     public static string NetworkRemove(string name) => $"network rm {Quote(name)}";
 
     public static string NetworkInspect(string name) => $"network inspect {Quote(name)}";
+
+    public static string NetworkConnect(string network, string container, IEnumerable<string>? aliases = null)
+    {
+        var sb = new StringBuilder("network connect");
+        if (aliases is not null)
+        {
+            foreach (var alias in aliases.Where(alias => !string.IsNullOrWhiteSpace(alias)))
+                sb.Append($" --network-alias {Quote(alias)}");
+        }
+
+        sb.Append($" {Quote(network)} {Quote(container)}");
+        return sb.ToString();
+    }
 
     public static string Login(string host, string username) => $"login {Quote(host)} --username {Quote(username)} --password-stdin";
 
@@ -97,6 +157,99 @@ public static class WslcCommands
                 sb.Append($" {Quote(token)}");
         }
         return sb.ToString();
+    }
+
+    public static string Run(ContainerRunSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+
+        var sb = new StringBuilder("run --detach");
+        if (!string.IsNullOrWhiteSpace(spec.Name))
+            sb.Append($" --name {Quote(spec.Name)}");
+        foreach (var port in spec.Ports.Where(port => !string.IsNullOrWhiteSpace(port)))
+            sb.Append($" --publish {Quote(port)}");
+        foreach (var volume in spec.Volumes.Where(volume => !string.IsNullOrWhiteSpace(volume)))
+            sb.Append($" --volume {Quote(volume)}");
+        foreach (var env in spec.Environment.Where(entry => !string.IsNullOrWhiteSpace(entry)))
+            sb.Append($" --env {Quote(env)}");
+        foreach (var tmpfs in spec.Tmpfs.Where(value => !string.IsNullOrWhiteSpace(value)))
+            sb.Append($" --tmpfs {Quote(tmpfs)}");
+        foreach (var dns in spec.Dns.Where(value => !string.IsNullOrWhiteSpace(value)))
+            sb.Append($" --dns {Quote(dns)}");
+        foreach (var search in spec.DnsSearch.Where(value => !string.IsNullOrWhiteSpace(value)))
+            sb.Append($" --dns-search {Quote(search)}");
+        foreach (var option in spec.DnsOptions.Where(value => !string.IsNullOrWhiteSpace(value)))
+            sb.Append($" --dns-option {Quote(option)}");
+        if (!string.IsNullOrWhiteSpace(spec.Network))
+            sb.Append($" --network {Quote(spec.Network)}");
+        foreach (var alias in spec.NetworkAliases.Where(value => !string.IsNullOrWhiteSpace(value)))
+            sb.Append($" --network-alias {Quote(alias)}");
+        AppendLabels(sb, spec.Labels);
+        if (!string.IsNullOrWhiteSpace(spec.RestartPolicy))
+            sb.Append($" --restart {Quote(spec.RestartPolicy)}");
+        if (!string.IsNullOrWhiteSpace(spec.StopSignal))
+            sb.Append($" --stop-signal {Quote(spec.StopSignal)}");
+        if (spec.StopTimeoutSeconds is not null)
+            sb.Append($" --stop-timeout {spec.StopTimeoutSeconds.Value.ToString(CultureInfo.InvariantCulture)}");
+        if (!string.IsNullOrWhiteSpace(spec.CpuLimit))
+            sb.Append($" --cpus {Quote(spec.CpuLimit)}");
+        if (!string.IsNullOrWhiteSpace(spec.MemoryLimit))
+            sb.Append($" --memory {Quote(spec.MemoryLimit)}");
+        if (spec.PidsLimit is not null)
+            sb.Append($" --pids-limit {spec.PidsLimit.Value.ToString(CultureInfo.InvariantCulture)}");
+        AppendHealthcheck(sb, spec.Healthcheck);
+        if (!string.IsNullOrWhiteSpace(spec.Entrypoint))
+            sb.Append($" --entrypoint {Quote(spec.Entrypoint)}");
+        sb.Append($" {Quote(spec.Image)}");
+        if (!string.IsNullOrWhiteSpace(spec.Command))
+        {
+            foreach (var token in spec.Command.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                sb.Append($" {Quote(token)}");
+        }
+
+        return sb.ToString();
+    }
+
+    private static void AppendHealthcheck(StringBuilder sb, ContainerHealthcheckSpec? healthcheck)
+    {
+        if (healthcheck is null)
+            return;
+        if (healthcheck.Disabled)
+        {
+            sb.Append(" --no-healthcheck");
+            return;
+        }
+
+        if (healthcheck.Test.Count > 0)
+        {
+            var test = healthcheck.Test.Count > 1
+                && (string.Equals(healthcheck.Test[0], "CMD", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(healthcheck.Test[0], "CMD-SHELL", StringComparison.OrdinalIgnoreCase))
+                ? string.Join(" ", healthcheck.Test.Skip(1))
+                : string.Join(" ", healthcheck.Test);
+            sb.Append($" --health-cmd {Quote(test)}");
+        }
+        if (!string.IsNullOrWhiteSpace(healthcheck.Interval))
+            sb.Append($" --health-interval {Quote(healthcheck.Interval)}");
+        if (!string.IsNullOrWhiteSpace(healthcheck.Timeout))
+            sb.Append($" --health-timeout {Quote(healthcheck.Timeout)}");
+        if (healthcheck.Retries is not null)
+            sb.Append($" --health-retries {healthcheck.Retries.Value.ToString(CultureInfo.InvariantCulture)}");
+        if (!string.IsNullOrWhiteSpace(healthcheck.StartPeriod))
+            sb.Append($" --health-start-period {Quote(healthcheck.StartPeriod)}");
+    }
+
+    private static void AppendLabels(StringBuilder sb, IReadOnlyDictionary<string, string>? labels)
+    {
+        if (labels is null || labels.Count == 0)
+            return;
+
+        foreach (var pair in labels.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key))
+                continue;
+            sb.Append($" --label {Quote($"{pair.Key}={pair.Value}")}");
+        }
     }
 
     /// <summary>

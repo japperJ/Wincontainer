@@ -9,9 +9,11 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HostFiltering;
 using ModelContextProtocol.Extensions.Skills;
 using WinContainers.Core;
+using WinContainers.Core.Compose;
 using WinContainers.Core.Models;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
 using WinContainers.Service.Templates;
 
 namespace WinContainers.Service.Host;
@@ -26,7 +28,11 @@ public static class ServiceHost
         IWslcDriver? driverOverride = null,
         TemplateCatalogOptions? templateCatalogOptions = null,
         ContainerConfigFileStore? containerConfigStore = null,
-        IContainerLogStreamer? logStreamerOverride = null)
+        IContainerLogStreamer? logStreamerOverride = null,
+        ComposeProjectStore? composeProjectStore = null,
+        TimeProvider? timeProvider = null,
+        IComposeReviewStore? composeReviewStore = null,
+        IComposeProjectService? composeProjectService = null)
     {
         var builder = WebApplication.CreateBuilder(args);
         var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
@@ -114,7 +120,7 @@ public static class ServiceHost
         builder.Services.AddSingleton<ContainerAccessService>();
         builder.Services.AddSingleton<ImageUploadStore>();
         builder.Services.AddWincontainerTemplateCatalog(templateCatalogOptions);
-        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(timeProvider ?? TimeProvider.System);
         builder.Services.AddSingleton<ITemplateInstallPreviewStore, TemplateInstallPreviewStore>();
         builder.Services.AddSingleton<ITemplateInstallConflictProbe, TemplateInstallConflictProbe>();
         builder.Services.AddSingleton<ITemplateReadinessProbe>(provider => new TemplateReadinessProbe(
@@ -128,6 +134,18 @@ public static class ServiceHost
         builder.Services.AddSingleton<ITemplateInstallProvenanceStore>(provider => new TemplateInstallProvenanceStore(
             provider.GetRequiredService<ContainerConfigFileStore>().StorageDirectory));
         builder.Services.AddSingleton<TemplateInstallationService>();
+        builder.Services.AddSingleton(composeProjectStore ?? new ComposeProjectStore(
+            ComposeProjectStore.DefaultStorageDirectory,
+            new DpapiContainerConfigProtector()));
+        if (composeReviewStore is not null)
+            builder.Services.AddSingleton(composeReviewStore);
+        else
+            builder.Services.AddSingleton<IComposeReviewStore>(provider =>
+                new ComposeReviewStore(provider.GetRequiredService<TimeProvider>()));
+        if (composeProjectService is not null)
+            builder.Services.AddSingleton(composeProjectService);
+        else
+            builder.Services.AddSingleton<IComposeProjectService, ComposeProjectService>();
 
         builder.Services.Configure<FormOptions>(o =>
         {
@@ -433,6 +451,218 @@ public static class ServiceHost
         app.MapDelete("/api/networks/{name}", async (string name, CancellationToken ct) =>
             Results.Ok(new { output = await driver.RemoveNetworkAsync(name, ct) }));
 
+        app.MapPost("/api/compose/projects", async (
+            ComposeImportRequestDto request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var files = request.Files ?? [];
+            if (string.IsNullOrWhiteSpace(request.Yaml)
+                && string.IsNullOrWhiteSpace(request.SourcePath)
+                && files.Count == 0)
+            {
+                return Results.BadRequest(new { error = "The Compose YAML is required." });
+            }
+
+            try
+            {
+                var result = await compose.ImportAsync(
+                    new ComposeImportRequest(
+                        request.Yaml ?? string.Empty,
+                        request.Name,
+                        request.SourcePath)
+                    {
+                        Files = files,
+                        MergeFiles = request.MergeFiles ?? [],
+                        Environment = request.Environment
+                    },
+                    ct);
+                return Results.Ok(result);
+            }
+            catch (ComposeParseException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPut("/api/compose/projects/{name}", async (
+            string name,
+            ComposeImportRequestDto request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var files = request.Files ?? [];
+            if (string.IsNullOrWhiteSpace(request.Yaml)
+                && string.IsNullOrWhiteSpace(request.SourcePath)
+                && files.Count == 0)
+            {
+                return Results.BadRequest(new { error = "The Compose YAML is required." });
+            }
+
+            try
+            {
+                var result = await compose.ImportAsync(
+                    new ComposeImportRequest(request.Yaml ?? string.Empty, name, request.SourcePath)
+                    {
+                        Files = files,
+                        MergeFiles = request.MergeFiles ?? [],
+                        Environment = request.Environment,
+                        ExpectedProjectName = name
+                    },
+                    ct);
+                return Results.Ok(result);
+            }
+            catch (ComposeParseException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapGet("/api/compose/projects", async (
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var projects = await compose.ListStatusAsync(ct);
+            return Results.Ok(new { projects });
+        });
+
+        app.MapGet("/api/compose/projects/{name}", GetComposeProjectStatusAsync);
+
+        app.MapGet("/api/compose/projects/{name}/status", GetComposeProjectStatusAsync);
+
+        app.MapPost("/api/compose/projects/{name}/review", async (
+            string name,
+            HttpRequest httpRequest,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            IReadOnlyList<string>? bodyProfiles = null;
+            string? bodyOperation = null;
+            if (httpRequest.HasJsonContentType())
+            {
+                try
+                {
+                    var body = await httpRequest.ReadFromJsonAsync<ComposeProfilesRequest>(ct);
+                    bodyProfiles = body?.Profiles;
+                    bodyOperation = body?.Operation;
+                }
+                catch (JsonException)
+                {
+                    return Results.BadRequest(new { error = "The Compose review request body is invalid." });
+                }
+            }
+
+            var operation = ComposeOperation.Up;
+            var requestedOperation = httpRequest.Query["operation"].FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(requestedOperation))
+                requestedOperation = bodyOperation;
+            if (!string.IsNullOrWhiteSpace(requestedOperation)
+                && (!Enum.TryParse<ComposeOperation>(requestedOperation, ignoreCase: true, out operation)
+                    || !Enum.IsDefined(operation)))
+            {
+                return Results.BadRequest(new { error = "The requested Compose lifecycle operation is not valid." });
+            }
+
+            var profiles = ReadComposeProfiles(httpRequest, bodyProfiles);
+            var review = await compose.ReviewAsync(name, operation, profiles, ct);
+            return review is null
+                ? Results.NotFound(new { error = "Compose Project was not found." })
+                : Results.Ok(review);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/up", async (
+            string name,
+            HttpRequest httpRequest,
+            ComposeApplyRequest request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var profiles = ReadComposeProfiles(httpRequest, request.Profiles);
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Up, request.ReviewToken, profiles, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/down", async (
+            string name,
+            HttpRequest httpRequest,
+            ComposeApplyRequest request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var profiles = ReadComposeProfiles(httpRequest, request.Profiles);
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Down, request.ReviewToken, profiles, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/stop", async (
+            string name,
+            HttpRequest httpRequest,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var (body, parseError) = await ReadOptionalComposeApplyAsync(httpRequest, ct);
+            if (parseError is not null)
+                return parseError;
+            var profiles = ReadComposeProfiles(httpRequest, body?.Profiles);
+            var outcome = string.IsNullOrWhiteSpace(body?.ReviewToken)
+                ? await compose.StopAsync(name, ct)
+                : await compose.ApplyAsync(name, ComposeOperation.Stop, body.ReviewToken, profiles, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapPost("/api/compose/projects/{name}/remove", RemoveComposeProjectAsync);
+
+        app.MapDelete("/api/compose/projects/{name}", RemoveComposeProjectAsync);
+
+        app.MapPost("/api/compose/projects/{name}/restart", async (
+            string name,
+            HttpRequest httpRequest,
+            ComposeApplyRequest request,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var profiles = ReadComposeProfiles(httpRequest, request.Profiles);
+            var outcome = await compose.ApplyAsync(name, ComposeOperation.Restart, request.ReviewToken, profiles, ct);
+            return ComposeOutcomeResult(outcome);
+        });
+
+        app.MapGet("/api/compose/projects/{name}/plan", async (
+            string name,
+            string? operation,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            var requested = string.IsNullOrWhiteSpace(operation) ? nameof(ComposeOperation.Up) : operation;
+            if (!Enum.TryParse<ComposeOperation>(requested, ignoreCase: true, out var parsed)
+                || !Enum.IsDefined(parsed))
+            {
+                return Results.BadRequest(new { error = "The requested Compose lifecycle operation is not valid." });
+            }
+
+            var plan = await compose.PlanAsync(name, parsed, ct);
+            return plan is null
+                ? Results.NotFound(new { error = "Compose Project was not found." })
+                : Results.Ok(plan);
+        });
+
+        app.MapGet("/api/compose/projects/{name}/plan/{operation}", async (
+            string name,
+            string operation,
+            IComposeProjectService compose,
+            CancellationToken ct) =>
+        {
+            if (!Enum.TryParse<ComposeOperation>(operation, ignoreCase: true, out var parsed)
+                || !Enum.IsDefined(parsed))
+            {
+                return Results.BadRequest(new { error = "The requested Compose lifecycle operation is not valid." });
+            }
+
+            var plan = await compose.PlanAsync(name, parsed, ct);
+            return plan is null
+                ? Results.NotFound(new { error = "Compose Project was not found." })
+                : Results.Ok(plan);
+        });
+
         app.MapGet("/api/runtime/version", async (CancellationToken ct) =>
             Results.Ok(new { version = await driver.GetVersionAsync(ct) }));
 
@@ -583,6 +813,97 @@ public static class ServiceHost
         app.MapMcp("/mcp");
 
         return app;
+    }
+
+    private static async Task<IResult> GetComposeProjectStatusAsync(
+        string name,
+        IComposeProjectService compose,
+        CancellationToken ct)
+    {
+        var status = await compose.GetStatusAsync(name, ct);
+        return status is null
+            ? Results.NotFound(new { error = "Compose Project was not found." })
+            : Results.Ok(status);
+    }
+
+    private static async Task<IResult> RemoveComposeProjectAsync(
+        string name,
+        HttpRequest httpRequest,
+        IComposeProjectService compose,
+        CancellationToken ct)
+    {
+        var (body, parseError) = await ReadOptionalComposeApplyAsync(httpRequest, ct);
+        if (parseError is not null)
+            return parseError;
+        var profiles = ReadComposeProfiles(httpRequest, body?.Profiles);
+        var outcome = string.IsNullOrWhiteSpace(body?.ReviewToken)
+            ? await compose.RemoveAsync(name, ct)
+            : await compose.ApplyAsync(name, ComposeOperation.Remove, body.ReviewToken, profiles, ct);
+        return ComposeOutcomeResult(outcome);
+    }
+
+    private static async Task<(ComposeApplyRequest? Body, IResult? Error)> ReadOptionalComposeApplyAsync(
+        HttpRequest request,
+        CancellationToken ct)
+    {
+        if (!request.HasJsonContentType())
+            return (null, null);
+        try
+        {
+            var body = await request.ReadFromJsonAsync<ComposeApplyRequest>(ct);
+            return (body, null);
+        }
+        catch (JsonException)
+        {
+            return (null, Results.BadRequest(new { error = "The Compose apply request body is invalid." }));
+        }
+    }
+
+    private static IReadOnlyList<string> ReadComposeProfiles(
+        HttpRequest request,
+        IReadOnlyList<string>? bodyProfiles)
+    {
+        var profiles = new List<string>();
+        if (bodyProfiles is not null)
+            profiles.AddRange(bodyProfiles);
+        if (request.Query.TryGetValue("profiles", out var queryValues))
+        {
+            foreach (var value in queryValues)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                    continue;
+                profiles.AddRange(value.Split(
+                    ',',
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            }
+        }
+
+        return ComposeProfiles.NormalizeSelection(profiles);
+    }
+
+    private static IResult ComposeOutcomeResult(ComposeApplyOutcome outcome)
+    {
+        if (outcome.Success)
+            return Results.Ok(outcome);
+        if (string.Equals(outcome.FailureReason, "project_not_found", StringComparison.Ordinal))
+            return Results.NotFound(outcome);
+        if (outcome.FailureReason is "invalid_token"
+            or "token_expired"
+            or "token_project_mismatch"
+            or "config_drift"
+            or "inventory_drift"
+            or "image_drift"
+            or "blocked_configuration"
+            or "container_name_conflict"
+            or ComposeReconciliationPlanner.PortConflictCode
+            or "preflight_failed"
+            or ComposeReconciliationPlanner.InstanceLimitExceededCode
+            or "not_applied")
+        {
+            return Results.Json(outcome, statusCode: StatusCodes.Status409Conflict);
+        }
+
+        return Results.Json(outcome, statusCode: StatusCodes.Status500InternalServerError);
     }
 
     private static bool IsLocalHostAddress(string address)
@@ -890,3 +1211,14 @@ public sealed record ContainerAccessRequest(string ContainerId, bool AllowLocalN
 public sealed record CreateVolumeRequest(string Name);
 public sealed record CreateNetworkRequest(string Name);
 public sealed record ExecCommandRequest(string Command, bool UseShell = false, string? Shell = null);
+public sealed record ComposeImportRequestDto(
+    string? Yaml,
+    string? Name = null,
+    string? SourcePath = null,
+    IReadOnlyList<string>? Files = null,
+    IReadOnlyList<string>? MergeFiles = null,
+    IReadOnlyDictionary<string, string?>? Environment = null);
+public sealed record ComposeApplyRequest(
+    string? ReviewToken,
+    IReadOnlyList<string>? Profiles = null);
+public sealed record ComposeProfilesRequest(IReadOnlyList<string>? Profiles = null, string? Operation = null);

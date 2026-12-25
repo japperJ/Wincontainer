@@ -1,8 +1,11 @@
 using System.Collections;
 using System.ComponentModel;
 using System.Reflection;
+using System.Text.Json;
 using Microsoft.Extensions.AI;
+using WinContainers.Core.Compose;
 using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
 
 namespace WinContainers.AI;
 
@@ -27,26 +30,53 @@ public sealed class AgentToolRegistry
     };
 
     private readonly List<AgentTool> _tools;
+    private readonly ToolImplementations _implementations;
 
     public AgentToolRegistry(IWslcDriver driver, ComposeFileSaver compose)
+        : this(driver, compose, null)
+    {
+    }
+
+    public AgentToolRegistry(
+        IWslcDriver driver,
+        ComposeFileSaver compose,
+        IComposeProjectService? composeProjectService)
     {
         ArgumentNullException.ThrowIfNull(driver);
         ArgumentNullException.ThrowIfNull(compose);
 
-        var implementations = new ToolImplementations(driver, compose);
+        _implementations = new ToolImplementations(driver, compose, composeProjectService);
         var methods = typeof(ToolImplementations)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
 
         _tools = [];
         foreach (var method in methods)
         {
-            var function = AIFunctionFactory.Create(method, implementations, new AIFunctionFactoryOptions
+            if (string.Equals(method.Name, "deploy_compose_stack", StringComparison.Ordinal)
+                && composeProjectService is null)
+            {
+                continue;
+            }
+
+            var function = AIFunctionFactory.Create(method, _implementations, new AIFunctionFactoryOptions
             {
                 Name = method.Name,
             });
-            _tools.Add(new AgentTool(function, DestructiveToolNames.Contains(method.Name)));
+            _tools.Add(new AgentTool(
+                function,
+                DestructiveToolNames.Contains(method.Name)
+                || string.Equals(method.Name, "deploy_compose_stack", StringComparison.Ordinal)));
         }
     }
+
+    /// <summary>
+    /// Supplies the app's human approval boundary for the reviewed Compose tool. This is
+    /// deliberately separate from the normal destructive-action switch: Compose approval is
+    /// required even when that switch (the assistant's auto-approve setting) is disabled.
+    /// </summary>
+    public void SetComposeApprovalHandler(
+        Func<ComposeReview, AgentStep, CancellationToken, Task<bool>>? approvalHandler)
+        => _implementations.SetComposeApprovalHandler(approvalHandler);
 
     /// <summary>All tools, as required by <see cref="ChatOptions.Tools"/>.</summary>
     public IReadOnlyList<AITool> Tools => _tools.Select(t => t.Function).ToList();
@@ -56,7 +86,7 @@ public sealed class AgentToolRegistry
     /// <summary>Returns whether a tool call can materially affect the host or container state.</summary>
     public static bool RequiresConfirmation(string name, IReadOnlyDictionary<string, object?>? arguments)
     {
-        if (DestructiveToolNames.Contains(name) || name == "exec_command")
+        if (DestructiveToolNames.Contains(name) || name is "exec_command" or "deploy_compose_stack")
             return true;
 
         return name == "run_container"
@@ -111,6 +141,7 @@ public sealed class AgentToolRegistry
             "remove_network" => $"Remove network '{Get("name")}'",
             "remove_container" => $"Remove container '{Get("id")}'",
             "save_compose_file" => $"Save compose file '{Get("filename")}'",
+            "deploy_compose_stack" => "Review and deploy a Compose Project",
             _ => name,
         };
 
@@ -141,12 +172,22 @@ public sealed class ToolImplementations
 {
     private readonly IWslcDriver _driver;
     private readonly ComposeFileSaver _compose;
+    private readonly IComposeProjectService? _composeProjectService;
+    private Func<ComposeReview, AgentStep, CancellationToken, Task<bool>>? _composeApprovalHandler;
 
-    public ToolImplementations(IWslcDriver driver, ComposeFileSaver compose)
+    public ToolImplementations(
+        IWslcDriver driver,
+        ComposeFileSaver compose,
+        IComposeProjectService? composeProjectService = null)
     {
         _driver = driver;
         _compose = compose;
+        _composeProjectService = composeProjectService;
     }
+
+    internal void SetComposeApprovalHandler(
+        Func<ComposeReview, AgentStep, CancellationToken, Task<bool>>? approvalHandler)
+        => _composeApprovalHandler = approvalHandler;
 
     [Description("List all containers managed by the runtime. Returns JSON output from wslc.")]
     public async Task<string> list_containers(CancellationToken ct) => await _driver.GetContainersAsync(ct);
@@ -271,4 +312,198 @@ public sealed class ToolImplementations
         await Task.Yield();
         return _compose.Save(filename, yaml);
     }
+
+    [Description("Import a Compose YAML project, show its redacted compatibility review, and deploy it only after explicit human approval. The review and result never include secret values.")]
+    public async Task<string> deploy_compose_stack(
+        [Description("The full Compose YAML content to import")] string yaml,
+        [Description("Optional Compose project name")] string? name = null,
+        [Description("Optional comma-separated Compose profiles to activate")] string? profiles = null,
+        CancellationToken ct = default)
+    {
+        if (_composeProjectService is null)
+            return ComposeAgentResult.Failure("compose_unavailable", "Compose deployment is unavailable.");
+
+        if (string.IsNullOrWhiteSpace(yaml))
+            return ComposeAgentResult.Failure("invalid_request", "Compose YAML is required.");
+
+        if (_composeApprovalHandler is null)
+            return ComposeAgentResult.Failure("approval_required", "Deployment requires explicit approval on the redacted Compatibility Review.");
+
+        try
+        {
+            var request = new ComposeImportRequest(yaml, name);
+            var selectedProfiles = ParseProfiles(profiles);
+            var imported = await _composeProjectService.ReviewImportAsync(request, selectedProfiles, ct);
+            var review = imported.Review;
+            if (review is null)
+                return ComposeAgentResult.Failure("review_unavailable", "The Compose compatibility review could not be created.");
+
+            var approvalStep = new AgentStep
+            {
+                Name = "deploy_compose_stack",
+                Preview = ComposeAgentResult.ReviewPreview(review)
+            };
+            var approved = await _composeApprovalHandler(review, approvalStep, ct);
+            if (!approved)
+            {
+                _composeProjectService.DiscardReview(review.ReviewToken);
+                return ComposeAgentResult.Failure("approval_required", "Deployment was not approved after the redacted Compatibility Review.");
+            }
+
+            var outcome = await _composeProjectService.ApplyImportAsync(
+                request,
+                review.ReviewToken,
+                selectedProfiles,
+                ct);
+            return ComposeAgentResult.Outcome(outcome);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Parser/runtime exceptions can contain interpolated or echoed Compose values. Do
+            // not pass exception text across the AI boundary.
+            return ComposeAgentResult.Failure("compose_deployment_failed", "Compose deployment could not be completed.");
+        }
+    }
+
+    private static IReadOnlyList<string> ParseProfiles(string? profiles) =>
+        string.IsNullOrWhiteSpace(profiles)
+            ? []
+            : profiles.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(profile => profile, StringComparer.Ordinal)
+                .ToList();
+}
+
+/// <summary>Value-free projection used at the AI boundary for Compose review and outcomes.</summary>
+internal static class ComposeAgentResult
+{
+    private static readonly IReadOnlySet<string> FailureReasons = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "runtime_error", "blocked_configuration", "preflight_failed", "project_not_found",
+        "invalid_token", "token_expired", "config_drift", "inventory_drift", "image_drift",
+        "compose_unavailable", "invalid_request", "review_unavailable", "approval_required",
+        "compose_deployment_failed", "not_applied", "staging_cleanup_failed", "preflight_failed"
+    };
+
+    private static readonly IReadOnlySet<string> ServiceActions = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "create", "created", "recreate", "recreated", "start", "started", "stop", "stopped",
+        "remove", "removed", "restart", "restarted", "kept", "keep", "wait", "configure",
+        "configured", "pull"
+    };
+
+    private static readonly IReadOnlySet<string> ServiceStatuses = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "running", "stopped", "created", "started", "removed", "missing", "failed",
+        "blocked", "not_created", "restarted", "already_stopped", "configured"
+    };
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false
+    };
+
+    public static string ReviewPreview(ComposeReview review)
+    {
+        var counts = review.Rows
+            .GroupBy(row => row.Outcome)
+            .OrderBy(group => group.Key)
+            .Select(group => $"{group.Key.ToString().ToLowerInvariant()}={group.Count()}");
+        var services = string.Join(", ", review.Services.Select(service => service.Service));
+        var lines = new List<string>
+        {
+            $"Review Compose Project '{review.ProjectName}': {review.Services.Count} service(s) [{services}]. Outcomes: {string.Join(", ", counts)}."
+        };
+        if (review.Engine is { } engine)
+        {
+            lines.Add($"Engine: {engine.Version} (minimum met: {engine.MeetsMinimumVersion}, probed: {engine.Probed}).");
+            if (engine.MissingCapabilities.Count > 0)
+                lines.Add($"Missing capabilities: {string.Join(", ", engine.MissingCapabilities)}.");
+        }
+        if (review.Inventory is { } inventory)
+        {
+            lines.Add($"Inventory: {inventory.Containers} container(s), {inventory.Volumes} volume(s), {inventory.Networks} network(s), {inventory.Images} image(s); available: {inventory.Available}.");
+        }
+        if (review.Plan is { } plan)
+        {
+            lines.Add($"Plan ({plan.Operation}): " + string.Join(", ", plan.Entries.Select(entry =>
+                $"{entry.Service}={entry.Action} ({entry.Reason})")));
+        }
+        foreach (var service in review.Services)
+        {
+            lines.Add(
+                $"- service {service.Service}: image={service.Image}, container={service.ContainerName ?? "(default)"}, " +
+                $"ports=[{string.Join(", ", service.Ports)}], env names=[{string.Join(", ", service.EnvironmentVariables)}], volumes={service.VolumeCount}");
+        }
+        foreach (var row in review.Rows.Where(row => row.Outcome != ComposeReviewOutcome.Supported))
+        {
+            var service = string.IsNullOrWhiteSpace(row.Service) ? "project" : row.Service;
+            lines.Add($"- {service} {row.Setting}: {row.Outcome.ToString().ToLowerInvariant()} — {row.Message}");
+        }
+        return string.Join("\n", lines);
+    }
+
+    public static string Outcome(ComposeApplyOutcome outcome)
+    {
+        var projection = new
+        {
+            projectName = outcome.ProjectName,
+            operation = outcome.Operation.ToString().ToLowerInvariant(),
+            success = outcome.Success,
+            failureReason = SafeFailureReason(outcome.FailureReason),
+            services = outcome.Services.Select(service => new
+            {
+                service = service.Service,
+                action = SafeValue(service.Action, ServiceActions, "operation"),
+                status = SafeValue(service.Status, ServiceStatuses, "unknown")
+            }).ToList(),
+            serviceCount = outcome.Services.Count,
+            createdResourceCount = outcome.CreatedResources.Count,
+            retainedResourceCount = outcome.RetainedResources.Count,
+            createdResources = SafeResourceNames(outcome.CreatedResources, outcome),
+            retainedResources = SafeResourceNames(outcome.RetainedResources, outcome)
+        };
+        return JsonSerializer.Serialize(projection, JsonOptions);
+    }
+
+    private static IReadOnlyList<string> SafeResourceNames(
+        IReadOnlyList<string> resources,
+        ComposeApplyOutcome outcome)
+    {
+        var anchors = new List<string> { outcome.ProjectName };
+        anchors.AddRange(outcome.Services.Select(service => service.Service));
+        var result = new List<string>();
+        foreach (var resource in resources)
+        {
+            if (string.IsNullOrWhiteSpace(resource))
+                continue;
+            var separator = resource.IndexOf(':', StringComparison.Ordinal);
+            var kind = separator > 0 ? resource[..separator] : "resource";
+            var name = separator > 0 ? resource[(separator + 1)..] : resource;
+            var safe = name.Length > 0
+                && anchors.Any(anchor => !string.IsNullOrWhiteSpace(anchor)
+                    && name.Contains(anchor, StringComparison.OrdinalIgnoreCase));
+            result.Add(safe ? $"{kind}:{name}" : $"{kind}:<redacted>");
+        }
+        return result;
+    }
+
+    private static string? SafeFailureReason(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureReasons, "operation_failed");
+
+    private static string SafeValue(string? value, IReadOnlySet<string> allowed, string fallback) =>
+        value is not null && allowed.Contains(value) ? value : fallback;
+
+    public static string Failure(string reason, string message) =>
+        JsonSerializer.Serialize(new
+        {
+            success = false,
+            failureReason = reason,
+            message
+        }, JsonOptions);
 }

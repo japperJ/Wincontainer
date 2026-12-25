@@ -7,6 +7,7 @@ using WinContainers.Core;
 using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
+using WinContainers.Core.Compose;
 
 namespace WinContainers_App.Services;
 
@@ -284,6 +285,158 @@ public sealed class WslcServiceClient : IWslcServiceClient
         ApplyAuth(request);
         var (json, _, _) = await SendAndReadBodyAsync(request);
         return ExtractField(json, "output") ?? json;
+    }
+
+    public async Task<IReadOnlyList<ComposeProjectStatus>> ListComposeProjectsAsync()
+    {
+        using var request = CreateRequest(HttpMethod.Get, "/api/compose/projects");
+        var (json, success, status) = await SendAndReadBodyAsync(request);
+        if (!success)
+            throw CreateApiException(json, status, "Unable to list Compose Projects.");
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (!document.RootElement.TryGetProperty("projects", out var projects))
+                return [];
+            return JsonSerializer.Deserialize<List<ComposeProjectStatus>>(projects.GetRawText(), JsonOptions) ?? [];
+        }
+        catch (JsonException ex)
+        {
+            throw new HttpRequestException("The Compose Project list response was invalid.", ex);
+        }
+    }
+
+    public async Task<ComposeReview?> ReviewComposeProjectAsync(
+        string projectName,
+        IReadOnlyList<string>? profiles = null,
+        ComposeOperation operation = ComposeOperation.Up)
+    {
+        using var request = CreateRequest(HttpMethod.Post, $"/api/compose/projects/{Escape(projectName)}/review");
+        request.Content = JsonContent.Create(new { profiles = profiles ?? [], operation = operation.ToString() });
+        var (json, success, status) = await SendAndReadBodyAsync(request);
+        if (!success)
+        {
+            if (status == HttpStatusCode.NotFound)
+                return null;
+            throw CreateApiException(json, status, "Unable to review the Compose Project.");
+        }
+        return Deserialize<ComposeReview>(json, "The Compose Project review response was invalid.");
+    }
+
+    public async Task<ComposeImportResult> ImportComposeProjectAsync(string yaml, string? projectName = null, string? sourcePath = null)
+    {
+        using var request = CreateRequest(HttpMethod.Post, "/api/compose/projects");
+        request.Content = JsonContent.Create(new { yaml, name = projectName, sourcePath });
+        var (json, success, status) = await SendAndReadBodyAsync(request);
+        if (!success)
+            throw CreateApiException(json, status, "Unable to import the Compose Project.");
+        return Deserialize<ComposeImportResult>(json, "The Compose import response was invalid.")
+            ?? throw new HttpRequestException("The Compose import response was empty.");
+    }
+
+    public async Task<ComposeImportResult> UpdateComposeProjectAsync(string projectName, string yaml, string? sourcePath = null)
+    {
+        using var request = CreateRequest(HttpMethod.Put, $"/api/compose/projects/{Escape(projectName)}");
+        request.Content = JsonContent.Create(new { yaml, name = projectName, sourcePath });
+        var (json, success, status) = await SendAndReadBodyAsync(request);
+        if (!success)
+            throw CreateApiException(json, status, "Unable to update the Compose Project.");
+        return Deserialize<ComposeImportResult>(json, "The Compose update response was invalid.")
+            ?? throw new HttpRequestException("The Compose update response was empty.");
+    }
+
+    public async Task<ComposeApplyOutcome> ApplyComposeOperationAsync(
+        string projectName,
+        ComposeOperation operation,
+        string reviewToken,
+        IReadOnlyList<string>? profiles = null)
+    {
+        var route = operation switch
+        {
+            ComposeOperation.Up => "up",
+            ComposeOperation.Down => "down",
+            ComposeOperation.Restart => "restart",
+            ComposeOperation.Stop => "stop",
+            ComposeOperation.Remove => "remove",
+            _ => throw new ArgumentException("Only reviewed lifecycle operations can be applied here.", nameof(operation))
+        };
+        using var request = CreateRequest(HttpMethod.Post, $"/api/compose/projects/{Escape(projectName)}/{route}");
+        request.Content = JsonContent.Create(new { reviewToken, profiles = profiles ?? [] });
+        var (json, success, status) = await SendAndReadBodyAsync(request);
+        return ReadComposeOutcome(json, success, status, "Unable to apply the reviewed Compose Project operation.");
+    }
+
+    public async Task<ComposeApplyOutcome> StopComposeProjectAsync(string projectName)
+    {
+        using var request = CreateRequest(HttpMethod.Post, $"/api/compose/projects/{Escape(projectName)}/stop");
+        var (json, success, status) = await SendAndReadBodyAsync(request);
+        return ReadComposeOutcome(json, success, status, "Unable to stop the Compose Project.");
+    }
+
+    public async Task<ComposeApplyOutcome> RemoveComposeProjectAsync(string projectName)
+    {
+        using var request = CreateRequest(HttpMethod.Post, $"/api/compose/projects/{Escape(projectName)}/remove");
+        var (json, success, status) = await SendAndReadBodyAsync(request);
+        return ReadComposeOutcome(json, success, status, "Unable to remove the Compose Project.");
+    }
+
+    private HttpRequestMessage CreateRequest(HttpMethod method, string path)
+    {
+        var request = new HttpRequestMessage(method, $"{_baseUrl}{path}");
+        ApplyAuth(request);
+        return request;
+    }
+
+    private static string Escape(string value) => Uri.EscapeDataString(value);
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    private static T? Deserialize<T>(string json, string message)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json, JsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            throw new HttpRequestException(message, ex);
+        }
+    }
+
+    private static ComposeApplyOutcome ReadComposeOutcome(
+        string json,
+        bool success,
+        HttpStatusCode status,
+        string message)
+    {
+        if (!success)
+        {
+            try
+            {
+                var refused = JsonSerializer.Deserialize<ComposeApplyOutcome>(json, JsonOptions);
+                if (refused is not null)
+                    return refused;
+            }
+            catch (JsonException)
+            {
+                // Fall through to the shared API error message for non-outcome responses.
+            }
+
+            throw CreateApiException(json, status, message);
+        }
+
+        return Deserialize<ComposeApplyOutcome>(json, "The Compose operation response was invalid.")
+            ?? throw new HttpRequestException(message);
+    }
+
+    private static HttpRequestException CreateApiException(string json, HttpStatusCode status, string fallback)
+    {
+        var error = ExtractField(json, "error") ?? ExtractField(json, "message") ?? fallback;
+        return new HttpRequestException($"{error} (HTTP {(int)status}).", null, status);
     }
 
     private async Task<(string Body, bool IsSuccessStatusCode, HttpStatusCode StatusCode)> SendAndReadBodyAsync(HttpRequestMessage request)

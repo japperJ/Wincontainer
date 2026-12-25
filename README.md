@@ -298,8 +298,13 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `preview_template_install` | Resolve an Installable Template into an Install Preview. Required input: `templateId`; optional `parameters` map of Install Parameter names to values. Returns the preview ID, resolved parameters, the digest-pinned image, service ports, named volumes, the requested network, required secret names, warnings and the reported Readiness Check, and fails closed on container-name, host-port, named-volume or network conflicts without resolving them. Read-only; never pulls, runs or changes anything. |
 | `install_template` | Install an Installable Template from a valid, unconsumed Install Preview — requires in-request human Allow/Deny elicitation and every required secret supplied in that same form. Pulls and runs the exact digest-pinned image from the preview, persists the run configuration in protected local storage, records non-secret Template Provenance, and runs the declared Readiness Check (`stable-running`, `tcp` or `http`) within a bounded timeout, reporting `passed`, `failed` or `unavailable` with a reason. `success` is true only when creation completed, the container was observed stably running, and Readiness did not fail. DESTRUCTIVE: a preview is single-use and is consumed even when installation fails. |
 | `get_template_provenance` | Read Template Provenance for an installed container. Optional input: `containerName`; omit it to list every recorded installation. Read-only and non-secret: it never returns secret values. |
+| `list_stacks` | List saved Compose Projects with redacted per-service status. Read-only; no approval required. |
+| `compose_ps` | Show redacted status for one saved Compose Project. Read-only; no approval required. |
+| `compose_up` | Bring up a saved Compose Project through its redacted Compatibility Review. Requires explicit Allow/Deny approval on the review; accepts optional Compose profiles; inline YAML and paths are not accepted. |
+| `compose_down` | Tear down containers and created networks for a saved Compose Project while preserving volumes. Requires explicit Allow/Deny approval on the redacted Compatibility Review; inline YAML and paths are not accepted. |
+| `compose_restart` | Restart the Applied Snapshot of a saved Compose Project without applying pending file edits. Requires explicit Allow/Deny approval on the redacted Compatibility Review; inline YAML and paths are not accepted. |
 
-> Note: WSLC does not support `restart` or `rename` operations, so there is no `restart_container` or `rename_container` MCP tool. To restart, stop then start (or remove and re-run).
+> Note: WSLC does not support `rename`, so there is no `rename_container` MCP tool. `restart_container` is not exposed as an MCP tool either; Compose `restart` uses the typed `wslc container restart` command and fails honestly if the installed engine does not support it. For individual containers, stop then start (or remove and re-run).
 
 ### Template discovery
 
@@ -543,7 +548,8 @@ WinContainers includes a built-in AI assistant that manages containers, images, 
 - Start, stop, and remove containers on request. To restart a container, it stops and starts it.
 - Pull and remove images, create and remove volumes and networks.
 - Run commands inside a running container.
-- Generate `docker-compose` files for multi-service setups and save them under `Documents\WinContainers\compose`.
+- Generate `docker-compose` files for multi-service setups and save them under `Documents\WinContainers\compose` when asked.
+- Review and deploy Compose Projects through `deploy_compose_stack` with an explicit redacted Compatibility Review approval before any mutation.
 - Show each tool action as a step card with the exact command it ran.
 - Ask for confirmation before destructive actions (removing containers, images, volumes, or networks).
 - Use the same WSLC runtime as the main application and MCP server.

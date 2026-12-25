@@ -102,3 +102,29 @@ _Avoid_: log window state, log cache
 **Log Window**:
 A detached top-level window that mirrors one **Log Session**. At most one exists per **Log Source**; closing it detaches its view without discarding the shared buffer, and its source picker retargets the same window instead of opening another.
 _Avoid_: pop-out, detached tab
+
+## Compose terms
+
+**Compose Project**:
+A named unit of one or more **Compose Services** defined by a Compose file graph, persisted with its **Desired Configuration** and per-service **Applied Snapshot**, and managed as a whole through reviewed lifecycle operations. The UI page label "Stacks" refers to these projects; "Stack" is not a domain synonym.
+_Avoid_: Stack, compose stack, compose app
+
+**Compose Service**:
+One service entry inside a **Compose Project**, mapped to at most one WSLC container and normalized into a runtime configuration fingerprint. It may be backed by an image or a Dockerfile build.
+_Avoid_: Compose container, stack service
+
+**Desired Configuration**:
+The normalized configuration a **Compose Project** should currently have, produced by parsing and merging its file graph, resolving interpolation and profiles, and recording warnings and unsupported settings. Secrets within it are stored locally in protected form and never appear in review or outcome payloads.
+_Avoid_: Compose source, parsed YAML
+
+**Applied Snapshot**:
+The last successfully applied runtime configuration and fingerprint for each **Compose Service** in a **Compose Project**, used to decide keep, start, create, recreate, restart, stop, or remove without blindly recreating unchanged services.
+_Avoid_: Runtime state, live config
+
+**Compatibility Review**:
+A read-only, value-free description of the supported, approximated, ignored-with-warning, and blocked outcomes for a **Compose Project**, backed by real engine capability and inventory evidence, and bound to a single-use expiring review token that apply revalidates against fresh state.
+_Avoid_: Dry run, compatibility check, preview dialog
+
+**Project-Owned Resource**:
+A container, network, or volume created by Wincontainer for a **Compose Project** and identified by Wincontainer ownership labels, so teardown and project removal touch only resources the project owns. Volumes and networks declared as external are never project-owned.
+_Avoid_: Managed resource, stack resource

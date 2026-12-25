@@ -11,6 +11,7 @@ using WinContainers.Core.Logging;
 using WinContainers.Core.Models;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
 using WinContainers.Service.Host;
 using WinContainers.AI;
 
@@ -28,6 +29,15 @@ public partial class App : Application
         InitializeComponent();
 
         UnhandledException += OnUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            WriteDiagnosticLog($"AppDomain.UnhandledException: {args.ExceptionObject}");
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            WriteDiagnosticLog("ProcessExit (application exiting)");
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            WriteDiagnosticLog($"UnobservedTaskException: {args.Exception}");
+            args.SetObserved();
+        };
 
         var services = new ServiceCollection();
 
@@ -84,19 +94,27 @@ public partial class App : Application
         // AI assistant: the agent drives wslc.exe in-process through the same
         // IWslcDriver interface the MCP tools wrap.
         services.AddSingleton<IWslcDriver>(_ => new WslcDriver());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<ComposeProjectStore>(_ => new ComposeProjectStore(
+            ComposeProjectStore.DefaultStorageDirectory,
+            new DpapiContainerConfigProtector()));
+        services.AddSingleton<IComposeReviewStore>(sp =>
+            new ComposeReviewStore(sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<IComposeProjectService, ComposeProjectService>();
         services.AddSingleton<IChatClientFactory, OpenAiCompatibleChatClientFactory>();
         services.AddSingleton<ChatHistoryStore>();
         services.AddSingleton<AiChatService>();
 
         services.AddTransient<ShellViewModel>();
         services.AddTransient<DashboardViewModel>();
-        services.AddTransient<ContainersViewModel>();
+        services.AddSingleton<ContainersViewModel>();
         services.AddTransient<ContainerDetailViewModel>();
         services.AddTransient<ImagesViewModel>();
         services.AddTransient<SettingsViewModel>();
         services.AddTransient<TerminalViewModel>();
         services.AddSingleton<AiViewModel>();
         services.AddSingleton<QuickActionsViewModel>();
+        services.AddSingleton<StacksViewModel>();
         services.AddTransient<OverviewViewModel>();
         services.AddTransient<OnboardingViewModel>();
 
@@ -222,7 +240,15 @@ public partial class App : Application
                     ServiceEndpointResolver.SetToken(settings.ApiToken);
                 }
 
-                ServiceHost.Build([], OutputService.Instance, templateCatalogOptions: CreateTemplateCatalogOptions(settings, OutputService.Instance)).Run();
+                ServiceHost.Build(
+                    [],
+                    OutputService.Instance,
+                    driverOverride: Services.GetRequiredService<IWslcDriver>(),
+                    templateCatalogOptions: CreateTemplateCatalogOptions(settings, OutputService.Instance),
+                    composeProjectStore: Services.GetRequiredService<ComposeProjectStore>(),
+                    timeProvider: Services.GetRequiredService<TimeProvider>(),
+                    composeReviewStore: Services.GetRequiredService<IComposeReviewStore>(),
+                    composeProjectService: Services.GetRequiredService<IComposeProjectService>()).Run();
             }
             catch (Exception ex)
             {
@@ -280,6 +306,7 @@ public partial class App : Application
         try
         {
             System.Diagnostics.Debug.WriteLine($"UnhandledException: {e.Exception}");
+            WriteDiagnosticLog($"UnhandledException: {e.Exception}");
             OutputService.Instance?.Write($"UnhandledException: {e.Exception}", WinContainers_App.Services.LogLevel.Error);
         }
         catch (Exception logEx)
@@ -287,5 +314,23 @@ public partial class App : Application
             System.Diagnostics.Debug.WriteLine($"UnhandledException logging failed: {logEx}");
         }
         e.Handled = true;
+    }
+
+    internal static void WriteDiagnosticLog(string message)
+    {
+        try
+        {
+            var directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WinContainers");
+            Directory.CreateDirectory(directory);
+            File.AppendAllText(
+                Path.Combine(directory, "crash.log"),
+                $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}");
+        }
+        catch (Exception logEx)
+        {
+            System.Diagnostics.Debug.WriteLine($"Crash log write failed: {logEx}");
+        }
     }
 }

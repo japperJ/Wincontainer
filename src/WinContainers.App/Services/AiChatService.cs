@@ -2,6 +2,7 @@ using System.Text;
 using Microsoft.Extensions.AI;
 using WinContainers.AI;
 using WinContainers.Runtime;
+using WinContainers.Runtime.Compose;
 
 namespace WinContainers_App.Services;
 
@@ -18,12 +19,18 @@ public sealed class AiChatService
     private readonly AppSettingsService _settingsService;
     private readonly IChatClientFactory _clientFactory;
     private readonly IWslcDriver _driver;
+    private readonly IComposeProjectService? _composeProjectService;
 
-    public AiChatService(AppSettingsService settingsService, IChatClientFactory clientFactory, IWslcDriver driver)
+    public AiChatService(
+        AppSettingsService settingsService,
+        IChatClientFactory clientFactory,
+        IWslcDriver driver,
+        IComposeProjectService? composeProjectService = null)
     {
         _settingsService = settingsService;
         _clientFactory = clientFactory;
         _driver = driver;
+        _composeProjectService = composeProjectService;
     }
 
     /// <summary>Where generated compose files are saved.</summary>
@@ -95,7 +102,7 @@ public sealed class AiChatService
         var config = LoadConfig();
         var client = _clientFactory.Create(config);
         var compose = new ComposeFileSaver(ComposeDirectory);
-        var registry = new AgentToolRegistry(_driver, compose);
+        var registry = new AgentToolRegistry(_driver, compose, _composeProjectService);
         var snapshotBuilder = new ContainerSnapshotBuilder(_driver);
 
         return new ContainerAgent(client, registry, observer, snapshotBuilder.BuildAsync, config.ConfirmDestructiveActions);

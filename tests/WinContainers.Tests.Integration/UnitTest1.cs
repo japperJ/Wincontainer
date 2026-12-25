@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Skills;
 using ModelContextProtocol.Protocol;
+using WinContainers.Core;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 using WinContainers.Service.Host;
@@ -823,6 +824,7 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
     public Task<bool> IsAvailableAsync(CancellationToken ct) => Task.FromResult(true);
     public Task<string> GetVersionAsync(CancellationToken ct) => Task.FromResult("integration");
+    public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
 
     public Task<string> GetContainersAsync(CancellationToken ct)
         => Task.FromResult(_createdContainers.Count == 0
@@ -837,6 +839,7 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
     public Task<string> StartContainerAsync(string id, CancellationToken ct) => Task.FromResult($"started {id}");
     public Task<string> StopContainerAsync(string id, CancellationToken ct) => Task.FromResult($"stopped {id}");
+    public Task<string> RestartContainerAsync(string id, CancellationToken ct) => Task.FromResult($"restarted {id}");
     public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => Task.FromResult($"renamed {id}");
 
     public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default)
@@ -862,6 +865,8 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
     public Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct) => Task.FromResult(string.Empty);
     public Task<string> RemoveImageAsync(string id, CancellationToken ct) => Task.FromResult($"removed {id}");
     public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+    public Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
+        Task.FromResult(new ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
     public Task<string> GetVolumesAsync(CancellationToken ct)
         => Task.FromResult(_createdVolumes.Count == 0
             ? "[]"
@@ -876,6 +881,7 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
         return Task.FromResult($"created {name}");
     }
+    public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => CreateVolumeAsync(name, ct);
     public Task<string> RemoveVolumeAsync(string name, CancellationToken ct)
     {
         _createdVolumes.Remove(name);
@@ -884,8 +890,17 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
     public Task<string> InspectVolumeAsync(string name, CancellationToken ct) => Task.FromResult("{}");
     public Task<string> GetNetworksAsync(CancellationToken ct) => Task.FromResult("[]");
     public Task<string> CreateNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"created {name}");
+    public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) => Task.FromResult($"created {name}");
     public Task<string> InspectNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"{{ \"Name\": \"{name}\" }}");
     public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) => Task.FromResult($"removed {name}");
+    public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) => StopContainerAsync(id, ct);
+
+    public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
+        Task.FromResult(string.Empty);
+
+    public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
+        Task.FromResult(string.Empty);
+
     public Task<string> RunContainerAsync(
         string image,
         string? name = null,
@@ -912,6 +927,8 @@ internal sealed class IntegrationRecordingDriver : IWslcDriver
 
         return Task.FromResult($"ran {image}");
     }
+    public Task<string> RunContainerAsync(WinContainers.Core.ContainerRunSpec spec, CancellationToken ct) =>
+        RunContainerAsync(spec.Image, spec.Name, spec.Ports, spec.Volumes, spec.Environment, ct, spec.Network, spec.Entrypoint, spec.Command);
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default) => Task.FromResult(string.Empty);
 
     public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default)

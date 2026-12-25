@@ -149,17 +149,8 @@ public static class WslcContainerParser
         };
     }
 
-    private static Dictionary<string, string> ParseLabels(JsonElement container)
-    {
-        var labels = new Dictionary<string, string>();
-        if (container.TryGetProperty("Labels", out var labelsElement) &&
-            labelsElement.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var prop in labelsElement.EnumerateObject())
-                labels[prop.Name] = prop.Value.GetString() ?? "";
-        }
-        return labels;
-    }
+    private static Dictionary<string, string> ParseLabels(JsonElement container) =>
+        WslcLabelParser.Parse(container);
 
     private static string GetStateStatus(JsonElement element)
     {

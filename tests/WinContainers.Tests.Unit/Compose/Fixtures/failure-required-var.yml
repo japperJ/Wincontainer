@@ -1,0 +1,7 @@
+name: requiredvar
+services:
+  web:
+    image: nginx
+    environment:
+      API_TOKEN: fixture-required-secret-do-not-leak
+      REQUIRED: "${MISSING_TOKEN:?set it before import}"
