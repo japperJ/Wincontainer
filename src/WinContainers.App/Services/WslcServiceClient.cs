@@ -183,7 +183,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
         return ExtractField(json, "output") ?? json;
     }
 
-    public async Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request)
+    public async Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -202,7 +202,7 @@ public sealed class WslcServiceClient : IWslcServiceClient
 
         // The build response body contains redacted-but-raw build output and can be up to 256 KiB.
         // Keep it out of the Output Pane; the Images view model writes its own value-free summary.
-        var (json, success, status) = await SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false);
+        var (json, success, status) = await SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false, ct: ct);
         if (!success)
         {
             var failureKind = ExtractField(json, "failureKind");
@@ -474,7 +474,8 @@ public sealed class WslcServiceClient : IWslcServiceClient
 
     private async Task<(string Body, bool IsSuccessStatusCode, HttpStatusCode StatusCode)> SendAndReadBodyAsync(
         HttpRequestMessage request,
-        bool includeResponseBodyPreview = true)
+        bool includeResponseBodyPreview = true,
+        CancellationToken ct = default)
     {
         var shouldLog = ShouldLogRequest(request.RequestUri);
         if (shouldLog)
@@ -482,8 +483,8 @@ public sealed class WslcServiceClient : IWslcServiceClient
             _output.Write($"[API][Request] {request.Method} {request.RequestUri}", LogLevel.Debug);
         }
 
-        using var response = await _http.SendAsync(request);
-        var body = await response.Content.ReadAsStringAsync();
+        using var response = await _http.SendAsync(request, ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
 
         if (shouldLog)
         {

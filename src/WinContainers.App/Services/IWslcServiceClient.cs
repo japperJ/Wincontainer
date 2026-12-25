@@ -19,7 +19,7 @@ public interface IWslcServiceClient
     IAsyncEnumerable<string> GetContainerLogStreamAsync(string id, DateTimeOffset? since = null, CancellationToken ct = default);
     Task<string> GetImagesAsync();
     Task<string> PullImageAsync(string image);
-    Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request);
+    Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct = default);
     Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, string? network = null, string? entrypoint = null, string? command = null, bool allowLocalNetworkAccess = false);
     Task<ContainerAccessResult> SetContainerAccessAsync(string containerId, bool allowLocalNetworkAccess, string? containerName = null);
     Task<string> InspectImageAsync(string id);

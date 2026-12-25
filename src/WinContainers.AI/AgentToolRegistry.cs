@@ -233,12 +233,6 @@ public sealed class ToolImplementations
     private readonly ImageBuildService _imageBuildService;
     private Func<ComposeReview, AgentStep, CancellationToken, Task<bool>>? _composeApprovalHandler;
 
-    private static readonly JsonSerializerOptions ImageBuildJsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = false
-    };
-
     public ToolImplementations(
         IWslcDriver driver,
         ComposeFileSaver compose,
@@ -353,7 +347,7 @@ public sealed class ToolImplementations
             Pull = pull
         };
         var result = await _imageBuildService.BuildAsync(request, ct);
-        return JsonSerializer.Serialize(result, ImageBuildJsonOptions);
+        return JsonSerializer.Serialize(result, AgentJson.Options);
     }
 
     [Description("List all downloaded images.")]
@@ -473,26 +467,33 @@ public sealed class ToolImplementations
                 .ToList();
 }
 
+/// <summary>Shared serializer settings for value-free AI tool payloads.</summary>
+internal static class AgentJson
+{
+    public static JsonSerializerOptions Options { get; } = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false
+    };
+}
+
 /// <summary>Value-free projection used at the AI boundary for Compose review and outcomes.</summary>
 internal static class ComposeAgentResult
 {
-    private static readonly IReadOnlySet<string> FailureReasons = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "runtime_error", "blocked_configuration", "preflight_failed", "project_not_found",
-        "invalid_token", "token_expired", "config_drift", "inventory_drift", "image_drift",
-        "compose_unavailable", "invalid_request", "review_unavailable", "approval_required",
-        "compose_deployment_failed", "not_applied", "staging_cleanup_failed",
-        ImageBuildFailureKinds.BuildFailed,
-        ImageBuildFailureKinds.PolicyBlocked,
-        ImageBuildFailureKinds.Timeout
-    };
+    private static readonly IReadOnlySet<string> FailureReasons = CreateFailureReasons();
 
-    private static readonly IReadOnlySet<string> FailureKinds = new HashSet<string>(StringComparer.Ordinal)
+    private static IReadOnlySet<string> CreateFailureReasons()
     {
-        ImageBuildFailureKinds.BuildFailed,
-        ImageBuildFailureKinds.PolicyBlocked,
-        ImageBuildFailureKinds.Timeout
-    };
+        HashSet<string> reasons = new(StringComparer.Ordinal)
+        {
+            "runtime_error", "blocked_configuration", "preflight_failed", "project_not_found",
+            "invalid_token", "token_expired", "config_drift", "inventory_drift", "image_drift",
+            "compose_unavailable", "invalid_request", "review_unavailable", "approval_required",
+            "compose_deployment_failed", "not_applied", "staging_cleanup_failed"
+        };
+        reasons.UnionWith(ImageBuildFailureKinds.All);
+        return reasons;
+    }
 
     private static readonly IReadOnlySet<string> ServiceActions = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -505,12 +506,6 @@ internal static class ComposeAgentResult
     {
         "running", "stopped", "created", "started", "removed", "missing", "failed",
         "blocked", "not_created", "restarted", "already_stopped", "configured"
-    };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = false
     };
 
     public static string ReviewPreview(ComposeReview review)
@@ -575,7 +570,7 @@ internal static class ComposeAgentResult
             createdResources = SafeResourceNames(outcome.CreatedResources, outcome),
             retainedResources = SafeResourceNames(outcome.RetainedResources, outcome)
         };
-        return JsonSerializer.Serialize(projection, JsonOptions);
+        return JsonSerializer.Serialize(projection, AgentJson.Options);
     }
 
     private static IReadOnlyList<string> SafeResourceNames(
@@ -604,7 +599,11 @@ internal static class ComposeAgentResult
         string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureReasons, "operation_failed");
 
     private static string? SafeFailureKind(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureKinds, ImageBuildFailureKinds.BuildFailed);
+        string.IsNullOrWhiteSpace(value)
+            ? null
+            : ImageBuildFailureKinds.TryParse(value, out var failureKind)
+                ? failureKind
+                : ImageBuildFailureKinds.BuildFailed;
 
     private static string SafeValue(string? value, IReadOnlySet<string> allowed, string fallback) =>
         value is not null && allowed.Contains(value) ? value : fallback;
@@ -615,5 +614,5 @@ internal static class ComposeAgentResult
             success = false,
             failureReason = reason,
             message
-        }, JsonOptions);
+        }, AgentJson.Options);
 }

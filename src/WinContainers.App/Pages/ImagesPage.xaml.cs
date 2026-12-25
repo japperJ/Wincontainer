@@ -359,6 +359,13 @@ public sealed partial class ImagesPage : Page
             Style = secondaryTextStyle
         };
 
+        var cancelButton = new Button
+        {
+            Content = "Cancel",
+            Visibility = Visibility.Collapsed
+        };
+        AutomationProperties.SetName(cancelButton, "Cancel build");
+
         var outputBox = new TextBox
         {
             IsReadOnly = true,
@@ -388,6 +395,7 @@ public sealed partial class ImagesPage : Page
         form.Children.Add(checkboxPanel);
         form.Children.Add(progressBar);
         form.Children.Add(progressText);
+        form.Children.Add(cancelButton);
         form.Children.Add(statusBar);
         form.Children.Add(outputScroll);
 
@@ -432,15 +440,20 @@ public sealed partial class ImagesPage : Page
             progressBar.Visibility = presenter.IsBuilding ? Visibility.Visible : Visibility.Collapsed;
             progressText.Text = presenter.ProgressText;
             progressText.Visibility = presenter.IsBuilding ? Visibility.Visible : Visibility.Collapsed;
+            cancelButton.Visibility = presenter.IsBuilding ? Visibility.Visible : Visibility.Collapsed;
+            cancelButton.IsEnabled = presenter.CanCancel;
 
             outputBox.Text = presenter.OutputText ?? string.Empty;
             outputScroll.Visibility = presenter.OutputText is null ? Visibility.Collapsed : Visibility.Visible;
 
             if (presenter.Status is { } status)
             {
-                statusBar.Severity = status.Kind == ImageBuildDialogStatusKind.Success
-                    ? InfoBarSeverity.Success
-                    : InfoBarSeverity.Error;
+                statusBar.Severity = status.Kind switch
+                {
+                    ImageBuildDialogStatusKind.Success => InfoBarSeverity.Success,
+                    ImageBuildDialogStatusKind.Cancelled => InfoBarSeverity.Informational,
+                    _ => InfoBarSeverity.Error
+                };
                 statusBar.Title = status.Title;
                 statusBar.Message = status.Message;
                 statusBar.IsOpen = true;
@@ -460,6 +473,7 @@ public sealed partial class ImagesPage : Page
         }
 
         presenter.StateChanged += ApplyState;
+        cancelButton.Click += (_, _) => presenter.Cancel();
 
         dialog.Closing += (_, args) =>
         {

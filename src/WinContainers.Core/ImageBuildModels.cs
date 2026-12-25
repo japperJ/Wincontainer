@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Serialization;
 
 namespace WinContainers.Core;
@@ -55,6 +56,27 @@ public static class ImageBuildFailureKinds
     public const string PolicyBlocked = "policy_blocked";
     public const string BuildFailed = "build_failed";
     public const string Timeout = "timeout";
+
+    /// <summary>Canonical set of failure kinds emitted for an Image Build.</summary>
+    public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        PolicyBlocked,
+        BuildFailed,
+        Timeout
+    };
+
+    /// <summary>Attempts to parse a canonical Image Build failure kind.</summary>
+    public static bool TryParse(string? value, [NotNullWhen(true)] out string? failureKind)
+    {
+        if (!string.IsNullOrWhiteSpace(value) && All.Contains(value))
+        {
+            failureKind = value;
+            return true;
+        }
+
+        failureKind = null;
+        return false;
+    }
 
     /// <summary>
     /// Single descriptor for failure-kind wording so Runtime, UI, and output formatting agree.
