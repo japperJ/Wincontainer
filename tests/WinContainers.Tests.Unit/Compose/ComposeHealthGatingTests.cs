@@ -195,6 +195,7 @@ public sealed class ComposeHealthGatingTests : IDisposable
                 new ComposeReviewStore(Clock),
                 Driver,
                 Clock,
+                new ImageBuildService(Driver),
                 Scheduler,
                 new ComposeDependencyWaitOptions
                 {
