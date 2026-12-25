@@ -1146,7 +1146,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
             Clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
             Driver = new RecordingDriver();
             var reviewStore = new ComposeReviewStore(Clock);
-            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock);
+            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock, new ImageBuildService(Driver));
         }
 
         public RecordingProtector Protector { get; }
