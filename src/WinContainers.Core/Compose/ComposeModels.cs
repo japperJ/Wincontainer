@@ -430,7 +430,7 @@ public sealed record ComposeReview(
     public IReadOnlyList<ComposeReviewRow> GetDisplayRows() =>
         Rows.Where(row =>
                 row.Outcome != ComposeReviewOutcome.Supported
-                || string.Equals(row.Setting, "build", StringComparison.Ordinal))
+                || string.Equals(row.Setting, ComposeBuildSettings.Build, StringComparison.Ordinal))
             .ToList();
 }
 

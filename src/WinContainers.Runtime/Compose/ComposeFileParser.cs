@@ -793,7 +793,7 @@ public static class ComposeFileParser
                 case "environment":
                     ParseEnvironment(serviceName, pair.Value, explicitEnvironment, context);
                     break;
-                case "build":
+                case ComposeBuildSettings.Build:
                     build = ParseBuild(serviceName, pair.Value, diagnostics, context);
                     break;
                 case "profiles":
@@ -1663,7 +1663,7 @@ public static class ComposeFileParser
                             : RequireScalar(pair.Value, $"Service '{serviceName}' build target");
                         break;
                     case "labels":
-                        ParseStringMappingOrList(serviceName, "build.labels", pair.Value, labels);
+                        ParseStringMappingOrList(serviceName, ComposeBuildSettings.Labels, pair.Value, labels);
                         break;
                     case "pull":
                         pull = pair.Value is not null && ParseBoolean(pair.Value, $"Service '{serviceName}' build pull");
@@ -1674,7 +1674,7 @@ public static class ComposeFileParser
                     default:
                         diagnostics.Add(new ComposeReviewRow(
                             serviceName,
-                            $"build.{pair.Key}",
+                            ComposeBuildSettings.ForKey(pair.Key),
                             ComposeReviewOutcome.Blocked,
                             $"Build setting '{pair.Key}' is not supported yet and must be removed before apply."));
                         break;

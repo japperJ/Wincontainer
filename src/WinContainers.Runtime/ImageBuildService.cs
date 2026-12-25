@@ -1,5 +1,6 @@
 using System.Text;
 using WinContainers.Core;
+using WinContainers.Core.Compose;
 
 namespace WinContainers.Runtime;
 
@@ -150,7 +151,7 @@ public sealed class ImageBuildService
             projectDirectory,
             allowProjectRelativeContext);
         if (contextResolution.Error is not null)
-            issues.Add(new ImageBuildPathIssue("build.context", contextResolution.Error));
+            issues.Add(new ImageBuildPathIssue(ComposeBuildSettings.Context, contextResolution.Error));
 
         var contextValid = issues.Count == 0;
         string? dockerfile = null;
@@ -159,7 +160,7 @@ public sealed class ImageBuildService
             var dockerfileResolution = ResolveDockerfilePath(rawDockerfile, contextResolution.Path);
             dockerfile = dockerfileResolution.Path;
             if (contextValid && dockerfileResolution.Error is not null)
-                issues.Add(new ImageBuildPathIssue("build.dockerfile", dockerfileResolution.Error));
+                issues.Add(new ImageBuildPathIssue(ComposeBuildSettings.Dockerfile, dockerfileResolution.Error));
         }
 
         return new ImageBuildPathValidation(contextResolution.Path, dockerfile, issues);
