@@ -94,6 +94,7 @@ public partial class App : Application
         // AI assistant: the agent drives wslc.exe in-process through the same
         // IWslcDriver interface the MCP tools wrap.
         services.AddSingleton<IWslcDriver>(_ => new WslcDriver());
+        services.AddSingleton<ImageBuildService>();
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<ComposeProjectStore>(_ => new ComposeProjectStore(
             ComposeProjectStore.DefaultStorageDirectory,
