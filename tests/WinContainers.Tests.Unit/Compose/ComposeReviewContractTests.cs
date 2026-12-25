@@ -195,6 +195,43 @@ public sealed class ComposeReviewContractTests : IDisposable
     }
 
     [Fact]
+    public async Task Import_BuildBackedService_DisplayRowsIncludeSupportedBuildRowAndHideRoutineSupportedRows()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-display-rows");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = $"""
+            name: buildrows
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: Dockerfile
+                  args:
+                    TOKEN: "{BuildArgSecret}"
+                  target: runtime
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "image" && row.Outcome == ComposeReviewOutcome.Supported);
+        var buildRow = imported.Review.GetDisplayRows().Should().ContainSingle(row =>
+            row.Service == "web" && row.Setting == "build").Subject;
+        buildRow.Outcome.Should().Be(ComposeReviewOutcome.Supported);
+        buildRow.Message.Should().Contain("buildrows-web");
+        buildRow.Message.Should().Contain("Target stage: 'runtime'");
+        buildRow.Message.Should().Contain("TOKEN");
+        buildRow.Message.Should().Contain("Engine image build capability is available.");
+        buildRow.Message.Should().NotContain(BuildArgSecret);
+        imported.Review.GetDisplayRows().Should().NotContain(row =>
+            row.Outcome == ComposeReviewOutcome.Supported && row.Setting != "build");
+    }
+
+    [Fact]
     public async Task Import_BuildBackedService_BlocksReviewAndUpWhenImageBuildCapabilityIsMissing()
     {
         var harness = new Harness(_directory);
@@ -219,6 +256,8 @@ public sealed class ComposeReviewContractTests : IDisposable
             row.Service == "web" && row.Setting == "build").Subject;
         buildRow.Outcome.Should().Be(ComposeReviewOutcome.Blocked);
         buildRow.Message.Should().Contain("Image Build requires engine support");
+        imported.Review.GetDisplayRows().Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
         imported.Review.HasBlockers.Should().BeTrue();
         imported.Review.CanApply.Should().BeFalse();
 

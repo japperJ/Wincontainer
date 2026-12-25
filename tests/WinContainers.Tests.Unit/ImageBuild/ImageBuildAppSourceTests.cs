@@ -142,6 +142,94 @@ public sealed class ImageBuildAppSourceTests
         presenter.Should().Contain("ProgressText = $\"Building image {request.Tag}...\"");
     }
 
+    private static void AssertHandlerWrapsFullBodyInTryCatch(
+        string handler,
+        string awaitedCall,
+        bool expectsDialogError)
+    {
+        var tryIndex = handler.IndexOf("try", StringComparison.Ordinal);
+        var awaitIndex = handler.IndexOf(awaitedCall, StringComparison.Ordinal);
+        var catchIndex = handler.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+
+        tryIndex.Should().BeGreaterThanOrEqualTo(0, "handler should contain a try block");
+        awaitIndex.Should().BeGreaterThan(tryIndex, "awaited work should be inside the try block");
+        catchIndex.Should().BeGreaterThan(awaitIndex, "catch should follow the awaited work");
+
+        var catchBlock = handler[catchIndex..];
+        catchBlock.Should().Contain("ReportBuildDialogFailure(");
+        catchBlock.Should().NotContain("ex.Message");
+        catchBlock.Should().NotContain("ex.ToString()");
+        catchBlock.Should().NotContain("BuildArguments");
+        if (expectsDialogError)
+            catchBlock.Should().Contain("ShowBuildError(");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildFromDockerfileClick_ShouldWrapDialogOpenInTryCatch()
+    {
+        var handler = ExtractMember(
+            ImagesPageCode(),
+            "private async void BuildFromDockerfile_Click",
+            "private async Task ShowBuildFromDockerfileDialogAsync");
+
+        AssertHandlerWrapsFullBodyInTryCatch(
+            handler,
+            "await ShowBuildFromDockerfileDialogAsync();",
+            expectsDialogError: false);
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialogFolderPicker_ShouldWrapAsyncHandlerInTryCatch()
+    {
+        var method = ExtractMember(
+            ImagesPageCode(),
+            "private async Task ShowBuildFromDockerfileDialogAsync",
+            "private async void RefreshImages_Click");
+        var handler = ExtractMember(
+            method,
+            "browseButton.Click += async (_, _) =>",
+            "dialog.PrimaryButtonClick += async");
+
+        AssertHandlerWrapsFullBodyInTryCatch(
+            handler,
+            "await picker.PickSingleFolderAsync();",
+            expectsDialogError: true);
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialogSubmit_ShouldWrapAsyncHandlerInTryCatch()
+    {
+        var method = ExtractMember(
+            ImagesPageCode(),
+            "private async Task ShowBuildFromDockerfileDialogAsync",
+            "private async void RefreshImages_Click");
+        var handler = ExtractMember(
+            method,
+            "dialog.PrimaryButtonClick += async (_, args) =>",
+            "await ShowDialogAsync(dialog);");
+
+        AssertHandlerWrapsFullBodyInTryCatch(
+            handler,
+            "await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());",
+            expectsDialogError: true);
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_ShouldShowSafeErrorsInDialogWithoutLeakingBuildArguments()
+    {
+        var method = ExtractMember(
+            ImagesPageCode(),
+            "private async Task ShowBuildFromDockerfileDialogAsync",
+            "private async void RefreshImages_Click");
+
+        method.Should().Contain("void ShowBuildError(string title, string message)");
+        method.Should().Contain("statusBar.Severity = InfoBarSeverity.Error;");
+        method.Should().Contain("statusBar.Title = title;");
+        method.Should().Contain("statusBar.Message = message;");
+        method.Should().Contain("statusBar.IsOpen = true;");
+        method.Should().Contain("ReportBuildDialogFailure(");
+    }
+
     [Fact]
     public void ImagesPage_BuildDialog_ShouldMaskAndClearBuildArgumentsAfterSubmission()
     {
@@ -216,5 +304,60 @@ public sealed class ImageBuildAppSourceTests
         var send = ExtractMember(client, "private async Task<(string Body", "private bool ShouldLogRequest");
         send.Should().Contain("[API][Request] {request.Method} {request.RequestUri}");
         send.Should().NotContain("request.Content");
+    }
+
+    [Fact]
+    public void BuildImageClient_ShouldNeverLogResponseBodyPreview()
+    {
+        var client = ServiceClient();
+        var build = ExtractMember(
+            client,
+            "public async Task<ImageBuildResult> BuildImageAsync",
+            "public async Task<string> RunContainerAsync");
+
+        build.Should().Contain("SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false)");
+        build.Should().NotContain("_output");
+        build.Should().NotContain("ReadAsStringAsync");
+
+        var send = ExtractMember(client, "private async Task<(string Body", "private bool ShouldLogRequest");
+        send.Should().Contain("bool includeResponseBodyPreview = true");
+
+        var previewBranchStart = send.IndexOf("if (includeResponseBodyPreview)", StringComparison.Ordinal);
+        previewBranchStart.Should().BeGreaterThanOrEqualTo(0);
+        var previewBranchEnd = send.IndexOf("else", previewBranchStart, StringComparison.Ordinal);
+        previewBranchEnd.Should().BeGreaterThan(previewBranchStart);
+        var previewBranch = send[previewBranchStart..previewBranchEnd];
+        previewBranch.Should().Contain("[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}");
+
+        var statusOnlyLogEnd = send.IndexOf("LogLevel.Debug);", previewBranchEnd, StringComparison.Ordinal);
+        statusOnlyLogEnd.Should().BeGreaterThan(previewBranchEnd);
+        var statusOnlyBranch = send[previewBranchEnd..statusOnlyLogEnd];
+        statusOnlyBranch.Should().Contain("[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}\"");
+        statusOnlyBranch.Should().NotContain("preview");
+        statusOnlyBranch.Should().NotContain("body");
+    }
+
+    [Fact]
+    public void ServiceClient_OtherEndpoints_ShouldKeepResponseBodyPreviewLoggingByDefault()
+    {
+        var client = ServiceClient();
+        var images = ExtractMember(
+            client,
+            "public async Task<string> GetImagesAsync",
+            "public async Task<string> PullImageAsync");
+        var pull = ExtractMember(
+            client,
+            "public async Task<string> PullImageAsync",
+            "public async Task<ImageBuildResult> BuildImageAsync");
+        var send = ExtractMember(client, "private async Task<(string Body", "private bool ShouldLogRequest");
+
+        // Non-build endpoints keep the default parameter and the existing response preview log line.
+        images.Should().Contain("SendAndReadBodyAsync(request)");
+        pull.Should().Contain("SendAndReadBodyAsync(request)");
+        send.Should().Contain("bool includeResponseBodyPreview = true");
+        send.Should().Contain(
+            "if (includeResponseBodyPreview)",
+            "the default path still logs the response body preview");
+        send.Should().Contain("[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}");
     }
 }

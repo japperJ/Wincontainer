@@ -244,7 +244,19 @@ public sealed partial class ImagesPage : Page
     }
 
     private async void BuildFromDockerfile_Click(object sender, RoutedEventArgs e)
-        => await ShowBuildFromDockerfileDialogAsync();
+    {
+        try
+        {
+            await ShowBuildFromDockerfileDialogAsync();
+        }
+        catch (Exception ex)
+        {
+            ReportBuildDialogFailure("Could not open the Build from Dockerfile dialog.", ex);
+        }
+    }
+
+    private static void ReportBuildDialogFailure(string message, Exception ex)
+        => OutputService.Instance.Write($"{message} ({ex.GetType().Name})", WinContainers_App.Services.LogLevel.Error);
 
     private async Task ShowBuildFromDockerfileDialogAsync()
     {
@@ -436,6 +448,14 @@ public sealed partial class ImagesPage : Page
             }
         }
 
+        void ShowBuildError(string title, string message)
+        {
+            statusBar.Severity = InfoBarSeverity.Error;
+            statusBar.Title = title;
+            statusBar.Message = message;
+            statusBar.IsOpen = true;
+        }
+
         presenter.StateChanged += ApplyState;
 
         dialog.Closing += (_, args) =>
@@ -446,35 +466,51 @@ public sealed partial class ImagesPage : Page
 
         browseButton.Click += async (_, _) =>
         {
-            var picker = new FolderPicker();
-            picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
-            picker.FileTypeFilter.Add("*");
-            var hwnd = WindowNative.GetWindowHandle(MainWindow.Instance);
-            InitializeWithWindow.Initialize(picker, hwnd);
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder is not null)
+            try
             {
-                contextBox.Text = folder.Path;
-                statusBar.IsOpen = false;
+                var picker = new FolderPicker();
+                picker.SuggestedStartLocation = PickerLocationId.DocumentsLibrary;
+                picker.FileTypeFilter.Add("*");
+                var hwnd = WindowNative.GetWindowHandle(MainWindow.Instance);
+                InitializeWithWindow.Initialize(picker, hwnd);
+                var folder = await picker.PickSingleFolderAsync();
+                if (folder is not null)
+                {
+                    contextBox.Text = folder.Path;
+                    statusBar.IsOpen = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowBuildError("Folder selection failed", "Could not open the folder picker. Try again.");
+                ReportBuildDialogFailure("Could not open the folder picker.", ex);
             }
         };
 
         dialog.PrimaryButtonClick += async (_, args) =>
         {
-            args.Cancel = true;
-            if (!presenter.CanSubmit)
-                return;
+            try
+            {
+                args.Cancel = true;
+                if (!presenter.CanSubmit)
+                    return;
 
-            var input = new ImageBuildFormInput(
-                ContextPath: contextBox.Text,
-                Dockerfile: dockerfileBox.Text,
-                Tag: tagBox.Text,
-                BuildArguments: buildArgumentsInput.ActualText,
-                Target: targetBox.Text,
-                Labels: labelsBox.Text,
-                NoCache: noCacheCheckBox.IsChecked == true,
-                Pull: pullCheckBox.IsChecked == true);
-            await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());
+                var input = new ImageBuildFormInput(
+                    ContextPath: contextBox.Text,
+                    Dockerfile: dockerfileBox.Text,
+                    Tag: tagBox.Text,
+                    BuildArguments: buildArgumentsInput.ActualText,
+                    Target: targetBox.Text,
+                    Labels: labelsBox.Text,
+                    NoCache: noCacheCheckBox.IsChecked == true,
+                    Pull: pullCheckBox.IsChecked == true);
+                await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());
+            }
+            catch (Exception ex)
+            {
+                ShowBuildError("Build failed", "Could not start the image build. Try again.");
+                ReportBuildDialogFailure("Could not start the image build.", ex);
+            }
         };
 
         await ShowDialogAsync(dialog);

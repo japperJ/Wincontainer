@@ -421,6 +421,17 @@ public sealed record ComposeReview(
     public bool HasBlockers => Rows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked);
 
     public bool CanApply => !HasBlockers && (Plan?.CanApply ?? true);
+
+    /// <summary>
+    /// Rows surfaced in Compatibility Review summaries (desktop dialog and AI preview).
+    /// Routine Supported rows stay hidden, but a Supported build row is included so
+    /// build-backed services show their ImageBuild capability evidence and argument names.
+    /// </summary>
+    public IReadOnlyList<ComposeReviewRow> GetDisplayRows() =>
+        Rows.Where(row =>
+                row.Outcome != ComposeReviewOutcome.Supported
+                || string.Equals(row.Setting, "build", StringComparison.Ordinal))
+            .ToList();
 }
 
 public sealed record ComposeProjectSummary(
