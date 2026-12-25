@@ -131,6 +131,94 @@ public sealed class ImageBuildAppSourceTests
         presenter.Should().Contain("ProgressText = $\"Building image {request.Tag}...\"");
     }
 
+    private static void AssertHandlerWrapsFullBodyInTryCatch(
+        string handler,
+        string awaitedCall,
+        bool expectsDialogError)
+    {
+        var tryIndex = handler.IndexOf("try", StringComparison.Ordinal);
+        var awaitIndex = handler.IndexOf(awaitedCall, StringComparison.Ordinal);
+        var catchIndex = handler.IndexOf("catch (Exception ex)", StringComparison.Ordinal);
+
+        tryIndex.Should().BeGreaterThanOrEqualTo(0, "handler should contain a try block");
+        awaitIndex.Should().BeGreaterThan(tryIndex, "awaited work should be inside the try block");
+        catchIndex.Should().BeGreaterThan(awaitIndex, "catch should follow the awaited work");
+
+        var catchBlock = handler[catchIndex..];
+        catchBlock.Should().Contain("ReportBuildDialogFailure(");
+        catchBlock.Should().NotContain("ex.Message");
+        catchBlock.Should().NotContain("ex.ToString()");
+        catchBlock.Should().NotContain("BuildArguments");
+        if (expectsDialogError)
+            catchBlock.Should().Contain("ShowBuildError(");
+    }
+
+    [Fact]
+    public void ImagesPage_BuildFromDockerfileClick_ShouldWrapDialogOpenInTryCatch()
+    {
+        var handler = ExtractMember(
+            ImagesPageCode(),
+            "private async void BuildFromDockerfile_Click",
+            "private async Task ShowBuildFromDockerfileDialogAsync");
+
+        AssertHandlerWrapsFullBodyInTryCatch(
+            handler,
+            "await ShowBuildFromDockerfileDialogAsync();",
+            expectsDialogError: false);
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialogFolderPicker_ShouldWrapAsyncHandlerInTryCatch()
+    {
+        var method = ExtractMember(
+            ImagesPageCode(),
+            "private async Task ShowBuildFromDockerfileDialogAsync",
+            "private async void RefreshImages_Click");
+        var handler = ExtractMember(
+            method,
+            "browseButton.Click += async (_, _) =>",
+            "dialog.PrimaryButtonClick += async");
+
+        AssertHandlerWrapsFullBodyInTryCatch(
+            handler,
+            "await picker.PickSingleFolderAsync();",
+            expectsDialogError: true);
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialogSubmit_ShouldWrapAsyncHandlerInTryCatch()
+    {
+        var method = ExtractMember(
+            ImagesPageCode(),
+            "private async Task ShowBuildFromDockerfileDialogAsync",
+            "private async void RefreshImages_Click");
+        var handler = ExtractMember(
+            method,
+            "dialog.PrimaryButtonClick += async (_, args) =>",
+            "await ShowDialogAsync(dialog);");
+
+        AssertHandlerWrapsFullBodyInTryCatch(
+            handler,
+            "await presenter.SubmitAsync(input, onRequestAccepted: () => buildArgumentsInput.Clear());",
+            expectsDialogError: true);
+    }
+
+    [Fact]
+    public void ImagesPage_BuildDialog_ShouldShowSafeErrorsInDialogWithoutLeakingBuildArguments()
+    {
+        var method = ExtractMember(
+            ImagesPageCode(),
+            "private async Task ShowBuildFromDockerfileDialogAsync",
+            "private async void RefreshImages_Click");
+
+        method.Should().Contain("void ShowBuildError(string title, string message)");
+        method.Should().Contain("statusBar.Severity = InfoBarSeverity.Error;");
+        method.Should().Contain("statusBar.Title = title;");
+        method.Should().Contain("statusBar.Message = message;");
+        method.Should().Contain("statusBar.IsOpen = true;");
+        method.Should().Contain("ReportBuildDialogFailure(");
+    }
+
     [Fact]
     public void ImagesPage_BuildDialog_ShouldMaskAndClearBuildArgumentsAfterSubmission()
     {
