@@ -10,10 +10,6 @@ namespace WinContainers.Runtime.Compose;
 /// </summary>
 internal static class ComposeBuildReview
 {
-    public const string BuildSetting = "build";
-    public const string ContextSetting = "build.context";
-    public const string DockerfileSetting = "build.dockerfile";
-
     public const string UnsupportedSettingsMessage =
         "Service build configuration has unsupported settings that must be removed before apply.";
     public const string InvalidPathsMessage =
@@ -24,11 +20,10 @@ internal static class ComposeBuildReview
         "Image Build requires engine support for --file, --tag, --build-arg, --target, --label, --no-cache, and --pull; the installed wslc runtime does not report image_build support.";
 
     public static bool IsBuildOwnedRow(ComposeReviewRow row) =>
-        row.Setting == BuildSetting
-        || row.Setting.StartsWith("build.", StringComparison.Ordinal);
+        ComposeBuildSettings.IsBuildSetting(row.Setting);
 
     public static bool IsRecomputableRow(ComposeReviewRow row) =>
-        row.Setting is BuildSetting or ContextSetting or DockerfileSetting;
+        row.Setting is ComposeBuildSettings.Build or ComposeBuildSettings.Context or ComposeBuildSettings.Dockerfile;
 
     public static IReadOnlyList<ComposeReviewRow> BuildRows(
         ComposeDesiredConfiguration desired,
@@ -42,8 +37,8 @@ internal static class ComposeBuildReview
         var storedUnsupported = desired.ReviewRows
             .Where(row => row.Service == service.Name
                 && row.Outcome == ComposeReviewOutcome.Blocked
-                && row.Setting.StartsWith("build.", StringComparison.Ordinal)
-                && row.Setting is not ContextSetting and not DockerfileSetting)
+                && row.Setting.StartsWith(ComposeBuildSettings.Prefix, StringComparison.Ordinal)
+                && row.Setting is not ComposeBuildSettings.Context and not ComposeBuildSettings.Dockerfile)
             .ToList();
         rows.AddRange(storedUnsupported);
 
@@ -68,7 +63,7 @@ internal static class ComposeBuildReview
                     : UnsupportedSettingsMessage;
             rows.Add(new ComposeReviewRow(
                 service.Name,
-                BuildSetting,
+                ComposeBuildSettings.Build,
                 ComposeReviewOutcome.Blocked,
                 summary));
             return rows;
@@ -81,7 +76,7 @@ internal static class ComposeBuildReview
         {
             rows.Add(new ComposeReviewRow(
                 service.Name,
-                BuildSetting,
+                ComposeBuildSettings.Build,
                 ComposeReviewOutcome.Blocked,
                 CapabilityBlockedMessage));
             return rows;
@@ -89,7 +84,7 @@ internal static class ComposeBuildReview
 
         rows.Add(new ComposeReviewRow(
             service.Name,
-            BuildSetting,
+            ComposeBuildSettings.Build,
             ComposeReviewOutcome.Supported,
             FormatSupportedMessage(desired, service, build)));
         return rows;
