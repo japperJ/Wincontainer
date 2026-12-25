@@ -13,8 +13,8 @@ build — are exposed as typed `IWslcDriver` methods, with no raw-arguments esca
 hatch. The installed `wslc` is probed for capabilities, so the documented WSL
 2.9.3 floor stays in place and settings unsupported by an older engine become
 explicit review blockers instead of cryptic failures. Dockerfile `build:` services
-reuse the build implementation from the image-build issue and stay blocked in
-review until that lands, rather than falling back to an image pull.
+reuse the typed **Image Build** implementation recorded in ADR-0006, rather than
+falling back to an image pull.
 
 A single shared reconciliation planner drives both the read-only **Compatibility
 Review** and execution. Reviews are value-free and backed by a separate,
