@@ -251,6 +251,82 @@ public sealed class ComposeReviewContractTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplyUp_BuildBackedService_BuildFailureOutcomeRedactsBuildArgumentValues()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-failure-outcome");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = $"""
+            name: buildfailure
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: Dockerfile
+                  args:
+                    TOKEN: "{BuildArgSecret}"
+            """;
+        harness.Driver.BuildHandler = _ => Task.FromResult(
+            new ImageBuildExecutionResult(1, $"engine log TOKEN={BuildArgSecret}", string.Empty, false));
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+        imported.Review.HasBlockers.Should().BeFalse();
+
+        var outcome = await harness.Service.ApplyAsync("buildfailure", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be(ImageBuildFailureKinds.BuildFailed);
+        var failedService = outcome.Services.Should().ContainSingle(entry => entry.Service == "web").Subject;
+        failedService.Action.Should().Be("build");
+        failedService.Status.Should().Be("failed");
+        failedService.FailureKind.Should().Be(ImageBuildFailureKinds.BuildFailed);
+        failedService.Error.Should().Contain("***").And.NotContain(BuildArgSecret);
+        JsonSerializer.Serialize(imported.Review).Should().NotContain(BuildArgSecret);
+        JsonSerializer.Serialize(outcome).Should().NotContain(BuildArgSecret);
+        File.ReadAllText(harness.Store.GetFilePath()).Should().NotContain(BuildArgSecret);
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyUp_BuildBackedService_PolicyDenialRetainsPolicyBlockedAndRedactsBuildArguments()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-policy-outcome");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = $"""
+            name: buildpolicy
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    TOKEN: "{BuildArgSecret}"
+            """;
+        harness.Driver.BuildHandler = _ => Task.FromResult(new ImageBuildExecutionResult(
+            1,
+            $"echo {BuildArgSecret}",
+            "WSLC_E_REGISTRY_BLOCKED_BY_POLICY: registry denied",
+            false));
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        var outcome = await harness.Service.ApplyAsync("buildpolicy", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be(ImageBuildFailureKinds.PolicyBlocked);
+        var failedService = outcome.Services.Should().ContainSingle(entry => entry.Service == "web").Subject;
+        failedService.FailureKind.Should().Be(ImageBuildFailureKinds.PolicyBlocked);
+        failedService.Error.Should().Contain("WSLContainerRegistryAllowlist");
+        failedService.Error.Should().NotContain(BuildArgSecret);
+        JsonSerializer.Serialize(outcome).Should().NotContain(BuildArgSecret);
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Review_RevalidatesStoredBuildPathsAndBlocksWhenDockerfileDisappears()
     {
         var harness = new Harness(_directory);
@@ -1060,8 +1136,13 @@ public sealed class ComposeReviewContractTests : IDisposable
 
     private sealed class RecordingDriver : IWslcDriver
     {
-        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
-            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct)
+        {
+            BuildRequests.Add(request);
+            if (BuildHandler is not null)
+                return BuildHandler(request);
+            return Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+        }
 
         private readonly List<FakeContainer> _containers = [];
         private readonly HashSet<string> _networks = new(StringComparer.Ordinal);
@@ -1070,6 +1151,8 @@ public sealed class ComposeReviewContractTests : IDisposable
 
         public List<string> AllCalls { get; } = [];
         public List<string> MutatingCalls { get; } = [];
+        public List<WinContainers.Core.ImageBuildRequest> BuildRequests { get; } = [];
+        public Func<WinContainers.Core.ImageBuildRequest, Task<WinContainers.Core.ImageBuildExecutionResult>>? BuildHandler { get; set; }
         public List<ResourceCreateCall> NetworkCreates { get; } = [];
         public List<ResourceCreateCall> VolumeCreates { get; } = [];
         public List<ContainerRunSpec> RunSpecs { get; } = [];

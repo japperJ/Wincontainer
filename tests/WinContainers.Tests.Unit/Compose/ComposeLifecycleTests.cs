@@ -290,6 +290,315 @@ public sealed class ComposeLifecycleTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplyUp_BuildsBuildBackedServicesInDependencyOrderBeforeAnyRuntimeMutation()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: buildorder
+            services:
+              api:
+                build:
+                  context: .
+                  dockerfile: Dockerfile
+                  args:
+                    API_TOKEN: order-sensitive-value
+                container_name: buildorder-api
+                depends_on:
+                  - db
+                volumes:
+                  - data:/data
+              db:
+                build: .
+                container_name: buildorder-db
+            volumes:
+              data: {}
+            """;
+        var composePath = CreateBuildProject(yaml);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: composePath));
+        imported.Review.CanApply.Should().BeTrue();
+
+        harness.Driver.ClearCalls();
+        var outcome = await harness.Service.ApplyAsync("buildorder", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeTrue(outcome.Message);
+        harness.Driver.BuildRequests.Select(request => request.Tag).Should().Equal("buildorder-db", "buildorder-api");
+        var apiRequest = harness.Driver.BuildRequests.Single(request => request.Tag == "buildorder-api");
+        apiRequest.BuildArgs!["API_TOKEN"].Should().Be("order-sensitive-value");
+        apiRequest.ContextPath.Should().Be(Path.GetFullPath(Path.GetDirectoryName(composePath)!));
+        apiRequest.Dockerfile.Should().Be(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(composePath)!, "Dockerfile")));
+        harness.Driver.PulledImages.Should().NotContain("buildorder-db").And.NotContain("buildorder-api");
+
+        var calls = harness.Driver.AllCalls;
+        var lastBuild = calls.FindLastIndex(call => call.StartsWith("build:", StringComparison.Ordinal));
+        lastBuild.Should().BeGreaterThanOrEqualTo(0);
+        var firstResourceMutation = calls.FindIndex(call =>
+            call.StartsWith("network-create", StringComparison.Ordinal)
+            || call.StartsWith("volume-create", StringComparison.Ordinal)
+            || call.StartsWith("run", StringComparison.Ordinal)
+            || call.StartsWith("rm", StringComparison.Ordinal)
+            || call.StartsWith("start", StringComparison.Ordinal)
+            || call.StartsWith("stop", StringComparison.Ordinal)
+            || call.StartsWith("restart", StringComparison.Ordinal));
+        firstResourceMutation.Should().BeGreaterThan(lastBuild);
+        ActionFor(outcome, "db").Should().Be("created");
+        ActionFor(outcome, "api").Should().Be("created");
+        harness.Driver.RunSpecs.Select(spec => spec.Name).Should().Equal("buildorder-db", "buildorder-api");
+    }
+
+    [Fact]
+    public async Task ApplyUp_BuildBackedService_RecreatesOnlyWhenBuiltImageIdentityOrDesiredConfigurationChanges()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: buildid
+            services:
+              web:
+                build: .
+                container_name: buildid-web
+              cache:
+                image: redis:7
+                container_name: buildid-cache
+            """;
+        var composePath = CreateBuildProject(yaml);
+        harness.Driver.ImageIdentities["buildid-web"] = "sha256:web-v1";
+        harness.Driver.ImageIdentities["redis:7"] = "sha256:cache-v1";
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: composePath));
+        var firstUp = await harness.Service.ApplyAsync("buildid", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        firstUp.Success.Should().BeTrue(firstUp.Message);
+        harness.Driver.BuildRequests.Should().ContainSingle(request => request.Tag == "buildid-web");
+        harness.Store.Get("buildid")!.Applied!.Services["web"].ImageIdentity.Should().Be("sha256:web-v1");
+
+        harness.Driver.ClearCalls();
+        var secondReview = await harness.Service.ReviewAsync("buildid");
+        var secondUp = await harness.Service.ApplyAsync("buildid", ComposeOperation.Up, secondReview!.ReviewToken);
+
+        secondUp.Success.Should().BeTrue(secondUp.Message);
+        ActionFor(secondUp, "web").Should().Be("kept");
+        ActionFor(secondUp, "cache").Should().Be("kept");
+        harness.Driver.BuildRequests.Should().ContainSingle(request => request.Tag == "buildid-web");
+        harness.Driver.RemovedContainers.Should().BeEmpty();
+        harness.Driver.RunSpecs.Should().BeEmpty();
+
+        harness.Driver.ClearCalls();
+        harness.Driver.BuildHandler = request =>
+        {
+            if (request.Tag == "buildid-web")
+                harness.Driver.ImageIdentities["buildid-web"] = "sha256:web-v2";
+            return Task.FromResult(new ImageBuildExecutionResult(0, "built v2", string.Empty, false));
+        };
+        var thirdReview = await harness.Service.ReviewAsync("buildid");
+        var thirdUp = await harness.Service.ApplyAsync("buildid", ComposeOperation.Up, thirdReview!.ReviewToken);
+
+        thirdUp.Success.Should().BeTrue(thirdUp.Message);
+        ActionFor(thirdUp, "web").Should().Be("recreated");
+        ActionFor(thirdUp, "cache").Should().Be("kept");
+        harness.Driver.RemovedContainers.Should().Contain("id-buildid-web");
+        harness.Driver.RemovedContainers.Should().NotContain("id-buildid-cache");
+        harness.Driver.RunSpecs.Select(spec => spec.Name).Should().Equal("buildid-web");
+        harness.Store.Get("buildid")!.Applied!.Services["web"].ImageIdentity.Should().Be("sha256:web-v2");
+
+        harness.Driver.ClearCalls();
+        harness.Driver.BuildHandler = null;
+        const string changedYaml = """
+            name: buildid
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    MODE: changed
+                container_name: buildid-web
+              cache:
+                image: redis:7
+                container_name: buildid-cache
+            """;
+        var changedImport = await harness.Service.ImportAsync(new ComposeImportRequest(changedYaml, SourcePath: composePath));
+        var fourthUp = await harness.Service.ApplyAsync("buildid", ComposeOperation.Up, changedImport.Review.ReviewToken);
+
+        fourthUp.Success.Should().BeTrue(fourthUp.Message);
+        ActionFor(fourthUp, "web").Should().Be("recreated");
+        ActionFor(fourthUp, "cache").Should().Be("kept");
+        harness.Driver.RemovedContainers.Should().Contain("id-buildid-web");
+        harness.Driver.RunSpecs.Select(spec => spec.Name).Should().Equal("buildid-web");
+    }
+
+    [Fact]
+    public async Task ApplyUp_BuildFailure_AbortsWithoutMutation_RedactsOutput_MarksRemainingNotCreated_AndRetryReconciles()
+    {
+        var harness = new Harness(_directory);
+        const string buildSecret = "build-failure-secret-token";
+        const string yaml = """
+            name: buildfail
+            services:
+              db:
+                build:
+                  context: .
+                  args:
+                    DB_PASSWORD: "build-failure-secret-token"
+                container_name: buildfail-db
+              api:
+                image: nginx:alpine
+                container_name: buildfail-api
+                depends_on:
+                  - db
+            """;
+        var composePath = CreateBuildProject(yaml);
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: composePath));
+        var firstUp = await harness.Service.ApplyAsync("buildfail", ComposeOperation.Up, imported.Review.ReviewToken);
+        firstUp.Success.Should().BeTrue(firstUp.Message);
+        var appliedBefore = harness.Store.Get("buildfail")!.Applied!;
+        var dbFingerprint = appliedBefore.Services["db"].Fingerprint;
+        var dbIdentity = appliedBefore.Services["db"].ImageIdentity;
+
+        harness.Driver.ClearCalls();
+        harness.Driver.BuildHandler = _ => Task.FromResult(new ImageBuildExecutionResult(
+            1,
+            "step 1 ok",
+            $"RUN failed with DB_PASSWORD={buildSecret}",
+            false));
+        var review = await harness.Service.ReviewAsync("buildfail");
+        var failed = await harness.Service.ApplyAsync("buildfail", ComposeOperation.Up, review!.ReviewToken);
+
+        failed.Success.Should().BeFalse();
+        failed.FailureReason.Should().Be(ImageBuildFailureKinds.BuildFailed);
+        failed.FailureKind.Should().Be(ImageBuildFailureKinds.BuildFailed);
+        failed.Message.Should().Contain("***").And.NotContain(buildSecret);
+        var failedService = failed.Services.Should().ContainSingle(entry => entry.Service == "db").Subject;
+        failedService.Action.Should().Be("build");
+        failedService.Status.Should().Be("failed");
+        failedService.FailureKind.Should().Be(ImageBuildFailureKinds.BuildFailed);
+        failedService.Error.Should().Contain("***").And.NotContain(buildSecret);
+        failed.Services.Should().ContainSingle(entry =>
+            entry.Service == "api"
+            && entry.Status == "not_created");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Driver.RemovedContainers.Should().BeEmpty();
+        harness.Driver.RunSpecs.Should().BeEmpty();
+        harness.Driver.NetworkCreates.Should().BeEmpty();
+        harness.Driver.VolumeCreates.Should().BeEmpty();
+        harness.Driver.ContainerNames.Should().Contain("buildfail-db").And.Contain("buildfail-api");
+        JsonSerializer.Serialize(failed).Should().NotContain(buildSecret);
+
+        var appliedAfter = harness.Store.Get("buildfail")!.Applied!;
+        appliedAfter.Services["db"].Fingerprint.Should().Be(dbFingerprint);
+        appliedAfter.Services["db"].ImageIdentity.Should().Be(dbIdentity);
+
+        harness.Driver.ClearCalls();
+        harness.Driver.BuildHandler = null;
+        var retryReview = await harness.Service.ReviewAsync("buildfail");
+        var retried = await harness.Service.ApplyAsync("buildfail", ComposeOperation.Up, retryReview!.ReviewToken);
+
+        retried.Success.Should().BeTrue(retried.Message);
+        ActionFor(retried, "db").Should().Be("kept");
+        ActionFor(retried, "api").Should().Be("kept");
+        harness.Driver.BuildRequests.Should().ContainSingle(request => request.Tag == "buildfail-db");
+        harness.Driver.RemovedContainers.Should().BeEmpty();
+        harness.Driver.RunSpecs.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyUp_BuildFailureOnFreshProject_CreatesNothing_AndRetryReconcilesEverything()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: buildfresh
+            services:
+              db:
+                build: .
+                container_name: buildfresh-db
+                volumes:
+                  - data:/data
+              api:
+                image: nginx:alpine
+                container_name: buildfresh-api
+                depends_on:
+                  - db
+            volumes:
+              data: {}
+            """;
+        var composePath = CreateBuildProject(yaml);
+        harness.Driver.BuildHandler = _ => Task.FromResult(new ImageBuildExecutionResult(
+            1,
+            string.Empty,
+            "build failed: Dockerfile syntax error",
+            false));
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: composePath));
+        var failed = await harness.Service.ApplyAsync("buildfresh", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        failed.Success.Should().BeFalse();
+        failed.FailureReason.Should().Be(ImageBuildFailureKinds.BuildFailed);
+        failed.Services.Should().ContainSingle(entry =>
+            entry.Service == "db" && entry.Action == "build" && entry.Status == "failed");
+        failed.Services.Should().ContainSingle(entry =>
+            entry.Service == "api" && entry.Status == "not_created");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Driver.NetworkCreates.Should().BeEmpty();
+        harness.Driver.VolumeCreates.Should().BeEmpty();
+        harness.Driver.RunSpecs.Should().BeEmpty();
+        harness.Driver.RemainingNetworks.Should().BeEmpty();
+        harness.Driver.RemainingVolumes.Should().BeEmpty();
+        harness.Driver.ContainerNames.Should().BeEmpty();
+        harness.Store.Get("buildfresh")!.Applied.Should().BeNull();
+
+        harness.Driver.ClearCalls();
+        harness.Driver.BuildHandler = null;
+        var retryReview = await harness.Service.ReviewAsync("buildfresh");
+        var retried = await harness.Service.ApplyAsync("buildfresh", ComposeOperation.Up, retryReview!.ReviewToken);
+
+        retried.Success.Should().BeTrue(retried.Message);
+        harness.Driver.BuildRequests.Should().ContainSingle(request => request.Tag == "buildfresh-db");
+        harness.Driver.NetworkCreates.Should().ContainSingle(call => call.Name == "buildfresh_default");
+        harness.Driver.VolumeCreates.Should().ContainSingle(call => call.Name == "buildfresh_data");
+        harness.Driver.RunSpecs.Select(spec => spec.Name).Should().Equal("buildfresh-db", "buildfresh-api");
+        ActionFor(retried, "db").Should().Be("created");
+        ActionFor(retried, "api").Should().Be("created");
+        harness.Store.Get("buildfresh")!.Applied.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task ApplyUp_BuildPolicyDenial_ClassifiesPolicyBlockedWithGuidanceAndRedactsArguments()
+    {
+        var harness = new Harness(_directory);
+        const string buildSecret = "policy-build-secret-token";
+        const string yaml = """
+            name: buildpolicy
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    TOKEN: "policy-build-secret-token"
+                container_name: buildpolicy-web
+            """;
+        var composePath = CreateBuildProject(yaml);
+        harness.Driver.BuildHandler = _ => Task.FromResult(new ImageBuildExecutionResult(
+            1,
+            $"pulling base image with TOKEN={buildSecret}",
+            "WSLC_E_REGISTRY_BLOCKED_BY_POLICY: base image registry denied by policy",
+            false));
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml, SourcePath: composePath));
+        var failed = await harness.Service.ApplyAsync("buildpolicy", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        failed.Success.Should().BeFalse();
+        failed.FailureReason.Should().Be(ImageBuildFailureKinds.PolicyBlocked);
+        failed.FailureKind.Should().Be(ImageBuildFailureKinds.PolicyBlocked);
+        var failedService = failed.Services.Should().ContainSingle(entry => entry.Service == "web").Subject;
+        failedService.Action.Should().Be("build");
+        failedService.Status.Should().Be("failed");
+        failedService.FailureKind.Should().Be(ImageBuildFailureKinds.PolicyBlocked);
+        failedService.Error.Should().Contain("WSLContainerRegistryAllowlist");
+        failedService.Error.Should().Contain("***");
+        failedService.Error.Should().NotContain(buildSecret);
+        failed.Message.Should().NotContain(buildSecret);
+        JsonSerializer.Serialize(failed).Should().NotContain(buildSecret);
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+        harness.Driver.ContainerNames.Should().BeEmpty();
+        harness.Driver.RemainingNetworks.Should().BeEmpty();
+        harness.Driver.RemainingVolumes.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task PlanExceedingInstanceCapIsRejectedCleanly()
     {
         var harness = new Harness(_directory);
@@ -825,6 +1134,16 @@ public sealed class ComposeLifecycleTests : IDisposable
         harness.Store.Get("demo")!.Applied.Should().BeNull();
     }
 
+    private string CreateBuildProject(string composeYaml, string dockerfile = "FROM scratch\n")
+    {
+        var projectDirectory = Path.Combine(_directory, "build-project-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), dockerfile);
+        var composePath = Path.Combine(projectDirectory, "compose.yml");
+        File.WriteAllText(composePath, composeYaml);
+        return composePath;
+    }
+
     private static string BuildYaml(params (string Service, string Image, string ContainerName, string EnvValue)[] services)
     {
         var builder = new StringBuilder("name: demo\nservices:\n");
@@ -904,8 +1223,14 @@ public sealed class ComposeLifecycleTests : IDisposable
 
     private sealed class RecordingDriver : IWslcDriver
     {
-        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
-            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct)
+        {
+            AllCalls.Add($"build:{request.Tag}");
+            BuildRequests.Add(request);
+            if (BuildHandler is not null)
+                return BuildHandler(request);
+            return Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+        }
 
         private readonly List<FakeContainer> _containers = [];
         private readonly HashSet<string> _networks = new(StringComparer.Ordinal);
@@ -914,6 +1239,8 @@ public sealed class ComposeLifecycleTests : IDisposable
 
         public List<string> AllCalls { get; } = [];
         public List<string> MutatingCalls { get; } = [];
+        public List<WinContainers.Core.ImageBuildRequest> BuildRequests { get; } = [];
+        public Func<WinContainers.Core.ImageBuildRequest, Task<WinContainers.Core.ImageBuildExecutionResult>>? BuildHandler { get; set; }
         public List<ResourceCreateCall> NetworkCreates { get; } = [];
         public List<ResourceCreateCall> VolumeCreates { get; } = [];
         public List<NetworkConnectCall> NetworkConnections { get; } = [];
@@ -942,6 +1269,7 @@ public sealed class ComposeLifecycleTests : IDisposable
         {
             AllCalls.Clear();
             MutatingCalls.Clear();
+            BuildRequests.Clear();
             NetworkCreates.Clear();
             VolumeCreates.Clear();
             NetworkConnections.Clear();

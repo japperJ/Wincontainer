@@ -478,7 +478,15 @@ public sealed record ComposeServiceOutcome(
     string Action,
     string Status,
     string? ContainerId = null,
-    string? Error = null);
+    string? Error = null)
+{
+    /// <summary>
+    /// Underlying failure classification for build outcomes (for example
+    /// <c>policy_blocked</c> or <c>build_failed</c>). Never contains Build Arguments values.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FailureKind { get; init; }
+}
 
 public sealed record ComposeApplyOutcome
 {
@@ -486,6 +494,13 @@ public sealed record ComposeApplyOutcome
     public required ComposeOperation Operation { get; init; }
     public bool Success { get; init; }
     public string? FailureReason { get; init; }
+
+    /// <summary>
+    /// Underlying failure classification for build failures when available.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FailureKind { get; init; }
+
     public string? Message { get; init; }
     public IReadOnlyList<ComposeServiceOutcome> Services { get; init; } = [];
     public IReadOnlyList<string> CreatedResources { get; init; } = [];
