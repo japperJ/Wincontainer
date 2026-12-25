@@ -200,7 +200,9 @@ public sealed class WslcServiceClient : IWslcServiceClient
             pull = request.Pull
         });
 
-        var (json, success, status) = await SendAndReadBodyAsync(httpRequest);
+        // The build response body contains redacted-but-raw build output and can be up to 256 KiB.
+        // Keep it out of the Output Pane; the Images view model writes its own value-free summary.
+        var (json, success, status) = await SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false);
         if (!success)
         {
             var failureKind = ExtractField(json, "failureKind");
@@ -470,9 +472,12 @@ public sealed class WslcServiceClient : IWslcServiceClient
         return new HttpRequestException($"{error} (HTTP {(int)status}).", null, status);
     }
 
-    private async Task<(string Body, bool IsSuccessStatusCode, HttpStatusCode StatusCode)> SendAndReadBodyAsync(HttpRequestMessage request)
+    private async Task<(string Body, bool IsSuccessStatusCode, HttpStatusCode StatusCode)> SendAndReadBodyAsync(
+        HttpRequestMessage request,
+        bool includeResponseBodyPreview = true)
     {
-        if (ShouldLogRequest(request.RequestUri))
+        var shouldLog = ShouldLogRequest(request.RequestUri);
+        if (shouldLog)
         {
             _output.Write($"[API][Request] {request.Method} {request.RequestUri}", LogLevel.Debug);
         }
@@ -480,10 +485,17 @@ public sealed class WslcServiceClient : IWslcServiceClient
         using var response = await _http.SendAsync(request);
         var body = await response.Content.ReadAsStringAsync();
 
-        if (ShouldLogRequest(request.RequestUri))
+        if (shouldLog)
         {
-            var preview = body.Length > 1000 ? $"{body[..1000]}..." : body;
-            _output.Write($"[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}", LogLevel.Debug);
+            if (includeResponseBodyPreview)
+            {
+                var preview = body.Length > 1000 ? $"{body[..1000]}..." : body;
+                _output.Write($"[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}", LogLevel.Debug);
+            }
+            else
+            {
+                _output.Write($"[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}", LogLevel.Debug);
+            }
         }
 
         return (body, response.IsSuccessStatusCode, response.StatusCode);
