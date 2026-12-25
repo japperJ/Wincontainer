@@ -242,19 +242,38 @@ public class RuntimeContractTests
     }
 
     [Fact]
-    public void WslcDriver_ShouldKillAndDrainOnCallerCancellation()
+    public void WslcDriver_ShouldKillAndDrainOnAnyCancellation()
     {
-        // RunAsync creates Process directly, so this contract test asserts the
-        // cancellation branch in source instead of spinning up wslc.exe.
+        // ExecuteStartedProcessAsync drives Process directly, so this contract test
+        // asserts the cancellation branch in source instead of spinning up wslc.exe.
         var path = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
             "../../../../../src/WinContainers.Runtime/WslcDriver.cs"));
         var source = File.ReadAllText(path);
 
-        source.Should().Contain("catch (OperationCanceledException) when (ct.IsCancellationRequested && !timeoutCts.IsCancellationRequested)");
-        source.Should().Contain("TryKill(process);");
-        source.Should().Contain("await DrainOutputAsync(stdoutTask, stderrTask);");
-        source.Should().Contain("throw;");
+        var start = source.IndexOf("internal static async Task<RunResult> ExecuteStartedProcessAsync", StringComparison.Ordinal);
+        start.Should().BeGreaterThanOrEqualTo(0);
+        var end = source.IndexOf("private static async Task<string> TryGetOutputAsync", StringComparison.Ordinal);
+        end.Should().BeGreaterThan(start);
+
+        var methodSource = source[start..end];
+        methodSource.Should().Contain("catch (OperationCanceledException)");
+        methodSource.Should().NotContain("when (ct.IsCancellationRequested");
+        methodSource.Should().NotContain("when (timeoutCts.IsCancellationRequested");
+        methodSource.Should().NotContain("&& !timeoutCts.IsCancellationRequested");
+        methodSource.Should().NotContain("&& !ct.IsCancellationRequested");
+
+        var catchIndex = methodSource.IndexOf("catch (OperationCanceledException)", StringComparison.Ordinal);
+        var killIndex = methodSource.IndexOf("TryKill(process);", catchIndex, StringComparison.Ordinal);
+        var drainIndex = methodSource.IndexOf("await DrainOutputAsync(stdoutTask, stderrTask);", catchIndex, StringComparison.Ordinal);
+        var callerCheckIndex = methodSource.IndexOf("if (ct.IsCancellationRequested)", catchIndex, StringComparison.Ordinal);
+        var throwIndex = methodSource.IndexOf("throw;", catchIndex, StringComparison.Ordinal);
+
+        killIndex.Should().BeGreaterThan(catchIndex);
+        drainIndex.Should().BeGreaterThan(killIndex);
+        callerCheckIndex.Should().BeGreaterThan(drainIndex);
+        throwIndex.Should().BeGreaterThan(callerCheckIndex);
+        methodSource.Should().Contain("return new RunResult(-1, string.Empty, $\"Command timed out after {timeoutMs}ms.\", TimedOut: true);");
     }
 
     [Fact]

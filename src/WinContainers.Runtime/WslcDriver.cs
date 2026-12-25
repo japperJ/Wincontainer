@@ -329,11 +329,21 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
 
         process.Start();
 
+        using var timeoutCts = new CancellationTokenSource(timeoutMs);
+        return await ExecuteStartedProcessAsync(process, timeoutMs, timeoutCts.Token, ct, preserveOutputOnTimeout);
+    }
+
+    internal static async Task<RunResult> ExecuteStartedProcessAsync(
+        Process process,
+        int timeoutMs,
+        CancellationToken timeoutToken,
+        CancellationToken ct,
+        bool preserveOutputOnTimeout)
+    {
         var stdoutTask = process.StandardOutput.ReadToEndAsync();
         var stderrTask = process.StandardError.ReadToEndAsync();
 
-        using var timeoutCts = new CancellationTokenSource(timeoutMs);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutToken);
 
         try
         {
@@ -344,10 +354,17 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
                 (await stderrTask).Trim(),
                 TimedOut: false);
         }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
+            // Any timeout or caller cancellation must tear down the process tree and
+            // drain output, including when both tokens cancel together.
             TryKill(process);
             await DrainOutputAsync(stdoutTask, stderrTask);
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+
             if (preserveOutputOnTimeout)
             {
                 return new RunResult(
@@ -358,12 +375,6 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
             }
 
             return new RunResult(-1, string.Empty, $"Command timed out after {timeoutMs}ms.", TimedOut: true);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested && !timeoutCts.IsCancellationRequested)
-        {
-            TryKill(process);
-            await DrainOutputAsync(stdoutTask, stderrTask);
-            throw;
         }
     }
 
@@ -467,7 +478,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         };
     }
 
-    private readonly record struct RunResult(int ExitCode, string Stdout, string Stderr, bool TimedOut = false);
+    internal readonly record struct RunResult(int ExitCode, string Stdout, string Stderr, bool TimedOut = false);
 }
 
 public sealed record WslcProcessStats(
