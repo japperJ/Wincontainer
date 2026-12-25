@@ -307,10 +307,11 @@ public sealed partial class ImagesPage : Page
         };
         AutomationProperties.SetName(buildArgumentsBox, "Build Arguments");
         var buildArgumentsInput = new MaskedMultilineInput(buildArgumentsBox);
+        var secondaryTextStyle = (Style)Resources["SecondaryTextBlockStyle"];
         var buildArgumentsHint = new TextBlock
         {
             Text = "Values are masked and cleared after the build is submitted.",
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            Style = secondaryTextStyle,
             TextWrapping = TextWrapping.Wrap
         };
 
@@ -355,7 +356,7 @@ public sealed partial class ImagesPage : Page
         var progressText = new TextBlock
         {
             Visibility = Visibility.Collapsed,
-            Foreground = (SolidColorBrush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            Style = secondaryTextStyle
         };
 
         var outputBox = new TextBox
@@ -418,7 +419,9 @@ public sealed partial class ImagesPage : Page
             pullCheckBox
         };
 
-        var presenter = new ImageBuildDialogPresenter(_viewModel.BuildImageAsync);
+        var presenter = new ImageBuildDialogPresenter(
+            _viewModel.BuildImageAsync,
+            App.Services.GetRequiredService<ILogger<ImageBuildDialogPresenter>>());
 
         void ApplyState()
         {
