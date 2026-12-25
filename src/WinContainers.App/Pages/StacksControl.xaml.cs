@@ -108,7 +108,7 @@ public sealed partial class StacksControl : UserControl
             Text = $"{review.Services.Count} service(s) · {review.Rows.Count} review row(s)",
             TextWrapping = TextWrapping.Wrap
         });
-        foreach (var row in review.Rows.Where(row => row.Outcome != ComposeReviewOutcome.Supported))
+        foreach (var row in review.GetDisplayRows())
         {
             panel.Children.Add(new TextBlock
             {
