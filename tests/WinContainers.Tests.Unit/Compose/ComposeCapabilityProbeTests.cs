@@ -70,6 +70,16 @@ public sealed class ComposeCapabilityProbeTests
           -t  --time     Seconds to wait before killing the container
         """;
 
+    private const string CurrentRestartHelp = """
+        Restarts one or more containers.
+
+        Usage:  wslc container restart [options] <container-id>...
+
+        Options:
+          -s  --signal   Signal to send
+          -t  --time     Seconds to wait before killing the container
+        """;
+
     private const string CurrentImageBuildHelp = """
         Builds an image from a Dockerfile.
 
@@ -109,7 +119,8 @@ public sealed class ComposeCapabilityProbeTests
             CurrentVolumeCreateHelp,
             CurrentNetworkConnectHelp,
             CurrentStopHelp,
-            CurrentImageBuildHelp);
+            CurrentImageBuildHelp,
+            CurrentRestartHelp);
 
         capabilities.ProbeSucceeded.Should().BeTrue();
         capabilities.Version.Should().Be("3.0.5.0");
@@ -137,6 +148,7 @@ public sealed class ComposeCapabilityProbeTests
         capabilities.Supports(WslcCapabilityNames.NetworkConnect).Should().BeTrue();
         capabilities.Supports(WslcCapabilityNames.VolumeCreate).Should().BeTrue();
         capabilities.Supports(WslcCapabilityNames.VolumeLabels).Should().BeTrue();
+        capabilities.Supports(WslcCapabilityNames.ContainerRestart).Should().BeTrue();
         capabilities.Supports(WslcCapabilityNames.ImageBuild).Should().BeTrue();
 
         // Current wslc has no --add-host flag; capability probing must report the gap honestly.
@@ -154,7 +166,8 @@ public sealed class ComposeCapabilityProbeTests
             "wslc error (1): unknown command create",
             "wslc error (1): unknown command connect",
             "wslc error (1): unknown command stop",
-            "wslc error (1): unknown command build");
+            "wslc error (1): unknown command build",
+            "wslc error (1): unknown command restart");
 
         capabilities.ProbeSucceeded.Should().BeTrue();
         capabilities.ParsedVersion.Should().Be(new Version(2, 9, 3, 0));
@@ -177,12 +190,14 @@ public sealed class ComposeCapabilityProbeTests
         capabilities.Supports(WslcCapabilityNames.NetworkAlias).Should().BeFalse();
         capabilities.Supports(WslcCapabilityNames.NetworkCreate).Should().BeFalse();
         capabilities.Supports(WslcCapabilityNames.VolumeCreate).Should().BeFalse();
+        capabilities.Supports(WslcCapabilityNames.ContainerRestart).Should().BeFalse();
         capabilities.Supports(WslcCapabilityNames.ImageBuild).Should().BeFalse();
 
         capabilities.MissingCapabilities.Should().Contain(
             WslcCapabilityNames.RestartPolicy,
             WslcCapabilityNames.Healthcheck,
             WslcCapabilityNames.NetworkCreate,
+            WslcCapabilityNames.ContainerRestart,
             WslcCapabilityNames.ImageBuild);
         capabilities.MissingCapabilities.Should().NotContain(WslcCapabilityNames.Labels);
     }
@@ -209,6 +224,7 @@ public sealed class ComposeCapabilityProbeTests
     public void Parse_UnavailableEngine_FailsClosedWithAllCapabilitiesMissing()
     {
         var capabilities = WslcCapabilityProbe.Parse(
+            "wslc error (-1): wslc.exe could not be found.",
             "wslc error (-1): wslc.exe could not be found.",
             "wslc error (-1): wslc.exe could not be found.",
             "wslc error (-1): wslc.exe could not be found.",

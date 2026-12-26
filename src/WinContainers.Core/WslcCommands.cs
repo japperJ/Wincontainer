@@ -17,6 +17,8 @@ public static class WslcCommands
 
     public static string ContainerStopHelp() => "container stop --help";
 
+    public static string ContainerRestartHelp() => "container restart --help";
+
     public static string ImageBuildHelp() => "image build --help";
 
     public static string ContainerPs() => "container ps --all --format json";

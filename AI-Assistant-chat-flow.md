@@ -140,7 +140,9 @@ from `Description` attributes.
 
 > Note: The in-app assistant has no `restart_container` or `rename_container`
 > tool. To restart a container, ask the assistant to stop then start it (or
-> remove and re-run it from the same image).
+> remove and re-run it from the same image). Container rename is unsupported by
+> WSLC, so neither the assistant nor MCP exposes it; group/project rename in the
+> desktop app is a UI-only display label.
 
 The `run_container` tool also saves a config for the container so its settings
 can be reused.

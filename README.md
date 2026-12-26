@@ -12,7 +12,7 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 
 ## What It Does
 
-- **Containers** — group containers by Compose Project, start/stop/remove/rename whole groups, view WSLC runtime-wide stats, and manage individual containers (start/stop/restart/rename/remove, inspect, terminal, LAN access, logs).
+- **Containers** — group containers by Compose Project, start/stop/remove whole groups and rename groups as a UI-only display label, view WSLC runtime-wide stats, and manage individual containers (start/stop/remove, inspect, terminal, LAN access, logs).
 - **Images** — pull, build from a Dockerfile, inspect, remove, load a `.tar` image (path or base64), and upload large images in chunks.
 - **Volumes & networks** — list, create, inspect, and remove resources.
 - **Compose Projects / Stacks** — import a Compose file by paste or file path (with `.env`, overrides, profiles, anchors, and full interpolation), inspect a value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup.
@@ -70,9 +70,9 @@ Everything below is available in the WinUI app alongside the REST, MCP, and AI s
 
 | Area | What you can do |
 |---|---|
-| **Containers** | Group containers by Compose Project or group, expand/collapse groups, start/stop/remove/rename a whole group, and act on individual containers. Shows a WSLC runtime-wide stats summary (CPU, working set, private bytes, measured `wslc` processes). |
+| **Containers** | Group containers by Compose Project or group, expand/collapse groups, start/stop/remove a whole group, rename a group as a UI-only display label, and act on individual containers. Shows a WSLC runtime-wide stats summary (CPU, working set, private bytes, measured `wslc` processes). |
 | **Create Container** | Search Docker Hub images, set a container name, add port mappings and named or bind-mount volumes, and define environment variables. |
-| **Container detail** | Manage lifecycle actions (including desktop restart/rename), inspect details, open a terminal, view live logs, pop out Log Windows, and manage per-container access endpoints and LAN access with confirmation. |
+| **Container detail** | Manage lifecycle actions (start/stop/remove), inspect details, open a terminal, view live logs, pop out Log Windows, and manage per-container access endpoints and LAN access with confirmation. |
 | **Images** | Pull images, build from a Dockerfile with masked Build Arguments, inspect, remove, load `.tar` images from a path or base64, and upload large images in chunks. |
 | **Template Catalog** | Browse/search 137 first-party templates across 16 categories. Compose-backed templates load into the Create Container Compose preview with **Use template**; validated installable templates add typed parameters, install preview, secrets only at approval, readiness checks, and provenance. |
 | **Stacks (Compose Projects)** | Import from pasted YAML or a file path, edit profiles, inspect the value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup. |
@@ -101,7 +101,7 @@ WinContainers is intentionally narrower than a full Docker Desktop or Kubernetes
 - **Container limits** — no GPU, `--cap-add`/`--cap-drop`, registry selector, `--rm`, live attach/export, events timeline, filesystem diff, notifications, or full live dashboard table. The tray is Open/Exit only; endpoints are per-container rather than a global endpoints page.
 - **Compose limits** — `include:` and `extends:` are rejected; only documented keys are applied and unsupported keys become blocked rows. There is no Compose daemon/CLI compatibility, Swarm scheduling, or guaranteed auto-heal; Compose `restart` uses the typed `wslc container restart` command where supported.
 - **Template limits** — the catalog carries 137 templates across 16 categories from the first-party [`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates) repository. Validated install definitions are currently explicit single-service definitions, with PostgreSQL as the only installable entry today; multi-service Compose-driven install definitions are future work. The other catalog entries are Compose-backed templates (browse and load into the Create Container Compose preview, not the guarded install flow). Raw catalog Compose text is never treated as executable.
-- **MCP and AI limits** — MCP intentionally omits container `rename` and `restart`; container rename/restart remain desktop features. The AI Assistant is alpha.
+- **MCP and AI limits** — MCP exposes `restart_container` through the typed `wslc container restart` path, which fails with a structured error when the installed WSLC does not support it. WSLC does not support container rename, so MCP intentionally omits `rename_container`; group/project rename in the desktop app is a UI-only display label. The AI Assistant is alpha.
 - **Platform and policy** — Windows 11; WSL 2.9.3+ with virtualization and `wslc`. Intune/GPO policy is not pre-read; engine registry-policy denials are surfaced as `policy_blocked`.
 
 ## Requirements
@@ -501,6 +501,7 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `run_container` | Run a new container from an image, optionally attached to a named network, with volumes/env/command overrides |
 | `start_container` | Start a stopped container |
 | `stop_container` | Stop a running container |
+| `restart_container` | Restart a container by ID or name using the typed `wslc container restart` command. Fails with a structured unsupported-capability error when the installed WSLC does not support container restart. |
 | `remove_container` | Delete a container — requires in-request human Allow/Deny elicitation (pass `force` to remove a running container) |
 | `exec_command` | Execute a command inside a running container |
 | `write_container_file` | Write or update a UTF-8 text file inside a running container — requires in-request human Allow/Deny elicitation. Inputs: `id`, absolute `path` (no `..` traversal), `content` (maximum 1 MiB), optional `createDirectories` and `backup`. Resolves the reference to exactly one running container, base64-encodes the content into a script-free write, stages a temporary file in the target directory and moves it into place, returning the container name and ID, path, bytes written and SHA-256. |
@@ -536,7 +537,7 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `compose_down` | Tear down containers and created networks for a saved Compose Project while preserving volumes. Requires explicit Allow/Deny approval on the redacted Compatibility Review; inline YAML and paths are not accepted. |
 | `compose_restart` | Restart the Applied Snapshot of a saved Compose Project without applying pending file edits. Requires explicit Allow/Deny approval on the redacted Compatibility Review; inline YAML and paths are not accepted. |
 
-> Note: the desktop app supports container rename and typed restart operations; MCP intentionally exposes neither `rename_container` nor `restart_container` (stop then start, or remove and re-run, for individual containers). Compose `restart` uses the typed `wslc container restart` command and fails honestly if the installed engine does not support it. Compose `build:` services are built during `Up` preflight through the shared image build path.
+> Note: `restart_container` uses the typed `wslc container restart` command and fails honestly with a structured error if the installed engine does not support it. WSLC does not support container rename, so MCP intentionally omits `rename_container`; renaming a group/project in the desktop app is a UI-only display label. Compose `restart` uses the same typed `wslc container restart` command; Compose `build:` services are built during `Up` preflight through the shared image build path.
 
 ### Template discovery
 
