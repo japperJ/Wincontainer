@@ -6,6 +6,8 @@
 [![Latest release](https://img.shields.io/github/v/release/japperJ/Wincontainer?include_prereleases&label=release)](https://github.com/japperJ/Wincontainer/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?logo=windows)](#requirements)
+[![CodeQL](https://github.com/japperJ/Wincontainer/actions/workflows/codeql.yml/badge.svg?branch=master)](https://github.com/japperJ/Wincontainer/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/japperJ/Wincontainer/badge)](https://scorecard.dev/viewer/?uri=github.com/japperJ/Wincontainer)
 
 **The native Windows desktop manager for Microsoft's WSL Containers runtime (`wslc`).**  
 WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projects (**Stacks**), live logs, a 137-template catalog, MCP, and an optional AI assistant — with **no Docker Desktop required**.
@@ -82,6 +84,8 @@ Everything below is available in the WinUI app alongside the REST, MCP, and AI s
 | **Tray and windows** | The tray icon provides **Open WinContainers** and **Exit**. Detached Log Windows have their own taskbar entry; while any Log Window is open, closing the main window hides it instead of exiting. |
 
 ## Security and trust model
+
+See [SECURITY.md](SECURITY.md) for private vulnerability reporting, supported versions, and response expectations. The short version:
 
 - **One runtime, typed commands** — all container and Compose operations go through `IWslcDriver`/`WslcCommands`; there is no raw-argument pass-through or alternate runtime.
 - **Non-elevated by default** — the app, service, MCP, and AI use `wslc-cli-<user>`. Elevation is limited to prerequisite installation and confirmed WSLC updates; the old administrator session is never enumerated, merged, or migrated.
@@ -820,7 +824,7 @@ Image builds share one runtime path (`ImageBuildService`) across the Images page
 
 ## Open Source
 
-WinContainers is free and open source under the [MIT License](LICENSE). It is a focused local desktop utility, not a hosted service or paid SaaS product.
+WinContainers is free and open source under the [MIT License](LICENSE). It is a focused local desktop utility, not a hosted service or paid SaaS product. See [CONTRIBUTING.md](CONTRIBUTING.md) for build/test commands, architecture rules, and pull request expectations, [CHANGELOG.md](CHANGELOG.md) for the release-notes convention, and [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
 
 ## Author
 
