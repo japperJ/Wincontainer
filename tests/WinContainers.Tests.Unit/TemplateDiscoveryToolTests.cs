@@ -442,7 +442,7 @@ public class TemplateDiscoveryToolTests
     }
 
     [Fact]
-    public async Task BundledSeeds_ReportPostgresInstallable_AndEveryOtherSeedNotInstallable()
+    public async Task BundledSeeds_ReportValidatedInstallDefinitions_AndPortainerNotInstallable()
     {
         var cacheDirectory = Path.Combine(
             AppContext.BaseDirectory,
@@ -470,11 +470,14 @@ public class TemplateDiscoveryToolTests
             templates.Should().OnlyContain(t =>
                 t.GetProperty("installability").GetProperty("reason").GetString()!.Length > 0);
 
-            templates.Single(t => t.GetProperty("id").GetString() == "postgres")
-                .GetProperty("installability").GetProperty("status").GetString().Should().Be("installable");
+            var installableIds = templates
+                .Where(t => t.GetProperty("installability").GetProperty("status").GetString() == "installable")
+                .Select(t => t.GetProperty("id").GetString())
+                .ToArray();
+            installableIds.Should().BeEquivalentTo(["nginx", "redis", "postgres", "home-assistant", "n8n"]);
 
-            templates.Where(t => t.GetProperty("id").GetString() != "postgres").Should().OnlyContain(t =>
-                t.GetProperty("installability").GetProperty("status").GetString() == "not_installable");
+            templates.Single(t => t.GetProperty("id").GetString() == "portainer")
+                .GetProperty("installability").GetProperty("status").GetString().Should().Be("not_installable");
 
             var detail = await WinContainers.Service.Mcp.WincontainerTools.GetTemplate(
                 catalog, "postgres", CancellationToken.None);

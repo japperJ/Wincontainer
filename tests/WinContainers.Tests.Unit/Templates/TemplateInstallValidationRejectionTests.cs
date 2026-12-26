@@ -297,10 +297,10 @@ public sealed class TemplateInstallValidationRejectionTests : IDisposable
     {
         var legacy = new TemplateCatalogEntry
         {
-            Name = "Nginx",
-            Image = "nginx:latest",
-            Compose = "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"",
-            ContainerName = "nginx-web",
+            Name = "Caddy",
+            Image = "caddy:latest",
+            Compose = "services:\n  web:\n    image: caddy:latest\n    ports:\n      - \"8080:80\"",
+            ContainerName = "caddy-web",
         };
         var snapshot = new TemplateCatalogSnapshot(TemplateCatalog.FirstPartyCatalogId, "revision-167", [legacy]);
 
@@ -316,12 +316,12 @@ public sealed class TemplateInstallValidationRejectionTests : IDisposable
     public async Task LegacyComposeOnlyEntry_SurvivesTheCatalogCacheRoundTrip_AsNotInstallable()
     {
         const string legacyYaml = """
-            - name: Nginx
+            - name: Caddy
               description: Web server
               category: Web
-              image: nginx:latest
-              compose: "services:\n  web:\n    image: nginx:latest"
-              container_name: nginx-web
+              image: caddy:latest
+              compose: "services:\n  web:\n    image: caddy:latest"
+              container_name: caddy-web
             """;
 
         var first = new TemplateCatalog(new TemplateCatalogOptions

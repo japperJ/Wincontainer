@@ -100,7 +100,7 @@ WinContainers is intentionally narrower than a full Docker Desktop or Kubernetes
 - **Image limits** — no tag/push, registry login/auth, image save/export, prune/disk-usage center, or update-available badges. Image builds do not expose `--secret`, `--output`, `--verbose`, `--iidfile`, multi-platform builds, or stdin contexts/Dockerfiles.
 - **Container limits** — no GPU, `--cap-add`/`--cap-drop`, registry selector, `--rm`, live attach/export, events timeline, filesystem diff, notifications, or full live dashboard table. The tray is Open/Exit only; endpoints are per-container rather than a global endpoints page.
 - **Compose limits** — `include:` and `extends:` are rejected; only documented keys are applied and unsupported keys become blocked rows. There is no Compose daemon/CLI compatibility, Swarm scheduling, or guaranteed auto-heal; Compose `restart` uses the typed `wslc container restart` command where supported.
-- **Template limits** — the catalog carries 137 templates across 16 categories from the first-party [`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates) repository. Validated install definitions are currently explicit single-service definitions, with PostgreSQL as the only installable entry today; multi-service Compose-driven install definitions are future work. The other catalog entries are Compose-backed templates (browse and load into the Create Container Compose preview, not the guarded install flow). Raw catalog Compose text is never treated as executable.
+- **Template limits** — the catalog carries 137 templates across 16 categories from the first-party [`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates) repository. Validated install definitions are currently explicit single-service definitions; five catalog entries have them today (PostgreSQL, Nginx, Redis, Home Assistant, and n8n), and multi-service Compose-driven install definitions are future work. The other catalog entries are Compose-backed templates (browse and load into the Create Container Compose preview, not the guarded install flow). Raw catalog Compose text is never treated as executable.
 - **MCP and AI limits** — MCP intentionally omits container `rename` and `restart`; container rename/restart remain desktop features. The AI Assistant is alpha.
 - **Platform and policy** — Windows 11; WSL 2.9.3+ with virtualization and `wslc`. Intune/GPO policy is not pre-read; engine registry-policy denials are surfaced as `policy_blocked`.
 
@@ -190,7 +190,7 @@ Catalog entries have two trust tiers:
 
 | Tier | What it means | Current coverage |
 |---|---|---|
-| **Validated installable template** | Declares a versioned, validated `Install` definition: a digest-pinned image, one service, bounded typed Install Parameters, named required secrets, and a predefined Readiness Check (`stable-running`, `tcp`, or `http`). Available to the guarded preview → human approval → install → readiness → provenance flow in the app and MCP. | PostgreSQL is the only installable entry today. |
+| **Validated installable template** | Declares a versioned, validated `Install` definition: a digest-pinned image, one service, bounded typed Install Parameters, named required secrets, and a predefined Readiness Check (`stable-running`, `tcp`, or `http`). Available to the guarded preview → human approval → install → readiness → provenance flow in the app and MCP. | Five entries today: PostgreSQL, Nginx, Redis, Home Assistant, and n8n. |
 | **Compose-backed catalog template** | Carries a Compose definition and metadata only. Browse it in the **Template Catalog** and choose **Use template** to load it into the **Create Container** Compose preview. MCP reports it as `not_installable` and it cannot use the guarded install flow. | All other catalog entries. |
 
 Raw Compose text is never inferred into an install definition and never executed as an install step. Each validated installation records non-secret Template Provenance — catalog identity and revision, image digest, parameters, secret names only, and readiness outcome — queryable in the app or via `get_template_provenance`. Failed installs never roll back: resources that were created are kept and reported honestly.
@@ -553,10 +553,10 @@ versioned install definition that passes validation: stable ID, schema version,
 digest-pinned image, exactly one service, bounded typed Install Parameters, named
 required secrets, and a predefined Readiness Check kind. The first-party catalog currently
 publishes 137 templates across 16 categories from
-[`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates); PostgreSQL
-is the only entry with a validated install definition today, so all other entries remain
-discoverable but report `not_installable` for the guarded install flow. A definition is
-never inferred from Compose text.
+[`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates); five entries
+currently carry validated install definitions (PostgreSQL, Nginx, Redis, Home Assistant,
+and n8n), so all other entries remain discoverable but report `not_installable` for the
+guarded install flow. A definition is never inferred from Compose text.
 
 `get_template` returns the entry's `setupNotes`, its documentation and access information
 (`access.urls` and `access.ports` with service, host and container port, protocol and a

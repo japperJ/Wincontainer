@@ -115,7 +115,7 @@ public sealed class TemplateCatalogTests : IDisposable
         snapshot.Entries.Select(entry => entry.Category).Distinct()
             .Should().Equal("Web", "Databases", "Management", "Home", "Automation");
         snapshot.Entries[0].Compose.Should().Be(
-            "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"");
+            "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"18080:80\"");
         snapshot.Revision.Should().Be(serviceSnapshot.Revision);
     }
 
