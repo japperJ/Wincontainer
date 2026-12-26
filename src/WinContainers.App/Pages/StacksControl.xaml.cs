@@ -44,6 +44,16 @@ public sealed partial class StacksControl : UserControl
         await _viewModel.ImportAsync();
     }
 
+    private async void ExpandYamlEditor_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ComposeYamlEditorDialog(_viewModel.ImportYaml)
+        {
+            XamlRoot = XamlRoot
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            _viewModel.ImportYaml = dialog.Yaml;
+    }
+
     private void EditProject_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: StackProjectViewModel project })
