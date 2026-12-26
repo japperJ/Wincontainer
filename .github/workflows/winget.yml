@@ -1,0 +1,105 @@
+name: Publish to WinGet
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag to submit (for example v0.5.4)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  submit-winget:
+    runs-on: windows-latest
+    steps:
+      - name: Resolve stable release
+        id: release
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_PUBLISHED_AT: ${{ github.event.release.published_at }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq 'release') { $env:RELEASE_TAG } else { $env:INPUT_TAG }
+          if ($env:EVENT_NAME -eq 'release' -and $env:RELEASE_PRERELEASE -eq 'true') {
+            Write-Host "Skipping prerelease '$tag'; WinGet tracks Stable releases only."
+            "skip=true" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "A stable release tag is required."
+          }
+          $strictNumber = '0|[1-9]\d*'
+          $stablePattern = "^v($strictNumber)\.($strictNumber)\.($strictNumber)$"
+          if ($tag -notmatch $stablePattern) {
+            throw "WinGet updates require a normalized stable tag (vMAJOR.MINOR.PATCH); got '$tag'."
+          }
+          $version = $tag.Substring(1)
+          $releaseDate = if ($env:EVENT_NAME -eq 'release' -and -not [string]::IsNullOrWhiteSpace($env:RELEASE_PUBLISHED_AT)) {
+            ([DateTimeOffset]::Parse($env:RELEASE_PUBLISHED_AT)).UtcDateTime.ToString('yyyy-MM-dd')
+          } else {
+            [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+          }
+          $installerUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/WinContainers-stable-Setup.exe"
+          "skip=false" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "release_date=$releaseDate" >> $env:GITHUB_OUTPUT
+          "installer_url=$installerUrl" >> $env:GITHUB_OUTPUT
+
+      - name: Download pinned wingetcreate
+        id: wingetcreate
+        if: steps.release.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          WINGETCREATE_VERSION: v1.28.1.0
+          WINGETCREATE_SHA256: 63D980BA79E97042395BD6EB5992C2DB9E01E9E7A8A22958A95C288F27310413
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $directory = Join-Path $env:RUNNER_TEMP 'wingetcreate'
+          New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          $path = Join-Path $directory 'wingetcreate.exe'
+          $url = "https://github.com/microsoft/winget-create/releases/download/$env:WINGETCREATE_VERSION/wingetcreate.exe"
+          Invoke-WebRequest -Uri $url -OutFile $path
+          $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+          if ($actual -ne $env:WINGETCREATE_SHA256) {
+            throw "wingetcreate.exe SHA-256 mismatch: expected $env:WINGETCREATE_SHA256, got $actual."
+          }
+          "path=$path" >> $env:GITHUB_OUTPUT
+
+      - name: Submit WinGet update pull request
+        if: steps.release.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          WINGETCREATE_PATH: ${{ steps.wingetcreate.outputs.path }}
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_DATE: ${{ steps.release.outputs.release_date }}
+          INSTALLER_URL: ${{ steps.release.outputs.installer_url }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
+            throw "WINGET_TOKEN repository secret is not configured."
+          }
+          $releaseNotesUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$env:TAG"
+          $arguments = @(
+            'update'
+            'japperJ.WinContainers'
+            '--urls', $env:INSTALLER_URL
+            '--version', $env:VERSION
+            '--release-date', $env:RELEASE_DATE
+            '--release-notes-url', $releaseNotesUrl
+            '--submit'
+            '--no-open'
+          )
+          & $env:WINGETCREATE_PATH @arguments
+          if ($LASTEXITCODE -ne 0) {
+            throw "wingetcreate update failed with exit code $LASTEXITCODE."
+          }

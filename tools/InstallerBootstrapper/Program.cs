@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 
 const string installedRoot = "WinContainers";
 const string payloadResourceName = "WinContainers.VelopackSetup.exe";
+const string errorLogFileName = "WinContainers-Setup-error.log";
 
 try
 {
@@ -39,8 +42,64 @@ try
 }
 catch (Exception ex)
 {
-    Console.Error.WriteLine($"WinContainers setup bootstrapper failed: {ex.Message}");
+    return ReportFailure(ex, args);
+}
+
+static int ReportFailure(Exception exception, string[] arguments)
+{
+    var logPath = Path.Combine(Path.GetTempPath(), errorLogFileName);
+    TryWriteErrorLog(logPath, exception);
+
+    if (!IsSilent(arguments))
+    {
+        TryShowError(
+            $"WinContainers Setup failed: {exception.Message}{Environment.NewLine}{Environment.NewLine}"
+            + $"Details were written to:{Environment.NewLine}{logPath}");
+    }
+
     return 1;
+}
+
+static bool IsSilent(string[] arguments)
+{
+    foreach (var argument in arguments)
+    {
+        if (argument.Equals("--silent", StringComparison.OrdinalIgnoreCase)
+            || argument.Equals("-s", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void TryWriteErrorLog(string logPath, Exception exception)
+{
+    try
+    {
+        var entry = new StringBuilder()
+            .AppendLine($"[{DateTimeOffset.Now:O}] WinContainers Setup failed")
+            .AppendLine(exception.ToString())
+            .ToString();
+        File.AppendAllText(logPath, entry);
+    }
+    catch
+    {
+        // Error reporting must never replace the original setup failure.
+    }
+}
+
+static void TryShowError(string message)
+{
+    try
+    {
+        NativeMethods.MessageBox(IntPtr.Zero, message, "WinContainers Setup", 0x00000010);
+    }
+    catch
+    {
+        // The log file remains available if the message box cannot be shown.
+    }
 }
 
 static void CloseInstalledApplication()
@@ -133,4 +192,10 @@ static void TryDelete(string path)
     {
         // The temporary payload can be removed by the OS later.
     }
+}
+
+internal static partial class NativeMethods
+{
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    internal static partial int MessageBox(IntPtr hWnd, string text, string caption, uint type);
 }
