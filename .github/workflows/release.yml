@@ -14,10 +14,10 @@ jobs:
   build-release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
       # Each command needs its own step: pwsh reports only the last command's
@@ -107,7 +107,7 @@ jobs:
             release/WinContainers-*-Portable.zip
             release/WinContainers-*.nupkg
           sbom-path: release/WinContainers-${{ github.ref_name }}-sbom.spdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: WinContainers-${{ github.ref_name }}
           path: |
