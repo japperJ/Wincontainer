@@ -26,6 +26,6 @@
     <PackageVersion Include="ModelContextProtocol.Extensions.Skills" Version="2.4.1" />
     <PackageVersion Include="Microsoft.Extensions.AI" Version="10.8.3" />
     <PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="10.8.3" />
-    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
+    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
   </ItemGroup>
 </Project>
