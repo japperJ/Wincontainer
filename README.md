@@ -2,8 +2,13 @@
 
 ![WinContainers](src/WinContainers.App/Assets/Wide310x150Logo.scale-200.png)
 
+[![CI](https://github.com/japperJ/Wincontainer/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/japperJ/Wincontainer/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/japperJ/Wincontainer?include_prereleases&label=release)](https://github.com/japperJ/Wincontainer/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?logo=windows)](#requirements)
+
 **The native Windows desktop manager for Microsoft's WSL Containers runtime (`wslc`).**  
-WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projects (**Stacks**), live logs, Templates, MCP, and an optional AI assistant — with **no Docker Desktop required**.
+WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projects (**Stacks**), live logs, a 137-template catalog, MCP, and an optional AI assistant — with **no Docker Desktop required**.
 
 ## What It Does
 
@@ -12,7 +17,7 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 - **Volumes & networks** — list, create, inspect, and remove resources.
 - **Compose Projects / Stacks** — import a Compose file by paste or file path (with `.env`, overrides, profiles, anchors, and full interpolation), inspect a value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup.
 - **Live logs & detached Log Windows** — stream container logs over SSE with polling fallback; pop out container Logs or the Output pane into top-level Log Windows with always-on-top, wrap, pause/resume, copy, clear, level filter, and remembered geometry.
-- **Template Catalog** — browse first-party templates, preview installs, install digest-pinned stacks with explicit approval, and inspect provenance and readiness checks.
+- **Template Catalog** — browse and search **137 first-party templates across 16 categories**, load Compose-backed templates into the Create Container preview, and install validated templates through preview, explicit approval, readiness checks, and non-secret provenance.
 - **Built-in MCP server** — connect Copilot, Cursor, Claude, and other MCP clients to containers, images, volumes, networks, templates, and saved Compose Projects with human approval for mutations.
 - **Optional AI assistant** — manage containers in natural language with OpenAI-compatible endpoints or local Ollama; Compose deployments go through the same reviewed and expressly approved path.
 - **Onboarding & updates** — detect WSL2, virtualization, and WSLC prerequisites; install or update WSLC; check Stable or Beta app updates; run portable or install with the Windows setup executable.
@@ -23,7 +28,7 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 | --- | --- |
 | ![Containers page showing containers and Compose project groups](docs/images/screenshots/containers.png) | ![Stacks page showing saved Compose Projects with lifecycle actions](docs/images/screenshots/stacks.png) |
 
-![Template Catalog showing search and bundled templates](docs/images/screenshots/template-catalog.png)
+![Template Catalog showing search, categories, and catalog templates](docs/images/screenshots/template-catalog.png)
 
 ## Table of Contents
 
@@ -34,6 +39,7 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 - [Current boundaries](#current-boundaries)
 - [Requirements](#requirements)
 - [Download](#download)
+- [Template Catalog](#template-catalog)
 - [Compose Projects (Stacks)](#compose-projects-stacks)
 - [Logs and detached Log Windows](#logs-and-detached-log-windows)
 - [How-to Guides](#how-to-guides)
@@ -53,8 +59,10 @@ WinContainers is intentionally focused rather than a Docker Desktop clone:
 - **One fail-closed review model** — Compose Projects, image builds, templates, and AI/MCP mutations use shared validated contracts rather than separate planners. Compatibility Reviews are value-free, bound to single-use expiring tokens, re-planned against fresh inventory, and backed by real `wslc` capability probes; stale or blocked reviews cannot be applied.
 - **Image Build everywhere** — build Dockerfiles from the Images page, REST (`POST /api/images/build`), MCP/AI `build_image`, or Compose `build:`. Build Arguments stay protected and redacted, output is bounded to a 256 KiB tail with a 30-minute timeout, and registry-policy denials are classified as `policy_blocked`.
 - **Deep log and access tooling** — SSE log streaming with polling fallback, detached always-on-top Log Windows (per-source geometry, wrap, pause/resume, level filter, copy, clear, Output pop-out), and a confirmation-gated LAN access toggle for published ports.
-- **Explicit Template Catalog** — installable templates must declare a versioned, validated definition (digest-pinned image, typed parameters, named secrets, fixed readiness check). Raw Compose text is never executed, and every install records non-secret provenance.
+- **137-template catalog with explicit trust tiers** — browse and search 137 first-party templates across 16 categories from the [`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates) catalog (commit-pinned, SHA-256 verified, with access, credential, volume, setup, and verification metadata). Templates that declare a versioned, validated install definition (digest-pinned image, single service, typed parameters, named secrets, fixed readiness check) can use the guarded preview → approval → install → readiness → provenance flow; Compose-backed catalog templates load into the Create Container Compose preview. Raw Compose text is never inferred as an install definition and never executed as one.
 - **Protected values by default** — DPAPI-protected configuration, staged read-only Compose secrets/configs, redaction in API/MCP/AI/UI outcomes, and an explicit warning when `wslc` requires secret values on the process command line.
+
+**Best fit:** developers who want a lightweight, non-elevated WSLC desktop manager and safe, approval-gated MCP automation for AI assistants. **Not a fit:** anyone who needs Kubernetes/k3s, multi-session aggregation, or a full Docker Desktop–style image/registry suite — see [Current boundaries](#current-boundaries).
 
 ## Desktop workspace
 
@@ -66,7 +74,7 @@ Everything below is available in the WinUI app alongside the REST, MCP, and AI s
 | **Create Container** | Search Docker Hub images, set a container name, add port mappings and named or bind-mount volumes, and define environment variables. |
 | **Container detail** | Manage lifecycle actions (including desktop restart/rename), inspect details, open a terminal, view live logs, pop out Log Windows, and manage per-container access endpoints and LAN access with confirmation. |
 | **Images** | Pull images, build from a Dockerfile with masked Build Arguments, inspect, remove, load `.tar` images from a path or base64, and upload large images in chunks. |
-| **Template Catalog** | Browse/search first-party templates, configure typed parameters, preview installs, supply required secrets only at approval, run readiness checks, and inspect provenance. |
+| **Template Catalog** | Browse/search 137 first-party templates across 16 categories. Compose-backed templates load into the Create Container Compose preview with **Use template**; validated installable templates add typed parameters, install preview, secrets only at approval, readiness checks, and provenance. |
 | **Stacks (Compose Projects)** | Import from pasted YAML or a file path, edit profiles, inspect the value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup. |
 | **Volumes and Networks** | List, create, inspect, and remove resources through the same typed runtime path. |
 | **Terminal** | Open interactive command execution in a running container and use command templates. |
@@ -92,7 +100,7 @@ WinContainers is intentionally narrower than a full Docker Desktop or Kubernetes
 - **Image limits** — no tag/push, registry login/auth, image save/export, prune/disk-usage center, or update-available badges. Image builds do not expose `--secret`, `--output`, `--verbose`, `--iidfile`, multi-platform builds, or stdin contexts/Dockerfiles.
 - **Container limits** — no GPU, `--cap-add`/`--cap-drop`, registry selector, `--rm`, live attach/export, events timeline, filesystem diff, notifications, or full live dashboard table. The tray is Open/Exit only; endpoints are per-container rather than a global endpoints page.
 - **Compose limits** — `include:` and `extends:` are rejected; only documented keys are applied and unsupported keys become blocked rows. There is no Compose daemon/CLI compatibility, Swarm scheduling, or guaranteed auto-heal; Compose `restart` uses the typed `wslc container restart` command where supported.
-- **Template limits** — installable definitions are currently explicit single-service definitions (the bundled PostgreSQL template is the only installable seed); multi-service Compose-driven templates are future work. Raw catalog Compose text is never treated as executable.
+- **Template limits** — the catalog carries 137 templates across 16 categories from the first-party [`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates) repository. Validated install definitions are currently explicit single-service definitions, with PostgreSQL as the only installable entry today; multi-service Compose-driven install definitions are future work. The other catalog entries are Compose-backed templates (browse and load into the Create Container Compose preview, not the guarded install flow). Raw catalog Compose text is never treated as executable.
 - **MCP and AI limits** — MCP intentionally omits container `rename` and `restart`; container rename/restart remain desktop features. The AI Assistant is alpha.
 - **Platform and policy** — Windows 11; WSL 2.9.3+ with virtualization and `wslc`. Intune/GPO policy is not pre-read; engine registry-policy denials are surfaced as `policy_blocked`.
 
@@ -173,6 +181,21 @@ Set-VMProcessor -VMName "yourVM" -ExposeVirtualizationExtensions $true
 Download the latest installer or portable ZIP from [GitHub Releases](https://github.com/japperJ/Wincontainer/releases).
 
 The installed application lives under `%LOCALAPPDATA%\WinContainers`. Portable builds can be extracted to any folder.
+
+## Template Catalog
+
+WinContainers ships with a first-party catalog of **137 templates across 16 categories** maintained in [`japperJ/wincontainer-templates`](https://github.com/japperJ/wincontainer-templates). The app loads `templates.yaml` plus its generated `templates.metadata.yaml` enrichment (access URLs and ports, environment and credential notes, volumes, setup notes, documentation links, and verification status) from a commit-pinned raw URL, verifies both files with SHA-256, and caches them locally for 24 hours. Bundled seed templates are the offline fallback. Extra HTTP(S) or local-folder catalog sources can be added in **Settings**; first-party entries win when identities collide.
+
+Catalog entries have two trust tiers:
+
+| Tier | What it means | Current coverage |
+|---|---|---|
+| **Validated installable template** | Declares a versioned, validated `Install` definition: a digest-pinned image, one service, bounded typed Install Parameters, named required secrets, and a predefined Readiness Check (`stable-running`, `tcp`, or `http`). Available to the guarded preview → human approval → install → readiness → provenance flow in the app and MCP. | PostgreSQL is the only installable entry today. |
+| **Compose-backed catalog template** | Carries a Compose definition and metadata only. Browse it in the **Template Catalog** and choose **Use template** to load it into the **Create Container** Compose preview. MCP reports it as `not_installable` and it cannot use the guarded install flow. | All other catalog entries. |
+
+Raw Compose text is never inferred into an install definition and never executed as an install step. Each validated installation records non-secret Template Provenance — catalog identity and revision, image digest, parameters, secret names only, and readiness outcome — queryable in the app or via `get_template_provenance`. Failed installs never roll back: resources that were created are kept and reported honestly.
+
+To add or update a template, open an issue or pull request in [`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates) and follow its `CONTRIBUTING.md` (including the manual smoke test). App releases update the catalog snapshot by bumping the pinned commit and SHA-256 constants in `TemplateCatalogOptions`.
 
 ## Compose Projects (Stacks)
 
@@ -528,10 +551,12 @@ Every catalog entry reports an explicit `installability.status` — `installable
 `not_installable` — plus a `reason`. An entry is `installable` only when it declares a
 versioned install definition that passes validation: stable ID, schema version,
 digest-pinned image, exactly one service, bounded typed Install Parameters, named
-required secrets, and a predefined Readiness Check kind. The bundled PostgreSQL entry is
-the only installable seed today; the other seeds carry Compose text only, so they stay
-discoverable but are reported `not_installable`. A definition is never inferred from
-Compose text.
+required secrets, and a predefined Readiness Check kind. The first-party catalog currently
+publishes 137 templates across 16 categories from
+[`wincontainer-templates`](https://github.com/japperJ/wincontainer-templates); PostgreSQL
+is the only entry with a validated install definition today, so all other entries remain
+discoverable but report `not_installable` for the guarded install flow. A definition is
+never inferred from Compose text.
 
 `get_template` returns the entry's `setupNotes`, its documentation and access information
 (`access.urls` and `access.ports` with service, host and container port, protocol and a
