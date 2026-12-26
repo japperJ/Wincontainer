@@ -1,13 +1,16 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Windows.Foundation;
 using Windows.Graphics;
 using WinContainers.AI;
 using WinContainers.Core;
@@ -25,6 +28,7 @@ public sealed partial class MainWindow : Window
     private const double DefaultAiPanelWidth = 380;
     private const double MinAiPanelWidth = 220;
     private const double MaxAiPanelWidth = 900;
+    private const string IdleIndicatorAutomationName = "Update download indicator";
 
     private bool _isDraggingAiPanel;
     private double _dragStartPointerX;
@@ -48,11 +52,15 @@ public sealed partial class MainWindow : Window
     private readonly IOutputService _output;
     private readonly LogWindowManager _logWindows;
     private readonly AppSettingsService _settingsService;
+    private readonly UpdateStateService _updateState;
     private readonly ChatHistoryStore _chatHistory;
     private AppSettings _settings;
     private int _storageWarnFreeSpaceGb;
     private int _storageWarnStoreSizeGb;
     private nint _mainHwnd;
+    private InputNonClientPointerSource? _nonClientPointerSource;
+    private XamlRoot? _titleBarXamlRoot;
+    private PassthroughRect? _downloadIndicatorPassthroughRect;
 
     public MainWindow()
     {
@@ -63,6 +71,10 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleBar);
 
         _settingsService = App.Services.GetRequiredService<AppSettingsService>();
+        _updateState = App.Services.GetRequiredService<UpdateStateService>();
+        TitleBar.Loaded += TitleBar_Loaded;
+        TitleBar.SizeChanged += TitleBar_SizeChanged;
+        DownloadIndicatorButton.SizeChanged += DownloadIndicatorButton_SizeChanged;
         _settings = _settingsService.Load();
         ShowAdministratorSessionNoticeIfNeeded();
         _storageWarnFreeSpaceGb = _settings.StorageWarnFreeSpaceGb;
@@ -85,6 +97,11 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new SizeInt32((int)(1320 * scale), (int)(920 * scale)));
 
         _navigation.SetFrame(RootFrame);
+
+        _updateState.StateChanged += OnUpdateStateChanged;
+        _updateState.AnnouncementRequested += OnUpdateAnnouncement;
+        Closed += OnMainWindowClosed;
+        UpdateDownloadIndicator();
 
         _output.OutputWritten += OnOutputWritten;
         _output.OutputCleared += OnOutputCleared;
@@ -133,6 +150,204 @@ public sealed partial class MainWindow : Window
         });
 
         TrayService.Start();
+    }
+
+    private void OnUpdateStateChanged(object? sender, EventArgs e)
+    {
+        UpdateDownloadIndicator();
+    }
+
+    private void OnUpdateAnnouncement(object? sender, string message)
+    {
+        // Clear first so repeating the same outcome text still re-triggers the live region.
+        UpdateAnnouncementText.Text = string.Empty;
+        UpdateAnnouncementText.Text = message;
+    }
+
+    private void OnMainWindowClosed(object sender, WindowEventArgs args)
+    {
+        _updateState.StateChanged -= OnUpdateStateChanged;
+        _updateState.AnnouncementRequested -= OnUpdateAnnouncement;
+        _settingsService.SettingsSaved -= OnSettingsSaved;
+        _output.OutputWritten -= OnOutputWritten;
+        _output.OutputCleared -= OnOutputCleared;
+
+        if (_titleBarXamlRoot is not null)
+        {
+            _titleBarXamlRoot.Changed -= TitleBar_XamlRoot_Changed;
+            _titleBarXamlRoot = null;
+        }
+    }
+
+    private void UpdateDownloadIndicator()
+    {
+        var state = _updateState.Current;
+        var isActive = state.IsUpdateActive;
+        var wasVisible = DownloadIndicatorButton.Visibility == Visibility.Visible;
+        DownloadIndicatorButton.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+        var visibilityChanged = wasVisible != isActive;
+
+        if (isActive)
+        {
+            var isIndeterminate = state.IsUpdateIndeterminate;
+            var percent = state.ActivePercent ?? 0;
+
+            DownloadIndicatorProgressRing.IsActive = true;
+            DownloadIndicatorProgressRing.IsIndeterminate = isIndeterminate;
+            DownloadIndicatorProgressRing.Value = percent;
+            DownloadIndicatorPercentText.Text = isIndeterminate ? string.Empty : $"{percent}%";
+            DownloadIndicatorPercentText.Visibility = isIndeterminate ? Visibility.Collapsed : Visibility.Visible;
+            ToolTipService.SetToolTip(DownloadIndicatorButton, state.ActiveTooltip);
+            AutomationProperties.SetName(DownloadIndicatorButton, state.ActiveAccessibleName);
+        }
+        else
+        {
+            DownloadIndicatorProgressRing.IsActive = false;
+            DownloadIndicatorProgressRing.IsIndeterminate = false;
+            DownloadIndicatorProgressRing.Value = 0;
+            DownloadIndicatorPercentText.Text = string.Empty;
+            DownloadIndicatorPercentText.Visibility = Visibility.Collapsed;
+            ToolTipService.SetToolTip(DownloadIndicatorButton, null);
+            AutomationProperties.SetName(DownloadIndicatorButton, IdleIndicatorAutomationName);
+        }
+
+        if (visibilityChanged)
+        {
+            UpdateDownloadIndicatorPassthrough();
+            DispatcherQueue.TryEnqueue(UpdateDownloadIndicatorPassthrough);
+        }
+    }
+
+    private void TitleBar_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (TitleBar.XamlRoot is { } xamlRoot && !ReferenceEquals(_titleBarXamlRoot, xamlRoot))
+        {
+            if (_titleBarXamlRoot is not null)
+            {
+                _titleBarXamlRoot.Changed -= TitleBar_XamlRoot_Changed;
+            }
+
+            _titleBarXamlRoot = xamlRoot;
+            _titleBarXamlRoot.Changed += TitleBar_XamlRoot_Changed;
+        }
+
+        UpdateTitleBarLayout();
+        UpdateDownloadIndicatorPassthrough();
+    }
+
+    private void TitleBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateTitleBarLayout();
+        UpdateDownloadIndicatorPassthrough();
+    }
+
+    private void TitleBar_XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        UpdateTitleBarLayout();
+        UpdateDownloadIndicatorPassthrough();
+    }
+
+    private void DownloadIndicatorButton_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateDownloadIndicatorPassthrough();
+    }
+
+    private void UpdateTitleBarLayout()
+    {
+        if (TitleBar.XamlRoot is not { } xamlRoot)
+        {
+            return;
+        }
+
+        if (DownloadIndicatorLayout.ComputeRightPaddingDip(
+                AppWindow.TitleBar.RightInset,
+                xamlRoot.RasterizationScale) is { } rightPadding)
+        {
+            RightPaddingColumn.Width = new GridLength(rightPadding);
+        }
+    }
+
+    private void UpdateDownloadIndicatorPassthrough()
+    {
+        if (!TitleBar.IsLoaded)
+        {
+            return;
+        }
+
+        _nonClientPointerSource ??= InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+
+        var existing = _nonClientPointerSource.GetRegionRects(NonClientRegionKind.Passthrough);
+        var existingRects = existing is null
+            ? Array.Empty<PassthroughRect>()
+            : existing.Select(rect => new PassthroughRect(rect.X, rect.Y, rect.Width, rect.Height)).ToArray();
+        var update = DownloadIndicatorLayout.ReconcilePassthroughRegions(
+            existingRects,
+            _downloadIndicatorPassthroughRect,
+            ComputeDownloadIndicatorPassthroughRect());
+        _downloadIndicatorPassthroughRect = update.OwnedRect;
+
+        if (!update.Changed)
+        {
+            return;
+        }
+
+        if (update.Regions.Count == 0)
+        {
+            _nonClientPointerSource.ClearRegionRects(NonClientRegionKind.Passthrough);
+            return;
+        }
+
+        _nonClientPointerSource.SetRegionRects(
+            NonClientRegionKind.Passthrough,
+            update.Regions
+                .Select(rect => new RectInt32
+                {
+                    X = rect.X,
+                    Y = rect.Y,
+                    Width = rect.Width,
+                    Height = rect.Height,
+                })
+                .ToArray());
+    }
+
+    private PassthroughRect? ComputeDownloadIndicatorPassthroughRect()
+    {
+        if (DownloadIndicatorButton.Visibility != Visibility.Visible
+            || DownloadIndicatorButton.XamlRoot is not { } xamlRoot
+            || DownloadIndicatorButton.ActualWidth <= 0
+            || DownloadIndicatorButton.ActualHeight <= 0)
+        {
+            return null;
+        }
+
+        var bounds = DownloadIndicatorButton.TransformToVisual(null).TransformBounds(
+            new Rect(0, 0, DownloadIndicatorButton.ActualWidth, DownloadIndicatorButton.ActualHeight));
+        return DownloadIndicatorLayout.ComputePassthroughRect(
+            isVisible: true,
+            bounds.X,
+            bounds.Y,
+            bounds.Width,
+            bounds.Height,
+            xamlRoot.RasterizationScale);
+    }
+
+    private void DownloadIndicatorButton_Click(object sender, RoutedEventArgs e)
+    {
+        OpenUpdateSettings();
+    }
+
+    private void OpenUpdateSettings()
+    {
+        if (RootFrame.Content is SettingsPage settingsPage)
+        {
+            RootNavigation.Visibility = Visibility.Visible;
+            RootNavigation.SelectedItem = RootNavigation.SettingsItem;
+            settingsPage.ScrollToUpdates();
+            return;
+        }
+
+        NavigateTo("Settings", SettingsPage.ScrollToUpdatesParameter);
+        RootNavigation.SelectedItem = RootNavigation.SettingsItem;
     }
 
     private void ShowAdministratorSessionNoticeIfNeeded()
@@ -354,6 +569,11 @@ public sealed partial class MainWindow : Window
     {
         if (args.IsSettingsSelected)
         {
+            if (RootFrame.Content is SettingsPage)
+            {
+                return;
+            }
+
             NavigateTo("Settings");
             return;
         }
@@ -466,7 +686,7 @@ public sealed partial class MainWindow : Window
         AiPanelResizeGrip.ReleasePointerCapture(e.Pointer);
     }
 
-    private void NavigateTo(string tag)
+    private void NavigateTo(string tag, object? parameter = null)
     {
         if (tag == "AI" && !ResolveAiAssistantDecision().EntryPointAvailable)
         {
@@ -474,12 +694,17 @@ public sealed partial class MainWindow : Window
             tag = "Dashboard";
         }
 
+        if (tag == "Settings")
+        {
+            NavigateToSettings(parameter);
+            return;
+        }
+
         Type pageType = tag switch
         {
             "Dashboard" or "Overview" or "Containers" or "Images" or "CreateContainer" or "TemplateCatalog" or "Stacks" or "Volumes" or "Networks" => typeof(DashboardPage),
             "AI" => typeof(AiPage),
             "Terminal" => typeof(TerminalPage),
-            "Settings" => typeof(SettingsPage),
             _ => typeof(DashboardPage)
         };
 
@@ -488,7 +713,7 @@ public sealed partial class MainWindow : Window
             ? Visibility.Collapsed
             : Visibility.Visible;
 
-        try
+        NavigateFrame(tag, () =>
         {
             if (pageType == typeof(DashboardPage))
             {
@@ -509,6 +734,20 @@ public sealed partial class MainWindow : Window
             }
 
             RootFrame.Navigate(pageType);
+        });
+    }
+
+    private void NavigateToSettings(object? parameter = null)
+    {
+        RootNavigation.Visibility = Visibility.Visible;
+        NavigateFrame("Settings", () => RootFrame.Navigate(typeof(SettingsPage), parameter));
+    }
+
+    private void NavigateFrame(string tag, Action navigate)
+    {
+        try
+        {
+            navigate();
         }
         catch (Exception ex)
         {

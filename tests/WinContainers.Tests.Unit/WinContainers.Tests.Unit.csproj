@@ -39,6 +39,10 @@
              Link="ImageBuild\App\ImageBuildPresentation.cs" />
     <Compile Include="..\..\src\WinContainers.App\Services\MaskedInputEditor.cs"
              Link="ImageBuild\App\MaskedInputEditor.cs" />
+    <Compile Include="..\..\src\WinContainers.App\Services\DownloadIndicatorLayout.cs"
+             Link="Services\DownloadIndicatorLayout.cs" />
+    <Compile Include="..\..\src\WinContainers.App\Services\UpdateSettingsDisplay.cs"
+             Link="Services\UpdateSettingsDisplay.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,9 +1,9 @@
+using Velopack;
 using WinContainers.AI;
 using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers_App.Services;
 using LogLevel = WinContainers_App.Services.LogLevel;
-using Velopack;
 using System.Collections.ObjectModel;
 
 namespace WinContainers_App.ViewModels;
@@ -16,29 +16,9 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly IWslcServiceClient _serviceClient;
     private readonly ChatHistoryStore _chatHistory;
     private readonly StorageUsageService _storageUsage;
+    private const string UpdateCancelledStatus = "Update cancelled.";
 
-    private bool _isCheckingWslcUpdate;
-    public bool IsCheckingWslcUpdate
-    {
-        get => _isCheckingWslcUpdate;
-        private set => SetProperty(ref _isCheckingWslcUpdate, value);
-    }
-
-    private bool _wslcUpdateAvailable;
-    public bool WslcUpdateAvailable
-    {
-        get => _wslcUpdateAvailable;
-        private set => SetProperty(ref _wslcUpdateAvailable, value);
-    }
-
-    private string _wslcUpdateStatus = "Use Check for updates to look for a newer WSLC release.";
-    public string WslcUpdateStatus
-    {
-        get => _wslcUpdateStatus;
-        private set => SetProperty(ref _wslcUpdateStatus, value);
-    }
-
-    private WslcUpdateInfo? _availableWslcUpdate;
+    private readonly UpdateStateService _updateState;
 
     private string? _portText;
     public string? PortText
@@ -173,28 +153,19 @@ public partial class SettingsViewModel : ViewModelBase
     public string AppVersion => UpdateService.CurrentVersion;
     public bool IsPortable => UpdateService.IsPortable;
 
-    private bool _isCheckingAppUpdate;
-    public bool IsCheckingAppUpdate
-    {
-        get => _isCheckingAppUpdate;
-        private set => SetProperty(ref _isCheckingAppUpdate, value);
-    }
+    /// <summary>
+    /// Coherent view of the active update download/install and both update sections. Read this
+    /// snapshot once per UI refresh; changes are signalled by <see cref="UpdateStateChanged"/>
+    /// rather than <see cref="System.ComponentModel.INotifyPropertyChanged"/>.
+    /// </summary>
+    public UpdateStateSnapshot UpdateState => _updateState.Current;
 
-    private bool _appUpdateAvailable;
-    public bool AppUpdateAvailable
+    /// <summary>Raised on the UI thread whenever <see cref="UpdateState"/> changes.</summary>
+    public event EventHandler? UpdateStateChanged
     {
-        get => _appUpdateAvailable;
-        private set => SetProperty(ref _appUpdateAvailable, value);
+        add => _updateState.StateChanged += value;
+        remove => _updateState.StateChanged -= value;
     }
-
-    private string _appUpdateStatus = "Use Check for updates to look for a newer WinContainers release.";
-    public string AppUpdateStatus
-    {
-        get => _appUpdateStatus;
-        private set => SetProperty(ref _appUpdateStatus, value);
-    }
-
-    private UpdateInfo? _availableAppUpdate;
 
     private string _aiProviderKind = "OpenAiCompatible";
     public string AiProviderKind
@@ -320,7 +291,7 @@ public partial class SettingsViewModel : ViewModelBase
         set => SetProperty(ref _storageWarnStoreSizeGb, value);
     }
 
-    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient, ChatHistoryStore chatHistory, StorageUsageService storageUsage)
+    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient, ChatHistoryStore chatHistory, StorageUsageService storageUsage, UpdateStateService updateStateService)
     {
         _output = output;
         _settingsService = settingsService;
@@ -328,6 +299,7 @@ public partial class SettingsViewModel : ViewModelBase
         _serviceClient = serviceClient;
         _chatHistory = chatHistory;
         _storageUsage = storageUsage;
+        _updateState = updateStateService;
     }
 
     private bool _isLoading;
@@ -540,11 +512,32 @@ public partial class SettingsViewModel : ViewModelBase
         _settingsService.Save(settings);
     }
 
+    private bool TryStartWinContainersUpdate(UpdateInfo update, out string? startError)
+    {
+        startError = null;
+        try
+        {
+            return _updateState.TryStartWinContainersUpdate(GetUpdateVersion(update), IsPortable);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            startError = ex.Message;
+            return false;
+        }
+    }
+
+    private static string GetUpdateVersion(UpdateInfo update) =>
+        update.TargetFullRelease.Version.ToString();
+
     public async Task CheckAppUpdateAsync()
     {
-        IsCheckingAppUpdate = true;
-        AppUpdateAvailable = false;
-        _availableAppUpdate = null;
+        _updateState.IsCheckingAppUpdate = true;
+        _updateState.AppUpdateAvailable = false;
+        _updateState.AvailableAppUpdate = null;
         try
         {
             var update = await UpdateService.CheckForUpdatesAsync(UpdateChannel);
@@ -555,124 +548,207 @@ public partial class SettingsViewModel : ViewModelBase
             var latest = _settingsService.Load();
             latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
             _settingsService.Save(latest);
-            _availableAppUpdate = update;
-            AppUpdateAvailable = update is not null && !string.Equals(
-                latest.DeferredUpdateVersion, update.TargetFullRelease.Version.ToString(), StringComparison.OrdinalIgnoreCase);
-            AppUpdateStatus = AppUpdateAvailable
-                ? $"WinContainers {update!.TargetFullRelease.Version} is available."
+            _updateState.AvailableAppUpdate = update;
+            var updateVersion = update is null ? null : GetUpdateVersion(update);
+            var available = updateVersion is not null && !string.Equals(
+                latest.DeferredUpdateVersion, updateVersion, StringComparison.OrdinalIgnoreCase);
+            _updateState.AppUpdateAvailable = available;
+            _updateState.AppUpdateStatus = available
+                ? $"WinContainers {updateVersion} is available."
                 : $"WinContainers is up to date ({AppVersion}).";
         }
         catch (Exception ex)
         {
-            AppUpdateStatus = $"Update check failed: {ex.Message}";
-            _output.Write(AppUpdateStatus, LogLevel.Warning);
+            var status = $"Update check failed: {ex.Message}";
+            _updateState.AppUpdateStatus = status;
+            _output.Write(status, LogLevel.Warning);
         }
         finally
         {
-            IsCheckingAppUpdate = false;
+            _updateState.IsCheckingAppUpdate = false;
         }
     }
 
     public async Task InstallAppUpdateAsync()
     {
-        if (_availableAppUpdate is null)
+        var update = _updateState.AvailableAppUpdate;
+        if (update is null)
         {
             return;
         }
 
-        IsCheckingAppUpdate = true;
+        _updateState.IsCheckingAppUpdate = true;
+        if (!TryStartWinContainersUpdate(update, out var startError))
+        {
+            _updateState.IsCheckingAppUpdate = false;
+            if (startError is not null)
+            {
+                var status = $"Update install failed: {startError}";
+                _updateState.AppUpdateStatus = status;
+                _output.Write(status, LogLevel.Error);
+            }
+
+            return;
+        }
+
+        var outcome = UpdateOutcome.Failed;
         try
         {
-            AppUpdateStatus = IsPortable
-                ? "Downloading the portable update. Close WinContainers and replace the portable folder when prompted."
-                : $"Downloading WinContainers {_availableAppUpdate.TargetFullRelease.Version}...";
-            await UpdateService.DownloadAndApplyAsync(_availableAppUpdate, UpdateChannel);
-            AppUpdateAvailable = false;
-            _availableAppUpdate = null;
-            AppUpdateStatus = IsPortable
+            await UpdateService.DownloadAndApplyAsync(
+                update,
+                UpdateChannel,
+                percent => _updateState.ReportWinContainersUpdateProgress(percent));
+            _updateState.AppUpdateAvailable = false;
+            _updateState.AvailableAppUpdate = null;
+            _updateState.AppUpdateStatus = IsPortable
                 ? "Portable update downloaded. Restart from the new folder to finish the update."
                 : "Update downloaded. WinContainers will restart to apply it.";
+            outcome = UpdateOutcome.Completed;
+        }
+        catch (OperationCanceledException)
+        {
+            outcome = UpdateOutcome.Cancelled;
+            _updateState.AppUpdateStatus = UpdateCancelledStatus;
+            _output.Write(_updateState.AppUpdateStatus, LogLevel.Info);
         }
         catch (Exception ex)
         {
-            AppUpdateStatus = $"Update install failed: {ex.Message}";
-            _output.Write(AppUpdateStatus, LogLevel.Error);
+            outcome = UpdateOutcome.Failed;
+            var status = $"Update install failed: {ex.Message}";
+            _updateState.AppUpdateStatus = status;
+            _output.Write(status, LogLevel.Error);
         }
         finally
         {
-            IsCheckingAppUpdate = false;
+            _updateState.ClearUpdateActivity(outcome);
+            _updateState.IsCheckingAppUpdate = false;
         }
     }
 
     public void DeferAppUpdate()
     {
-        if (_availableAppUpdate is null)
+        var update = _updateState.AvailableAppUpdate;
+        if (update is null)
         {
             return;
         }
 
         var settings = _settingsService.Load();
-        settings.DeferredUpdateVersion = _availableAppUpdate.TargetFullRelease.Version.ToString();
+        settings.DeferredUpdateVersion = GetUpdateVersion(update);
         _settingsService.Save(settings);
-        AppUpdateAvailable = false;
-        AppUpdateStatus = "Update deferred. Use Check for updates to review it again.";
+        _updateState.AppUpdateAvailable = false;
+        _updateState.AppUpdateStatus = "Update deferred. Use Check for updates to review it again.";
     }
 
     public async Task CheckWslcUpdateAsync()
     {
-        IsCheckingWslcUpdate = true;
-        WslcUpdateAvailable = false;
-        _availableWslcUpdate = null;
+        _updateState.IsCheckingWslcUpdate = true;
+        _updateState.WslcUpdateAvailable = false;
+        _updateState.AvailableWslcUpdate = null;
         try
         {
             var installedVersion = await _serviceClient.GetVersionAsync();
-            _availableWslcUpdate = await _wslcUpdateService.CheckForUpdateAsync(installedVersion);
-            WslcUpdateAvailable = _availableWslcUpdate is not null;
-            WslcUpdateStatus = WslcUpdateAvailable
-                ? $"WSLC {_availableWslcUpdate!.Version} is available."
+            var update = await _wslcUpdateService.CheckForUpdateAsync(installedVersion);
+            _updateState.AvailableWslcUpdate = update;
+            var available = update is not null;
+            _updateState.WslcUpdateAvailable = available;
+            _updateState.WslcUpdateStatus = available
+                ? $"WSLC {update!.Version} is available."
                 : $"WSLC is up to date ({WslcVersionFormatter.Format(installedVersion)}).";
         }
         catch (Exception ex)
         {
-            WslcUpdateStatus = $"Update check failed: {ex.Message}";
-            _output.Write(WslcUpdateStatus, LogLevel.Warning);
+            var status = $"Update check failed: {ex.Message}";
+            _updateState.WslcUpdateStatus = status;
+            _output.Write(status, LogLevel.Warning);
         }
         finally
         {
-            IsCheckingWslcUpdate = false;
+            _updateState.IsCheckingWslcUpdate = false;
         }
     }
 
     public async Task UpdateWslcAsync()
     {
-        if (_availableWslcUpdate is null)
+        var update = _updateState.AvailableWslcUpdate;
+        if (update is null)
         {
             return;
         }
 
-        IsCheckingWslcUpdate = true;
+        _updateState.IsCheckingWslcUpdate = true;
+        if (!TryStartWslcUpdate(update.Version, out var startError))
+        {
+            _updateState.IsCheckingWslcUpdate = false;
+            if (startError is not null)
+            {
+                var status = $"WSLC update failed: {startError}";
+                _updateState.WslcUpdateStatus = status;
+                _output.Write(status, LogLevel.Error);
+            }
+
+            return;
+        }
+
+        var outcome = UpdateOutcome.Failed;
         try
         {
-            WslcUpdateStatus = $"Downloading WSLC {_availableWslcUpdate.Version}...";
-            await _wslcUpdateService.InstallAsync(_availableWslcUpdate);
-            WslcUpdateStatus = "WSLC updated. Restart Windows if wslc is not available yet.";
-            WslcUpdateAvailable = false;
-            _availableWslcUpdate = null;
-            await LoadAsync();
+            await _wslcUpdateService.InstallAsync(update);
+            _updateState.WslcUpdateStatus = "WSLC updated. Restart Windows if wslc is not available yet.";
+            _updateState.WslcUpdateAvailable = false;
+            _updateState.AvailableWslcUpdate = null;
+            outcome = UpdateOutcome.Completed;
         }
         catch (OperationCanceledException)
         {
-            WslcUpdateStatus = "Update cancelled.";
-            _output.Write(WslcUpdateStatus, LogLevel.Info);
+            outcome = UpdateOutcome.Cancelled;
+            _updateState.WslcUpdateStatus = "Update cancelled.";
+            _output.Write(_updateState.WslcUpdateStatus, LogLevel.Info);
         }
         catch (Exception ex)
         {
-            WslcUpdateStatus = $"WSLC update failed: {ex.Message}";
-            _output.Write(WslcUpdateStatus, LogLevel.Error);
+            outcome = UpdateOutcome.Failed;
+            var status = $"WSLC update failed: {ex.Message}";
+            _updateState.WslcUpdateStatus = status;
+            _output.Write(status, LogLevel.Error);
         }
         finally
         {
-            IsCheckingWslcUpdate = false;
+            _updateState.ClearUpdateActivity(outcome);
+        }
+
+        try
+        {
+            if (outcome == UpdateOutcome.Completed)
+            {
+                await LoadAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            _output.Write($"WSLC update refresh failed: {ex.Message}", LogLevel.Warning);
+        }
+        finally
+        {
+            _updateState.IsCheckingWslcUpdate = false;
+        }
+    }
+
+    private bool TryStartWslcUpdate(string version, out string? startError)
+    {
+        startError = null;
+        try
+        {
+            return _updateState.TryStartWslcUpdate(version);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            startError = ex.Message;
+            return false;
         }
     }
 

@@ -8,7 +8,7 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void OnboardingElevatedCommand_ShouldEncodeScriptsWithoutStagingExecutableFiles()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
 
         source.Should().NotContain("command.ps1");
         source.Should().NotContain("launcher.ps1");
@@ -23,8 +23,8 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void WslcUpdateMsiInstall_ShouldStageUnderRestrictedProgramDataDirectoryAndHoldReadHandle()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
-        var staging = ReadSource("src", "WinContainers.App", "Services", "ElevatedInstallerStaging.cs");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
+        var staging = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedInstallerStaging.cs");
 
         source.Should().Contain("ElevatedInstallerStaging.PrepareScript");
         source.Should().Contain("Remove-Item -LiteralPath $path -Force");
@@ -37,9 +37,9 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void WslcUpdateService_ShouldStageInRestrictedDirectoryAndHoldReadHandleThroughInstallerExit()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
-        var runner = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
-        var staging = ReadSource("src", "WinContainers.App", "Services", "ElevatedInstallerStaging.cs");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
+        var runner = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+        var staging = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedInstallerStaging.cs");
 
         source.Should().NotContain("Path.GetTempPath()");
         source.Should().Contain("ElevatedInstallerStaging.PrepareScript");
@@ -60,7 +60,7 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void AppManifest_ShouldKeepAsInvokerExecutionLevel()
     {
-        var manifest = ReadSource("src", "WinContainers.App", "app.manifest");
+        var manifest = TestSource.ReadRepository("src", "WinContainers.App", "app.manifest");
 
         manifest.Should().Contain("level=\"asInvoker\"");
         manifest.Should().NotContain("requireAdministrator");
@@ -70,10 +70,10 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void OnboardingViewModel_ShouldKeepElevationScopedToPrerequisiteInstallActions()
     {
-        var source = ReadSource("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
-        var runner = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
-        var installWsl2 = ExtractMethod(source, "InstallWsl2Async");
-        var fixVirtualization = ExtractMethod(source, "FixVirtualizationAsync");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
+        var runner = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+        var installWsl2 = TestSource.ExtractMethod(source, "InstallWsl2Async");
+        var fixVirtualization = TestSource.ExtractMethod(source, "FixVirtualizationAsync");
 
         installWsl2.Should().Contain("await ElevatedCommandRunner.RunAsync(");
         fixVirtualization.Should().Contain("await ElevatedCommandRunner.RunAsync(");
@@ -96,9 +96,9 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void OnboardingPage_ShouldNotOfferSeparateWslcInstall()
     {
-        var page = ReadSource("src", "WinContainers.App", "Pages", "OnboardingPage.xaml");
-        var pageCode = ReadSource("src", "WinContainers.App", "Pages", "OnboardingPage.xaml.cs");
-        var viewModel = ReadSource("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
+        var page = TestSource.ReadRepository("src", "WinContainers.App", "Pages", "OnboardingPage.xaml");
+        var pageCode = TestSource.ReadRepository("src", "WinContainers.App", "Pages", "OnboardingPage.xaml.cs");
+        var viewModel = TestSource.ReadRepository("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
 
         page.Should().NotContain("InstallWslcButton");
         pageCode.Should().NotContain("InstallWslc");
@@ -112,7 +112,7 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void ElevatedCommandRunner_ShouldEncodeOnlyTwoScriptLayers()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
 
         source.Should().NotContain("elevatedLauncher");
         source.Should().NotContain("encodedElevatedLauncher");
@@ -123,7 +123,7 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void AppSources_ShouldRequestElevationOnlyInSharedElevatedCommandRunner()
     {
-        var appRoot = GetRepositoryPath("src", "WinContainers.App");
+        var appRoot = TestSource.GetRepositoryPath("src", "WinContainers.App");
         var elevationPattern = new Regex(
             "(?i)(-Verb\\s+RunAs|Verb\\s*=\\s*['\"]runas['\"])",
             RegexOptions.Compiled);
@@ -140,8 +140,8 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void ElevatedCommandRunner_ShouldRequestElevationThroughANonElevatedOuterPowerShell()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
-        var run = ExtractMethod(source, "RunAsync");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+        var run = TestSource.ExtractMethod(source, "RunAsync");
 
         source.Should().NotContain("UseShellExecute = true");
         source.Should().NotContain("Verb = \"runas\"");
@@ -165,8 +165,8 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void ElevatedCommandRunner_ShouldMapOnlyDeclinedUacToExitCode1223()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
-        var run = ExtractMethod(source, "RunAsync");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+        var run = TestSource.ExtractMethod(source, "RunAsync");
 
         run.Should().Contain("$psi.Verb = 'runas'");
         run.Should().Contain("if ($null -eq $p)");
@@ -182,8 +182,8 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void ElevatedCommandRunner_ShouldKillTimedOutProcessTreeAndCleanupOnEveryExitPath()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
-        var run = ExtractMethod(source, "RunAsync");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+        var run = TestSource.ExtractMethod(source, "RunAsync");
 
         run.Should().Contain("var invocationDir = Path.Combine");
         run.Should().Contain("Directory.CreateDirectory(invocationDir)");
@@ -204,8 +204,8 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void WslcUpdateService_ShouldRunElevatedInstallThroughSharedHelperWithoutDirectProcessStart()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
-        var install = ExtractMethod(source, "InstallAsync");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
+        var install = TestSource.ExtractMethod(source, "InstallAsync");
 
         source.Should().NotContain("Process.Start");
         source.Should().NotContain("UseShellExecute = true");
@@ -228,9 +228,9 @@ public sealed class ElevatedInstallerSecurityContractTests
     [Fact]
     public void WslcUpdateService_ShouldTreatDeclinedUacAsCancelledAndAllowSuccessExitCodesWithoutRetry()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
-        var runner = ReadSource("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
-        var install = ExtractMethod(source, "InstallAsync");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "WslcUpdateService.cs");
+        var runner = TestSource.ReadRepository("src", "WinContainers.App", "Services", "ElevatedCommandRunner.cs");
+        var install = TestSource.ExtractMethod(source, "InstallAsync");
 
         install.Should().Contain("1223");
         Regex.IsMatch(install, @"throw\s+new\s+OperationCanceledException").Should().BeTrue();
@@ -261,24 +261,6 @@ public sealed class ElevatedInstallerSecurityContractTests
         staging.Should().Contain("[guid]::NewGuid().ToString('N')");
     }
 
-    private static string ReadSource(params string[] segments)
-        => File.ReadAllText(GetRepositoryPath(segments));
-
-    private static string GetRepositoryPath(params string[] segments)
-    {
-        var pathParts = new List<string>
-        {
-            AppContext.BaseDirectory,
-            "..",
-            "..",
-            "..",
-            "..",
-            ".."
-        };
-        pathParts.AddRange(segments);
-        return Path.GetFullPath(Path.Combine(pathParts.ToArray()));
-    }
-
     private static bool IsBuildOutput(string path)
     {
         var segments = path.Split(
@@ -289,35 +271,4 @@ public sealed class ElevatedInstallerSecurityContractTests
             || string.Equals(segment, "obj", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string ExtractMethod(string source, string methodName)
-    {
-        var lines = source.Replace("\r\n", "\n").Split('\n');
-        var signature = new Regex($@"\b{Regex.Escape(methodName)}\s*\(");
-        for (var index = 0; index < lines.Length; index++)
-        {
-            var trimmed = lines[index].TrimStart();
-            if (trimmed.Length == lines[index].Length ||
-                !(trimmed.StartsWith("private ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("public ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("internal ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("protected ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("static ", StringComparison.Ordinal))
-                || !signature.IsMatch(lines[index]))
-            {
-                continue;
-            }
-
-            var indent = lines[index][..(lines[index].Length - trimmed.Length)];
-            var closing = indent + "}";
-            for (var end = index + 1; end < lines.Length; end++)
-            {
-                if (lines[end].TrimEnd() == closing)
-                {
-                    return string.Join("\n", lines[index..(end + 1)]);
-                }
-            }
-        }
-
-        throw new InvalidOperationException($"Method '{methodName}' was not found in the source.");
-    }
 }
