@@ -173,6 +173,22 @@ public sealed class UpgradeActivityTests
         activity.UpdatePercent(50).Should().BeFalse();
     }
 
+    [Fact]
+    public void StartingAnotherUpgrade_AfterWslcUpdateClears_IsAllowed()
+    {
+        var activity = new UpgradeActivity();
+        activity.TryStartWslc("2.0.1").Should().BeTrue();
+
+        activity.Clear();
+        activity.TryStartWinContainers("1.2.3", portable: false).Should().BeTrue();
+
+        activity.ActiveKind.Should().Be(UpgradeKind.WinContainers);
+        activity.IsActive.Should().BeTrue();
+        activity.IsIndeterminate.Should().BeFalse();
+        activity.Percent.Should().Be(0);
+        activity.StatusText.Should().Be("Downloading WinContainers 1.2.3 - 0%");
+    }
+
     private static void AssertIdle(UpgradeActivity activity)
     {
         activity.ActiveKind.Should().Be(UpgradeKind.None);
