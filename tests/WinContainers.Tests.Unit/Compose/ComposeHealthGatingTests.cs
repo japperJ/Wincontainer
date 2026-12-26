@@ -195,6 +195,7 @@ public sealed class ComposeHealthGatingTests : IDisposable
                 new ComposeReviewStore(Clock),
                 Driver,
                 Clock,
+                new ImageBuildService(Driver),
                 Scheduler,
                 new ComposeDependencyWaitOptions
                 {
@@ -243,6 +244,9 @@ public sealed class ComposeHealthGatingTests : IDisposable
 
     private sealed class RecordingDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly Dictionary<string, (string Health, int? ExitCode, string Status)> _states = new(StringComparer.Ordinal);
         private readonly List<(string Id, string Name, string Image, IReadOnlyDictionary<string, string> Labels)> _containers = [];
 

@@ -137,6 +137,422 @@ public sealed class ComposeReviewContractTests : IDisposable
     }
 
     [Fact]
+    public async Task Import_BuildBackedService_ReviewsSupportedRowWithCapabilityEvidenceAndNamesOnly()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-project");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = $"""
+            name: builddemo
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: Dockerfile
+                  args:
+                    TOKEN: "{BuildArgSecret}"
+                    EXPLICIT: visible-value-is-not-a-secret
+                  target: runtime
+                  labels:
+                    org.example.build: "yes"
+                  pull: true
+                  no_cache: true
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        imported.Review.HasBlockers.Should().BeFalse();
+        imported.Review.CanApply.Should().BeTrue();
+        imported.Review.Engine!.SupportedCapabilities.Should().Contain(WslcCapabilityNames.ImageBuild);
+        var summary = imported.Review.Services.Should().ContainSingle(service => service.Service == "web").Subject;
+        summary.Image.Should().Be("builddemo-web");
+        summary.BuildArgumentNames.Should().Equal("EXPLICIT", "TOKEN");
+
+        var buildRow = imported.Review.Rows.Should().ContainSingle(row =>
+            row.Service == "web" && row.Setting == "build").Subject;
+        buildRow.Outcome.Should().Be(ComposeReviewOutcome.Supported);
+        buildRow.Message.Should().Contain("Image Build will produce image 'builddemo-web'");
+        buildRow.Message.Should().Contain("Build Arguments configured: EXPLICIT, TOKEN");
+        buildRow.Message.Should().Contain("TOKEN");
+        buildRow.Message.Should().NotContain(BuildArgSecret);
+
+        var imageRow = imported.Review.Rows.Should().ContainSingle(row =>
+            row.Service == "web" && row.Setting == "image").Subject;
+        imageRow.Outcome.Should().Be(ComposeReviewOutcome.Supported);
+        imageRow.Message.Should().Contain("built");
+
+        var reviewJson = JsonSerializer.Serialize(imported.Review);
+        reviewJson.Should().NotContain(BuildArgSecret);
+        reviewJson.Should().Contain("TOKEN");
+        var storedText = File.ReadAllText(harness.Store.GetFilePath());
+        storedText.Should().NotContain(BuildArgSecret);
+        var stored = harness.Store.Get("builddemo")!.Desired.Services["web"];
+        stored.Build!.BuildArgs!["TOKEN"].Should().Be(BuildArgSecret);
+        stored.Build.ContextPath.Should().Be(Path.GetFullPath(projectDirectory));
+    }
+
+    [Fact]
+    public async Task Import_BuildBackedService_DisplayRowsIncludeSupportedBuildRowAndHideRoutineSupportedRows()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-display-rows");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = $"""
+            name: buildrows
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: Dockerfile
+                  args:
+                    TOKEN: "{BuildArgSecret}"
+                  target: runtime
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "image" && row.Outcome == ComposeReviewOutcome.Supported);
+        var buildRow = imported.Review.GetDisplayRows().Should().ContainSingle(row =>
+            row.Service == "web" && row.Setting == "build").Subject;
+        buildRow.Outcome.Should().Be(ComposeReviewOutcome.Supported);
+        buildRow.Message.Should().Contain("buildrows-web");
+        buildRow.Message.Should().Contain("Target stage: 'runtime'");
+        buildRow.Message.Should().Contain("TOKEN");
+        buildRow.Message.Should().Contain("Engine Image Build capability is available.");
+        buildRow.Message.Should().NotContain(BuildArgSecret);
+        imported.Review.GetDisplayRows().Should().NotContain(row =>
+            row.Outcome == ComposeReviewOutcome.Supported && row.Setting != "build");
+    }
+
+    [Fact]
+    public async Task Import_BuildBackedService_BlocksReviewAndUpWhenImageBuildCapabilityIsMissing()
+    {
+        var harness = new Harness(_directory);
+        harness.Driver.Capabilities = MissingCapability(WslcCapabilityNames.ImageBuild);
+        var projectDirectory = Path.Combine(_directory, "build-capability");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = """
+            name: buildcap
+            services:
+              web:
+                build: .
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        imported.Review.Engine!.MissingCapabilities.Should().Contain(WslcCapabilityNames.ImageBuild);
+        imported.Review.Engine.SupportedCapabilities.Should().NotContain(WslcCapabilityNames.ImageBuild);
+        var buildRow = imported.Review.Rows.Should().ContainSingle(row =>
+            row.Service == "web" && row.Setting == "build").Subject;
+        buildRow.Outcome.Should().Be(ComposeReviewOutcome.Blocked);
+        buildRow.Message.Should().Contain("Image Build requires engine support");
+        imported.Review.GetDisplayRows().Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        imported.Review.HasBlockers.Should().BeTrue();
+        imported.Review.CanApply.Should().BeFalse();
+
+        var outcome = await harness.Service.ApplyAsync("buildcap", ComposeOperation.Up, imported.Review.ReviewToken);
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Import_PastedBuildWithRelativeContext_IsBlockedNotRejectedAndPreventsUp()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: pastedbuild
+            services:
+              web:
+                build: .
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        imported.Review.HasBlockers.Should().BeTrue();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        var outcome = await harness.Service.ApplyAsync("pastedbuild", ComposeOperation.Up, imported.Review.ReviewToken);
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be("blocked_configuration");
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyUp_BuildBackedService_BuildFailureOutcomeRedactsBuildArgumentValues()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-failure-outcome");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = $"""
+            name: buildfailure
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: Dockerfile
+                  args:
+                    TOKEN: "{BuildArgSecret}"
+            """;
+        harness.Driver.BuildHandler = _ => Task.FromResult(
+            new ImageBuildExecutionResult(1, $"engine log TOKEN={BuildArgSecret}", string.Empty, false));
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+        imported.Review.HasBlockers.Should().BeFalse();
+
+        var outcome = await harness.Service.ApplyAsync("buildfailure", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be(ImageBuildFailureKinds.BuildFailed);
+        var failedService = outcome.Services.Should().ContainSingle(entry => entry.Service == "web").Subject;
+        failedService.Action.Should().Be("build");
+        failedService.Status.Should().Be("failed");
+        failedService.FailureKind.Should().Be(ImageBuildFailureKinds.BuildFailed);
+        failedService.Error.Should().Contain("***").And.NotContain(BuildArgSecret);
+        JsonSerializer.Serialize(imported.Review).Should().NotContain(BuildArgSecret);
+        JsonSerializer.Serialize(outcome).Should().NotContain(BuildArgSecret);
+        File.ReadAllText(harness.Store.GetFilePath()).Should().NotContain(BuildArgSecret);
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyUp_BuildBackedService_PolicyDenialRetainsPolicyBlockedAndRedactsBuildArguments()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-policy-outcome");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = $"""
+            name: buildpolicy
+            services:
+              web:
+                build:
+                  context: .
+                  args:
+                    TOKEN: "{BuildArgSecret}"
+            """;
+        harness.Driver.BuildHandler = _ => Task.FromResult(new ImageBuildExecutionResult(
+            1,
+            $"echo {BuildArgSecret}",
+            "WSLC_E_REGISTRY_BLOCKED_BY_POLICY: registry denied",
+            false));
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        var outcome = await harness.Service.ApplyAsync("buildpolicy", ComposeOperation.Up, imported.Review.ReviewToken);
+
+        outcome.Success.Should().BeFalse();
+        outcome.FailureReason.Should().Be(ImageBuildFailureKinds.PolicyBlocked);
+        var failedService = outcome.Services.Should().ContainSingle(entry => entry.Service == "web").Subject;
+        failedService.FailureKind.Should().Be(ImageBuildFailureKinds.PolicyBlocked);
+        failedService.Error.Should().Contain("WSLContainerRegistryAllowlist");
+        failedService.Error.Should().NotContain(BuildArgSecret);
+        JsonSerializer.Serialize(outcome).Should().NotContain(BuildArgSecret);
+        harness.Driver.MutatingCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Review_RevalidatesStoredBuildPathsAndBlocksWhenDockerfileDisappears()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-revalidate");
+        Directory.CreateDirectory(projectDirectory);
+        var dockerfilePath = Path.Combine(projectDirectory, "Dockerfile");
+        File.WriteAllText(dockerfilePath, "FROM scratch\n");
+        const string yaml = """
+            name: rebuildvalidated
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: Dockerfile
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+        imported.Review.CanApply.Should().BeTrue();
+
+        File.Delete(dockerfilePath);
+        var review = await harness.Service.ReviewAsync("rebuildvalidated");
+
+        review.Should().NotBeNull();
+        review!.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.dockerfile" && row.Outcome == ComposeReviewOutcome.Blocked);
+        review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        review.CanApply.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Import_UnresolvedRelativeContext_DoesNotPersistDockerfileResolvedAgainstProcessCwd()
+    {
+        var harness = new Harness(_directory);
+        const string yaml = """
+            name: unresolvedbuild
+            services:
+              web:
+                build:
+                  context: ./app
+                  dockerfile: docker/Dockerfile
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(yaml));
+
+        imported.Review.CanApply.Should().BeFalse();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        var storedBuild = harness.Store.Get("unresolvedbuild")!.Desired.Services["web"].Build!;
+        storedBuild.ContextPath.Should().Be("./app");
+        storedBuild.Dockerfile.Should().Be("docker/Dockerfile");
+        Path.IsPathFullyQualified(storedBuild.Dockerfile!).Should().BeFalse();
+
+        var review = await harness.Service.ReviewAsync("unresolvedbuild");
+
+        review.Should().NotBeNull();
+        review!.CanApply.Should().BeFalse();
+        review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        harness.Driver.BuildRequests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ImportAndReview_StdinDockerfile_RemainsBlockedAsStdinEvenWhenLiteralDashFileExists()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "stdin-dockerfile");
+        Directory.CreateDirectory(projectDirectory);
+        File.WriteAllText(Path.Combine(projectDirectory, "-"), "FROM scratch\n");
+        File.WriteAllText(Path.Combine(projectDirectory, "Dockerfile"), "FROM scratch\n");
+        var yaml = """
+            name: stdindockerfile
+            services:
+              web:
+                build:
+                  context: .
+                  dockerfile: "-"
+            """;
+
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        imported.Review.CanApply.Should().BeFalse();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "build.dockerfile"
+            && row.Outcome == ComposeReviewOutcome.Blocked
+            && row.Message.Contains("stdin", StringComparison.OrdinalIgnoreCase));
+        harness.Store.Get("stdindockerfile")!.Desired.Services["web"].Build!.Dockerfile.Should().Be("-");
+
+        var review = await harness.Service.ReviewAsync("stdindockerfile");
+
+        review.Should().NotBeNull();
+        review!.CanApply.Should().BeFalse();
+        review.Rows.Should().Contain(row =>
+            row.Service == "web"
+            && row.Setting == "build.dockerfile"
+            && row.Outcome == ComposeReviewOutcome.Blocked
+            && row.Message.Contains("stdin", StringComparison.OrdinalIgnoreCase));
+        harness.Driver.BuildRequests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Review_UnblocksStoredBuildPathsWhenMissingContextAndDockerfileAppear()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-unblock");
+        Directory.CreateDirectory(projectDirectory);
+        const string yaml = """
+            name: buildunblock
+            services:
+              web:
+                build:
+                  context: ./context
+                  dockerfile: Dockerfile
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+
+        imported.Review.HasBlockers.Should().BeTrue();
+        imported.Review.CanApply.Should().BeFalse();
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        imported.Review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+
+        var contextDirectory = Path.Combine(projectDirectory, "context");
+        Directory.CreateDirectory(contextDirectory);
+        File.WriteAllText(Path.Combine(contextDirectory, "Dockerfile"), "FROM scratch\n");
+
+        var review = await harness.Service.ReviewAsync("buildunblock");
+
+        review.Should().NotBeNull();
+        review!.HasBlockers.Should().BeFalse();
+        review.CanApply.Should().BeTrue();
+        review.Rows.Should().NotContain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        review.Rows.Should().ContainSingle(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Supported);
+
+        var outcome = await harness.Service.ApplyAsync("buildunblock", ComposeOperation.Up, review.ReviewToken);
+        outcome.Success.Should().BeTrue(outcome.Message);
+        harness.Driver.BuildRequests.Should().ContainSingle(request =>
+            request.ContextPath == Path.GetFullPath(contextDirectory)
+            && request.Dockerfile == Path.GetFullPath(Path.Combine(contextDirectory, "Dockerfile")));
+    }
+
+    [Fact]
+    public async Task Review_BlocksStoredBuildPathsWhenContextDisappearsAfterImport()
+    {
+        var harness = new Harness(_directory);
+        var projectDirectory = Path.Combine(_directory, "build-context-disappears");
+        var contextDirectory = Path.Combine(projectDirectory, "context");
+        Directory.CreateDirectory(contextDirectory);
+        File.WriteAllText(Path.Combine(contextDirectory, "Dockerfile"), "FROM scratch\n");
+        const string yaml = """
+            name: builddisappears
+            services:
+              web:
+                build:
+                  context: ./context
+                  dockerfile: Dockerfile
+            """;
+        var imported = await harness.Service.ImportAsync(new ComposeImportRequest(
+            yaml,
+            SourcePath: Path.Combine(projectDirectory, "compose.yml")));
+        imported.Review.CanApply.Should().BeTrue();
+
+        Directory.Delete(contextDirectory, recursive: true);
+        var review = await harness.Service.ReviewAsync("builddisappears");
+
+        review.Should().NotBeNull();
+        review!.CanApply.Should().BeFalse();
+        review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build.context" && row.Outcome == ComposeReviewOutcome.Blocked);
+        review.Rows.Should().Contain(row =>
+            row.Service == "web" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+    }
+
+    [Fact]
     public async Task Import_UnsupportedRestartPolicy_IsBlockedBeforeApply()
     {
         var harness = new Harness(_directory);
@@ -524,6 +940,7 @@ public sealed class ComposeReviewContractTests : IDisposable
         }
 
         reviewJson.Should().Contain("API_TOKEN");
+        reviewJson.Should().Contain("BUILD_TOKEN");
         reviewJson.Should().Contain("build");
         reviewJson.Should().Contain("secrets");
         reviewJson.Should().Contain("configs");
@@ -872,7 +1289,7 @@ public sealed class ComposeReviewContractTests : IDisposable
             Clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
             Driver = new RecordingDriver();
             var reviewStore = new ComposeReviewStore(Clock);
-            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock);
+            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock, new ImageBuildService(Driver));
         }
 
         public RecordingProtector Protector { get; }
@@ -913,6 +1330,14 @@ public sealed class ComposeReviewContractTests : IDisposable
 
     private sealed class RecordingDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct)
+        {
+            BuildRequests.Add(request);
+            if (BuildHandler is not null)
+                return BuildHandler(request);
+            return Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+        }
+
         private readonly List<FakeContainer> _containers = [];
         private readonly HashSet<string> _networks = new(StringComparer.Ordinal);
         private readonly HashSet<string> _volumes = new(StringComparer.Ordinal);
@@ -920,6 +1345,8 @@ public sealed class ComposeReviewContractTests : IDisposable
 
         public List<string> AllCalls { get; } = [];
         public List<string> MutatingCalls { get; } = [];
+        public List<WinContainers.Core.ImageBuildRequest> BuildRequests { get; } = [];
+        public Func<WinContainers.Core.ImageBuildRequest, Task<WinContainers.Core.ImageBuildExecutionResult>>? BuildHandler { get; set; }
         public List<ResourceCreateCall> NetworkCreates { get; } = [];
         public List<ResourceCreateCall> VolumeCreates { get; } = [];
         public List<ContainerRunSpec> RunSpecs { get; } = [];

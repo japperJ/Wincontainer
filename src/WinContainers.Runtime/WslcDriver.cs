@@ -11,6 +11,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     private const int DefaultTimeoutMs = 30000;
     private const int RuntimeProbeTimeoutMs = 15000;
     private const int SlowTimeoutMs = 120000;
+    internal const int ImageBuildTimeoutMs = ImageBuildFailureGuidance.TimeoutMinutes * 60 * 1000;
     private const int OutputCleanupTimeoutMs = 5000;
     private const long MaxImageTarBytes = 512L * 1024 * 1024;
     internal const long MaxImageBase64Chars = ((MaxImageTarBytes + 2) / 3) * 4;
@@ -173,6 +174,13 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         return WslcImageIdentityParser.Parse(image, result);
     }
 
+    public Task<ImageBuildExecutionResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var command = WslcCommands.ImageBuild(request);
+        return RunRawAsync(command, ImageBuildTimeoutMs, ct);
+    }
+
     public Task<string> GetVolumesAsync(CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.VolumeLs(), DefaultTimeoutMs, ct);
 
@@ -292,6 +300,26 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     }
 
     private static async Task<RunResult> RunAsync(string arguments, int timeoutMs, CancellationToken ct)
+        => await ExecuteProcessAsync(arguments, timeoutMs, ct, preserveOutputOnTimeout: false);
+
+    private static async Task<ImageBuildExecutionResult> RunRawAsync(string arguments, int timeoutMs, CancellationToken ct)
+    {
+        try
+        {
+            var result = await ExecuteProcessAsync(arguments, timeoutMs, ct, preserveOutputOnTimeout: true);
+            return new ImageBuildExecutionResult(result.ExitCode, result.Stdout, result.Stderr, result.TimedOut);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
+        {
+            return new ImageBuildExecutionResult(-1, string.Empty, FormatStartFailure(ex), TimedOut: false);
+        }
+    }
+
+    private static async Task<RunResult> ExecuteProcessAsync(
+        string arguments,
+        int timeoutMs,
+        CancellationToken ct,
+        bool preserveOutputOnTimeout)
     {
         using var process = new Process
         {
@@ -301,11 +329,21 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
 
         process.Start();
 
+        using var timeoutCts = new CancellationTokenSource(timeoutMs);
+        return await ExecuteStartedProcessAsync(process, timeoutMs, timeoutCts.Token, ct, preserveOutputOnTimeout);
+    }
+
+    internal static async Task<RunResult> ExecuteStartedProcessAsync(
+        Process process,
+        int timeoutMs,
+        CancellationToken timeoutToken,
+        CancellationToken ct,
+        bool preserveOutputOnTimeout)
+    {
         var stdoutTask = process.StandardOutput.ReadToEndAsync();
         var stderrTask = process.StandardError.ReadToEndAsync();
 
-        using var timeoutCts = new CancellationTokenSource(timeoutMs);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutToken);
 
         try
         {
@@ -313,19 +351,46 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
             return new RunResult(
                 process.ExitCode,
                 (await stdoutTask).Trim(),
-                (await stderrTask).Trim());
+                (await stderrTask).Trim(),
+                TimedOut: false);
         }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
+            // Any timeout or caller cancellation must tear down the process tree and
+            // drain output, including when both tokens cancel together.
             TryKill(process);
             await DrainOutputAsync(stdoutTask, stderrTask);
-            return new RunResult(-1, string.Empty, $"Command timed out after {timeoutMs}ms.");
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            if (preserveOutputOnTimeout)
+            {
+                return new RunResult(
+                    -1,
+                    await TryGetOutputAsync(stdoutTask),
+                    await TryGetOutputAsync(stderrTask),
+                    TimedOut: true);
+            }
+
+            return new RunResult(-1, string.Empty, $"Command timed out after {timeoutMs}ms.", TimedOut: true);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested && !timeoutCts.IsCancellationRequested)
+    }
+
+    private static async Task<string> TryGetOutputAsync(Task<string> outputTask)
+    {
+        if (!outputTask.IsCompletedSuccessfully)
+            return string.Empty;
+
+        try
         {
-            TryKill(process);
-            await DrainOutputAsync(stdoutTask, stderrTask);
-            throw;
+            return (await outputTask).Trim();
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[WslcDriver] Build output could not be read: {ex.Message}");
+            return string.Empty;
         }
     }
 
@@ -413,7 +478,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         };
     }
 
-    private readonly record struct RunResult(int ExitCode, string Stdout, string Stderr);
+    internal readonly record struct RunResult(int ExitCode, string Stdout, string Stderr, bool TimedOut = false);
 }
 
 public sealed record WslcProcessStats(

@@ -20,6 +20,9 @@ public class McpSurfaceTests
 {
     private sealed class ScriptedDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly FakeDriver _inner = new();
         public string ContainerInspect { get; set; } = "{}";
         public string ImageInspect { get; set; } = "{}";

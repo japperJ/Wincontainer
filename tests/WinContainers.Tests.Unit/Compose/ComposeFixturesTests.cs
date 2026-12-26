@@ -1,4 +1,5 @@
 using FluentAssertions;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 using WinContainers.Runtime.Compose;
 
@@ -48,6 +49,9 @@ public sealed class ComposeFixturesTests
         builder.HasBuild.Should().BeTrue();
         builder.Profiles.Should().Equal("dev");
         builder.Image.Should().Be("realworld-builder:latest");
+        builder.Build.Should().NotBeNull();
+        builder.Build!.ContextPath.Should().Be(Path.GetFullPath(Path.GetDirectoryName(FixturePath("realworld-compose.yml"))!));
+        builder.Build.Dockerfile.Should().Be(Path.GetFullPath(FixturePath("Dockerfile")));
 
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "depends_on" && row.Outcome == ComposeReviewOutcome.Supported);
@@ -55,8 +59,15 @@ public sealed class ComposeFixturesTests
             row.Service == "web" && row.Setting == "networks" && row.Outcome == ComposeReviewOutcome.Supported);
         desired.ReviewRows.Should().Contain(row =>
             row.Service == "web" && row.Setting == "healthcheck" && row.Outcome == ComposeReviewOutcome.Supported);
-        desired.ReviewRows.Should().Contain(row =>
-            row.Service == "builder" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+        var builderReview = ComposeReviewPlanner.Build(
+            desired,
+            WslcCapabilities.AllSupported(),
+            ComposeReviewPlanner.EmptySnapshot(),
+            ["dev"]);
+        builderReview.Rows.Should().Contain(row =>
+            row.Service == "builder" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Supported);
+        desired.ReviewRows.Should().NotContain(row =>
+            row.Service == "builder" && row.Setting == "build");
         desired.ReviewRows.Should().NotContain(row =>
             row.Service == string.Empty && row.Setting == "networks" && row.Outcome == ComposeReviewOutcome.Blocked);
         desired.ReviewRows.Should().Contain(row =>

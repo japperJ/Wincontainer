@@ -36,8 +36,10 @@ public sealed class AiProviderConfig
     public string? ApiKey { get; set; }
 
     /// <summary>
-    /// When true, destructive actions (removing containers, images, volumes,
-    /// or networks) require explicit user confirmation.
+    /// When true, actions that can materially affect the host or container state
+    /// (destructive removals, <c>exec_command</c>, <c>build_image</c>, and
+    /// <c>run_container</c> with volumes) require explicit user confirmation.
+    /// <c>deploy_compose_stack</c> always uses its own redacted review approval.
     /// </summary>
     public bool ConfirmDestructiveActions { get; set; } = true;
 }

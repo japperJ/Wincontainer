@@ -8,7 +8,7 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 ## What It Does
 
 - **Containers** — view, start, stop, restart, rename, remove, inspect, open a terminal, toggle LAN access, and open live logs.
-- **Images** — pull, inspect, remove, load a `.tar` image (path or base64), and upload large images in chunks.
+- **Images** — pull, build from a Dockerfile, inspect, remove, load a `.tar` image (path or base64), and upload large images in chunks.
 - **Volumes & networks** — list, create, inspect, and remove resources.
 - **Compose Projects / Stacks** — import a Compose file by paste or file path (with `.env`, overrides, profiles, anchors, and full interpolation), inspect a value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup.
 - **Live logs & detached Log Windows** — stream container logs over SSE with polling fallback; pop out container Logs or the Output pane into top-level Log Windows with always-on-top, wrap, pause/resume, copy, clear, level filter, and remembered geometry.
@@ -129,12 +129,13 @@ The **Stacks** page turns a `docker-compose.yml` into a saved **Compose Project*
 - Optimistic reconciliation: **Up** keeps unchanged running services, starts stopped ones, creates missing ones, and recreates only changed ones; **Restart** uses the Applied Snapshot without applying pending edits.
 - **Down** removes project containers and created networks while preserving volumes; **Remove** also deletes project-owned volumes. External resources stay untouched and are never deleted.
 - Secrets/configs are staged into verified read-only files and bind-mounted; secret/config/environment values are redacted from reviews, outcomes, API/MCP/AI responses, and logs.
+- Dockerfile-backed Compose Services support short-form `build: <context>` and the mapping keys `context`, `dockerfile`, `args`, `target`, `labels`, `pull`, and `no_cache`. Build Arguments are stored protected and redacted; `Up` builds active build-backed services during preflight before touching networks, volumes, or containers, and recreates containers only when the built image identity or Desired Configuration changed.
 - Compose actions are written to the **Output** pane, and the last action trail is also recorded in `%LOCALAPPDATA%\WinContainers\crash.log` for diagnostics.
 
 ### Current Compose boundaries
 
 - `include:` and `extends:` are explicitly rejected. Unsupported behavior/safety keys appear as blocked rows; cosmetic extensions appear as ignored-with-warning rows.
-- `build:` services are currently **blocked in review** (even when `image:` is also set) until shared Dockerfile build support lands (#227). Wincontainer never falls back to pulling a stale image.
+- Supported `build:` keys are `context`, `dockerfile`, `args`, `target`, `labels`, `pull`, and `no_cache`; unsupported keys (`secrets`, `ssh`, `cache_from`, `cache_to`, `platforms`, `network`, `additional_contexts`, `dockerfile_inline`, and similar) and invalid/unresolvable paths become explicit blocked review rows. Wincontainer never falls back to pulling a stale image for a blocked build.
 - No open Log Windows are restored on launch; per-source window geometry and preferences are remembered.
 
 ## Logs and detached Log Windows
@@ -417,6 +418,7 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `write_container_file` | Write or update a UTF-8 text file inside a running container — requires in-request human Allow/Deny elicitation. Inputs: `id`, absolute `path` (no `..` traversal), `content` (maximum 1 MiB), optional `createDirectories` and `backup`. Resolves the reference to exactly one running container, base64-encodes the content into a script-free write, stages a temporary file in the target directory and moves it into place, returning the container name and ID, path, bytes written and SHA-256. |
 | `get_container_logs` | Retrieve recent container logs |
 | `pull_image` | Pull an image from a registry |
+| `build_image` | Build an image from a Dockerfile and local Build Context. Inputs: `tag` and `contextPath` (required), optional `dockerfile`, `buildArgs` map, `target`, `labels` map, `noCache`, and `pull`. Returns the redacted, bounded structured result (`success`, `tag`, `output`, `truncated`, `exitCode`, and optional `failureKind`: `build_failed`, `policy_blocked`, or `timeout`). Build Arguments values are never returned or logged, stdin Build Contexts/Dockerfiles are rejected, validation errors fail before invoking the engine, and no extra human elicitation is required. |
 | `list_images` | List downloaded images |
 | `inspect_image` | Get detailed image metadata |
 | `remove_image` | Delete an image — requires in-request human Allow/Deny elicitation |
@@ -446,7 +448,7 @@ MCP tool names are `snake_case`. Destructive tools require an in-request human A
 | `compose_down` | Tear down containers and created networks for a saved Compose Project while preserving volumes. Requires explicit Allow/Deny approval on the redacted Compatibility Review; inline YAML and paths are not accepted. |
 | `compose_restart` | Restart the Applied Snapshot of a saved Compose Project without applying pending file edits. Requires explicit Allow/Deny approval on the redacted Compatibility Review; inline YAML and paths are not accepted. |
 
-> Note: the desktop app supports container rename and typed restart operations; MCP intentionally exposes neither `rename_container` nor `restart_container` (stop then start, or remove and re-run, for individual containers). Compose `restart` uses the typed `wslc container restart` command and fails honestly if the installed engine does not support it. Compose `build:` services remain review-blocked until shared Dockerfile build support lands (#227).
+> Note: the desktop app supports container rename and typed restart operations; MCP intentionally exposes neither `rename_container` nor `restart_container` (stop then start, or remove and re-run, for individual containers). Compose `restart` uses the typed `wslc container restart` command and fails honestly if the installed engine does not support it. Compose `build:` services are built during `Up` preflight through the shared image build path.
 
 ### Template discovery
 
@@ -688,12 +690,13 @@ WinContainers includes a built-in AI assistant that manages containers, images, 
 
 - Answer questions about your containers, images, volumes, and networks.
 - Start, stop, and remove containers on request. To restart a container, it stops and starts it.
-- Pull and remove images, create and remove volumes and networks.
+- Pull, build, and remove images, create and remove volumes and networks.
+- Build images from a Dockerfile; when confirmation is on, the prompt shows the tag, Build Context path, optional target, and Build Arguments names only, and Build Arguments values are never returned or shown.
 - Run commands inside a running container.
 - Generate `docker-compose` files for multi-service setups and save them under `Documents\WinContainers\compose` when asked.
 - Review and deploy Compose Projects through `deploy_compose_stack` with an explicit redacted Compatibility Review approval before any mutation.
 - Show each tool action as a step card with the exact command it ran.
-- Ask for confirmation before destructive actions (removing containers, images, volumes, or networks).
+- When **Require confirmation for destructive actions** is on (the default), ask for confirmation before destructive actions (removing containers, images, volumes, or networks), before running a command in a container, and before building an image. `build_image` follows the same setting as `exec_command`; `deploy_compose_stack` always requires explicit approval on its redacted Compatibility Review.
 - Use the same WSLC runtime as the main application and MCP server.
 
 ### Providers
@@ -722,6 +725,8 @@ A ready-to-run demo is in `docs/demo-ai-assistant.md`.
 ## Runtime
 
 WinContainers uses `wslc.exe` as its container runtime. It does not bundle Docker Desktop or use Docker Desktop binaries. Container commands run through the local WSLC runtime and the app communicates with its in-process local service.
+
+Image builds share one runtime path (`ImageBuildService`) across the Images page **Build from Dockerfile** action, `POST /api/images/build`, MCP `build_image`, the In-App Assistant, and Compose `build:` Services. Builds run `wslc image build` in the non-elevated `wslc-cli-<user>` session, refuse stdin Build Contexts and Dockerfiles, treat all Build Arguments values as protected (never returned or logged), and return a bounded, redacted output tail with a 30-minute timeout. REST returns validation failures as HTTP 400, registry-policy denials as HTTP 403 with `failureKind: "policy_blocked"`, and executed builds as HTTP 200 with the structured result (`success`, `tag`, `output`, `truncated`, `exitCode`, and optional `failureKind`).
 
 ## Open Source
 

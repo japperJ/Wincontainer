@@ -921,6 +921,9 @@ public class TemplateInstallPreviewToolTests
 
     private sealed class StubWslcDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         public List<string> Calls { get; } = [];
 
         public string Containers { get; set; } = "[]";

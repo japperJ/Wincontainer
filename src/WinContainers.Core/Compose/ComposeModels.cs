@@ -64,6 +64,27 @@ public static class ComposeResourceNaming
         volume.External ? volume.RuntimeName : Volume(project, volume.Name);
 
     public static string DefaultContainer(string project, string service) => $"{project}_{service}";
+
+    /// <summary>
+    /// Effective image tag for a Dockerfile-backed Compose Service when no <c>image:</c> is
+    /// declared: <c>${project}-${service}</c>, lowercased and sanitized for image naming.
+    /// Container naming is intentionally unchanged by Image Build support.
+    /// </summary>
+    public static string DefaultBuildImage(string project, string service)
+    {
+        var raw = $"{project}-{service}".Trim().ToLowerInvariant();
+        var builder = new System.Text.StringBuilder(raw.Length);
+        foreach (var character in raw)
+        {
+            if (char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or '-')
+                builder.Append(character);
+            else if (builder.Length > 0 && builder[^1] != '-')
+                builder.Append('-');
+        }
+
+        var sanitized = builder.ToString().Trim('-', '_', '.');
+        return sanitized.Length == 0 ? "compose-image" : sanitized;
+    }
 }
 
 /// <summary>
@@ -184,7 +205,14 @@ public sealed record ComposeServiceConfig
     public string? StopGracePeriod { get; init; }
     public string? StopSignal { get; init; }
     public ComposeDeployResources? DeployResources { get; init; }
-    public bool HasBuild { get; init; }
+
+    /// <summary>
+    /// Typed Image Build options for this Compose Service. Paths are resolved to absolute
+    /// paths when validation succeeds; Build Arguments values are protected when persisted
+    /// and must never appear in public payloads.
+    /// </summary>
+    public ImageBuildOptions? Build { get; init; }
+    public bool HasBuild => Build is not null;
 }
 
 /// <summary>
@@ -328,6 +356,9 @@ public sealed record ComposeServiceSummary(
     int VolumeCount)
 {
     public IReadOnlyList<string> Profiles { get; init; } = [];
+
+    /// <summary>Build Argument names only; values are protected and never part of public contracts.</summary>
+    public IReadOnlyList<string> BuildArgumentNames { get; init; } = [];
 }
 
 public sealed record ComposeReview(
@@ -362,6 +393,17 @@ public sealed record ComposeReview(
     public bool HasBlockers => Rows.Any(row => row.Outcome == ComposeReviewOutcome.Blocked);
 
     public bool CanApply => !HasBlockers && (Plan?.CanApply ?? true);
+
+    /// <summary>
+    /// Rows surfaced in Compatibility Review summaries (desktop dialog and AI preview).
+    /// Routine Supported rows stay hidden, but a Supported build row is included so
+    /// build-backed services show their ImageBuild capability evidence and argument names.
+    /// </summary>
+    public IReadOnlyList<ComposeReviewRow> GetDisplayRows() =>
+        Rows.Where(row =>
+                row.Outcome != ComposeReviewOutcome.Supported
+                || string.Equals(row.Setting, ComposeBuildSettings.Build, StringComparison.Ordinal))
+            .ToList();
 }
 
 public sealed record ComposeProjectSummary(
@@ -419,7 +461,15 @@ public sealed record ComposeServiceOutcome(
     string Action,
     string Status,
     string? ContainerId = null,
-    string? Error = null);
+    string? Error = null)
+{
+    /// <summary>
+    /// Underlying failure classification for build outcomes (for example
+    /// <c>policy_blocked</c> or <c>build_failed</c>). Never contains Build Arguments values.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FailureKind { get; init; }
+}
 
 public sealed record ComposeApplyOutcome
 {
@@ -427,6 +477,13 @@ public sealed record ComposeApplyOutcome
     public required ComposeOperation Operation { get; init; }
     public bool Success { get; init; }
     public string? FailureReason { get; init; }
+
+    /// <summary>
+    /// Underlying failure classification for build failures when available.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FailureKind { get; init; }
+
     public string? Message { get; init; }
     public IReadOnlyList<ComposeServiceOutcome> Services { get; init; } = [];
     public IReadOnlyList<string> CreatedResources { get; init; } = [];

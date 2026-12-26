@@ -20,7 +20,8 @@ public sealed class ComposeAgentToolTests
         var registry = new AgentToolRegistry(
             driver,
             new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose-agent-" + Guid.NewGuid().ToString("N"))),
-            new ScriptedComposeProjectService());
+            new ScriptedComposeProjectService(),
+            new ImageBuildService(driver));
 
         registry.Find("deploy_compose_stack")!.Destructive.Should().BeTrue();
         AgentToolRegistry.RequiresConfirmation("deploy_compose_stack", new Dictionary<string, object?>()).Should().BeTrue();
@@ -31,7 +32,9 @@ public sealed class ComposeAgentToolTests
 
         var unavailable = new AgentToolRegistry(
             driver,
-            new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose-agent-" + Guid.NewGuid().ToString("N"))));
+            new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose-agent-" + Guid.NewGuid().ToString("N"))),
+            null,
+            new ImageBuildService(driver));
         unavailable.Find("deploy_compose_stack").Should().BeNull();
         unavailable.Tools.Should().NotContain(tool => tool.Name == "deploy_compose_stack");
     }
@@ -57,6 +60,36 @@ public sealed class ComposeAgentToolTests
         harness.Observer.ConfirmationRequests[0].Preview.Should().Contain("1 service");
         harness.Observer.ConfirmationRequests[0].Preview.Should().Contain("API_TOKEN");
         harness.Observer.ConfirmationRequests[0].Preview.Should().Contain("ports require --publish");
+    }
+
+    [Fact]
+    public async Task DeployComposeStack_PreviewIncludesSupportedBuildRowAndHidesOtherSupportedRows()
+    {
+        var harness = Create(confirmDestructiveActions: true, confirm: _ => true);
+        harness.Compose.Rows =
+        [
+            new ComposeReviewRow(
+                "web",
+                "build",
+                ComposeReviewOutcome.Supported,
+                "Image Build will produce image 'demo-web'. Build Arguments configured: TOKEN. Engine Image Build capability is available."),
+            new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "Image 'nginx' is available locally."),
+            new ComposeReviewRow("web", "ports", ComposeReviewOutcome.Blocked, "ports require --publish")
+        ];
+        harness.Client.EnqueueToolCall("call-1", "deploy_compose_stack", new Dictionary<string, object?>
+        {
+            ["yaml"] = "name: demo\nservices:\n  web:\n    image: nginx"
+        });
+        harness.Client.EnqueueText("The Compose Project is running.");
+
+        await harness.Agent.RunTurnAsync([], "Deploy the Compose project.", CancellationToken.None);
+
+        var preview = harness.Observer.ConfirmationRequests.Should().ContainSingle().Subject.Preview;
+        preview.Should().Contain("web build: supported");
+        preview.Should().Contain("Build Arguments configured: TOKEN.");
+        preview.Should().Contain("Engine Image Build capability is available.");
+        preview.Should().Contain("web ports: blocked");
+        preview.Should().NotContain("Image 'nginx' is available locally.");
     }
 
     [Fact]
@@ -158,6 +191,45 @@ public sealed class ComposeAgentToolTests
     }
 
     [Fact]
+    public async Task DeployComposeStack_NormalizesFailureKindsUsingSharedContract()
+    {
+        var harness = Create(confirmDestructiveActions: true, confirm: _ => true);
+        harness.Compose.Outcome = new ComposeApplyOutcome
+        {
+            ProjectName = "demo",
+            Operation = ComposeOperation.Up,
+            Success = false,
+            FailureReason = ImageBuildFailureKinds.Timeout,
+            FailureKind = "unexpected_kind",
+            Services =
+            [
+                new ComposeServiceOutcome("web", "build", "failed")
+                {
+                    FailureKind = ImageBuildFailureKinds.Timeout
+                },
+                new ComposeServiceOutcome("api", "create", "failed")
+                {
+                    FailureKind = "unexpected_kind"
+                }
+            ]
+        };
+        harness.Client.EnqueueToolCall("call-1", "deploy_compose_stack", new Dictionary<string, object?>
+        {
+            ["yaml"] = "name: demo\nservices:\n  web:\n    image: nginx"
+        });
+        harness.Client.EnqueueText("The deployment timed out.");
+
+        await harness.Agent.RunTurnAsync([], "Deploy it.", CancellationToken.None);
+
+        var root = JsonDocument.Parse(harness.Observer.FinishedSteps.Single().Output!).RootElement;
+        root.GetProperty("failureReason").GetString().Should().Be(ImageBuildFailureKinds.Timeout);
+        root.GetProperty("failureKind").GetString().Should().Be(ImageBuildFailureKinds.BuildFailed);
+        var services = root.GetProperty("services").EnumerateArray().ToList();
+        services[0].GetProperty("failureKind").GetString().Should().Be(ImageBuildFailureKinds.Timeout);
+        services[1].GetProperty("failureKind").GetString().Should().Be(ImageBuildFailureKinds.BuildFailed);
+    }
+
+    [Fact]
     public async Task DeployComposeStack_DenialLeavesProjectStoreUnchanged()
     {
         var directory = Path.Combine(Path.GetTempPath(), "compose-agent-store-" + Guid.NewGuid().ToString("N"));
@@ -167,15 +239,18 @@ public sealed class ComposeAgentToolTests
             var client = new FakeChatClient();
             var observer = new FakeObserver(_ => false);
             var store = new ComposeProjectStore(directory, new TestProtector());
+            var imageBuildService = new ImageBuildService(driver);
             var service = new ComposeProjectService(
                 store,
                 new ComposeReviewStore(TimeProvider.System),
                 driver,
-                TimeProvider.System);
+                TimeProvider.System,
+                imageBuildService);
             var registry = new AgentToolRegistry(
                 driver,
                 new ComposeFileSaver(Path.Combine(directory, "compose")),
-                service);
+                service,
+                imageBuildService);
             var agent = new ContainerAgent(
                 client,
                 registry,
@@ -220,7 +295,8 @@ public sealed class ComposeAgentToolTests
         var registry = new AgentToolRegistry(
             driver,
             new ComposeFileSaver(Path.Combine(Path.GetTempPath(), "compose-agent-" + Guid.NewGuid().ToString("N"))),
-            compose);
+            compose,
+            new ImageBuildService(driver));
         var agent = new ContainerAgent(
             client,
             registry,
@@ -251,16 +327,18 @@ public sealed class ComposeAgentToolTests
             Success = true,
             Services = [new ComposeServiceOutcome("web", "created", "running")]
         };
+        public IReadOnlyList<ComposeReviewRow> Rows { get; set; } =
+        [
+            new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "supported"),
+            new ComposeReviewRow("web", "ports", ComposeReviewOutcome.Blocked, "ports require --publish")
+        ];
 
-        private static ComposeReview BuildReview() => new(
+        private ComposeReview BuildReview() => new(
             "demo",
             "config-hash",
             "review-token",
             DateTimeOffset.UtcNow.AddMinutes(10),
-            [
-                new ComposeReviewRow("web", "image", ComposeReviewOutcome.Supported, "supported"),
-                new ComposeReviewRow("web", "ports", ComposeReviewOutcome.Blocked, "ports require --publish")
-            ],
+            Rows,
             [new ComposeServiceSummary("web", "nginx", null, [], ["API_TOKEN"], 0)]);
 
         public Task<ComposeImportResult> ImportAsync(ComposeImportRequest request, CancellationToken ct = default)

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Text.Json;
+using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
 using WinContainers.Runtime.Models;
@@ -256,6 +257,58 @@ public partial class ImagesViewModel : ViewModelBase
             _output.Write($"Remove image failed: {ex.Message}", Services.LogLevel.Error);
             throw;
         }
+    }
+
+    public async Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        IsLoading = true;
+        StatusText = $"Building image {request.Tag}...";
+
+        ImageBuildResult result;
+        try
+        {
+            result = await _serviceClient.BuildImageAsync(request, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _output.Write(
+                ImageBuildPresentation.FormatCancelledSummary(request.Tag),
+                Services.LogLevel.Warning);
+            RestoreAfterBuild();
+            throw;
+        }
+        catch (ImageBuildApiException ex)
+        {
+            _output.Write(
+                ImageBuildPresentation.FormatOutputPaneSummary(request.Tag, ex.FailureKind),
+                Services.LogLevel.Error);
+            RestoreAfterBuild();
+            throw;
+        }
+        catch (Exception)
+        {
+            _output.Write(
+                ImageBuildPresentation.FormatOutputPaneSummary(request.Tag, null),
+                Services.LogLevel.Error);
+            RestoreAfterBuild();
+            throw;
+        }
+
+        _output.Write(
+            ImageBuildPresentation.FormatOutputPaneSummary(result),
+            result.Success ? Services.LogLevel.Info : Services.LogLevel.Warning);
+        if (result.Success)
+            await LoadImagesAsync();
+        else
+            RestoreAfterBuild();
+        return result;
+    }
+
+    private void RestoreAfterBuild()
+    {
+        IsLoading = false;
+        StatusText = $"{Images.Count} image(s)";
     }
 
     public async Task LoadInspectAsync(string imageId)

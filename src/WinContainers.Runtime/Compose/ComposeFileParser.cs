@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 
 namespace WinContainers.Runtime.Compose;
@@ -210,6 +211,7 @@ public static class ComposeFileParser
                 throw new ComposeParseException($"Service '{serviceName}' must be a mapping.");
 
             services[serviceName] = ParseService(
+                projectName,
                 serviceName,
                 serviceMapping,
                 diagnostics,
@@ -735,6 +737,7 @@ public static class ComposeFileParser
     }
 
     private static ComposeServiceConfig ParseService(
+        string projectName,
         string serviceName,
         Dictionary<string, object?> mapping,
         List<ComposeReviewRow> diagnostics,
@@ -766,7 +769,7 @@ public static class ComposeFileParser
         string? restart = null;
         string? stopGracePeriod = null;
         string? stopSignal = null;
-        var hasBuild = false;
+        ImageBuildOptions? build = null;
 
         foreach (var pair in mapping)
         {
@@ -790,14 +793,8 @@ public static class ComposeFileParser
                 case "environment":
                     ParseEnvironment(serviceName, pair.Value, explicitEnvironment, context);
                     break;
-                case "build":
-                    hasBuild = true;
-                    ValidateBuildShape(serviceName, pair.Value);
-                    diagnostics.Add(new ComposeReviewRow(
-                        serviceName,
-                        "build",
-                        ComposeReviewOutcome.Blocked,
-                        "Dockerfile builds are not supported yet; use an image or wait for build support."));
+                case ComposeBuildSettings.Build:
+                    build = ParseBuild(serviceName, pair.Value, diagnostics, context);
                     break;
                 case "profiles":
                     profiles = ParseProfiles(serviceName, pair.Value);
@@ -927,13 +924,15 @@ public static class ComposeFileParser
                 $"{envFileSpecs.Count} env file(s) loaded."));
         }
 
-        if (string.IsNullOrWhiteSpace(image) && !hasBuild)
+        if (string.IsNullOrWhiteSpace(image) && build is not null)
+            image = ComposeResourceNaming.DefaultBuildImage(projectName, serviceName);
+        if (string.IsNullOrWhiteSpace(image))
             throw new ComposeParseException($"Service '{serviceName}' must declare an 'image'.");
 
         return new ComposeServiceConfig
         {
             Name = serviceName,
-            Image = image ?? string.Empty,
+            Image = image!,
             ContainerName = containerName,
             Ports = ports,
             Volumes = volumes,
@@ -955,7 +954,7 @@ public static class ComposeFileParser
             StopGracePeriod = stopGracePeriod,
             StopSignal = stopSignal,
             DeployResources = deployResources,
-            HasBuild = hasBuild
+            Build = build
         };
     }
 
@@ -1621,13 +1620,142 @@ public static class ComposeFileParser
         throw new ComposeParseException($"Service '{serviceName}' environment must be a mapping or list.");
     }
 
-    private static void ValidateBuildShape(string serviceName, object? node)
+    private static ImageBuildOptions ParseBuild(
+        string serviceName,
+        object? node,
+        List<ComposeReviewRow> diagnostics,
+        ParseContext context)
     {
-        if (node is string)
+        var rawContext = ".";
+        string? rawDockerfile = null;
+        var args = new Dictionary<string, string>(StringComparer.Ordinal);
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? target = null;
+        var pull = false;
+        var noCache = false;
+
+        if (node is string scalar)
+        {
+            rawContext = scalar;
+        }
+        else if (node is Dictionary<string, object?> mapping)
+        {
+            foreach (var pair in mapping)
+            {
+                switch (pair.Key)
+                {
+                    case "context":
+                        var contextValue = RequireScalar(pair.Value, $"Service '{serviceName}' Build Context");
+                        rawContext = contextValue;
+                        break;
+                    case "dockerfile":
+                        if (pair.Value is null)
+                            rawDockerfile = null;
+                        else
+                            rawDockerfile = RequireScalar(pair.Value, $"Service '{serviceName}' build dockerfile");
+                        break;
+                    case "args":
+                        ParseBuildArgs(serviceName, pair.Value, args, context);
+                        break;
+                    case "target":
+                        target = pair.Value is null
+                            ? null
+                            : RequireScalar(pair.Value, $"Service '{serviceName}' build target");
+                        break;
+                    case "labels":
+                        ParseStringMappingOrList(serviceName, ComposeBuildSettings.Labels, pair.Value, labels);
+                        break;
+                    case "pull":
+                        pull = pair.Value is not null && ParseBoolean(pair.Value, $"Service '{serviceName}' build pull");
+                        break;
+                    case "no_cache":
+                        noCache = pair.Value is not null && ParseBoolean(pair.Value, $"Service '{serviceName}' build no_cache");
+                        break;
+                    default:
+                        diagnostics.Add(new ComposeReviewRow(
+                            serviceName,
+                            ComposeBuildSettings.ForKey(pair.Key),
+                            ComposeReviewOutcome.Blocked,
+                            $"Build setting '{pair.Key}' is not supported yet and must be removed before apply."));
+                        break;
+                }
+            }
+        }
+        else
+        {
+            throw new ComposeParseException($"Service '{serviceName}' build must be a string or mapping.");
+        }
+
+        var pathValidation = ImageBuildService.ResolveBuildPaths(
+            rawContext,
+            rawDockerfile,
+            context.ProjectDirectory);
+
+        return new ImageBuildOptions
+        {
+            ContextPath = pathValidation.ContextPath,
+            Dockerfile = pathValidation.Dockerfile,
+            BuildArgs = args,
+            Target = target,
+            Labels = labels,
+            Pull = pull,
+            NoCache = noCache
+        };
+    }
+
+    private static void ParseBuildArgs(
+        string serviceName,
+        object? node,
+        Dictionary<string, string> args,
+        ParseContext context)
+    {
+        if (node is Dictionary<string, object?> mapping)
+        {
+            foreach (var pair in mapping)
+            {
+                var key = pair.Key;
+                if (string.IsNullOrWhiteSpace(key) || key.Contains('=', StringComparison.Ordinal))
+                    throw new ComposeParseException($"Service '{serviceName}' has an invalid Build Arguments name.");
+                if (pair.Value is null)
+                {
+                    if (context.Environment.TryGetValue(key, out var inherited) && inherited is not null)
+                        args[key] = inherited;
+                    continue;
+                }
+
+                args[key] = RequireScalar(pair.Value, $"Service '{serviceName}' Build Arguments");
+            }
+
             return;
-        if (node is Dictionary<string, object?>)
+        }
+
+        if (node is List<object?> sequence)
+        {
+            foreach (var item in sequence)
+            {
+                var entry = RequireScalar(item, $"Service '{serviceName}' Build Arguments");
+                var separator = entry.IndexOf('=', StringComparison.Ordinal);
+                if (separator < 0)
+                {
+                    if (string.IsNullOrWhiteSpace(entry))
+                        throw new ComposeParseException($"Service '{serviceName}' has an invalid Build Arguments entry.");
+                    if (context.Environment.TryGetValue(entry, out var inherited) && inherited is not null)
+                        args[entry] = inherited;
+                    continue;
+                }
+
+                if (separator == 0)
+                    throw new ComposeParseException($"Service '{serviceName}' has an invalid Build Arguments entry.");
+                var key = entry[..separator];
+                if (string.IsNullOrWhiteSpace(key))
+                    throw new ComposeParseException($"Service '{serviceName}' has an invalid Build Arguments entry.");
+                args[key] = entry[(separator + 1)..];
+            }
+
             return;
-        throw new ComposeParseException($"Service '{serviceName}' build must be a string or mapping.");
+        }
+
+        throw new ComposeParseException($"Service '{serviceName}' Build Arguments must be a mapping or list.");
     }
 
     private static List<string> ParseProfiles(string serviceName, object? node)

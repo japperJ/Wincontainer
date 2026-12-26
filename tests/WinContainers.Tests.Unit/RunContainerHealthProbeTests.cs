@@ -11,6 +11,9 @@ public sealed class RunContainerHealthProbeTests
 
     private sealed class ProbeRecordingDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         public List<(string Id, string Command, string? Shell)> ExecShellCalls { get; } = [];
         public List<(string Id, string Command)> ExecCommandCalls { get; } = [];
         public string ShellResult { get; set; } = "ok";

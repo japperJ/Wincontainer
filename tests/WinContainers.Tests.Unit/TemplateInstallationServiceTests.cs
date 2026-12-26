@@ -910,6 +910,9 @@ public sealed class TemplateInstallationServiceTests : IDisposable
 
     private sealed class RecordingWslcDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly List<string> _createdContainers = [];
 
         /// <summary>When set, wins over the containers this driver has actually created.</summary>

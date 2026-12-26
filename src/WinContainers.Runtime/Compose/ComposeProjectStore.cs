@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 
 namespace WinContainers.Runtime.Compose;
@@ -258,6 +259,9 @@ public sealed class ComposeProjectStore
                     }
                     : null,
                 HasBuild = service.HasBuild,
+                Build = service.Build is { } storedBuild
+                    ? ToBuildDocument(storedBuild)
+                    : null,
                 ProtectedEnvironment = protectedEnvironment
             });
         }
@@ -298,13 +302,15 @@ public sealed class ComposeProjectStore
                     Name = config.Name,
                     ProtectedValue = _protector.Protect(config.Content)
                 }).ToList(),
-            ReviewRows = desired.ReviewRows.Select(row => new RowDocument
-            {
-                Service = row.Service,
-                Setting = row.Setting,
-                Outcome = row.Outcome,
-                Message = row.Message
-            }).ToList()
+            ReviewRows = desired.ReviewRows
+                .Where(row => !ComposeBuildReview.IsRecomputableRow(row))
+                .Select(row => new RowDocument
+                {
+                    Service = row.Service,
+                    Setting = row.Setting,
+                    Outcome = row.Outcome,
+                    Message = row.Message
+                }).ToList()
         };
     }
 
@@ -397,6 +403,10 @@ public sealed class ComposeProjectStore
                 };
             }
 
+            ImageBuildOptions? build = service.Build is { } buildDocument
+                ? ToBuildOptions(buildDocument)
+                : null;
+
             services[service.Name] = new ComposeServiceConfig
             {
                 Name = service.Name,
@@ -450,7 +460,7 @@ public sealed class ComposeProjectStore
                     Mode = config.Mode
                 }).ToList() ?? [],
                 Healthcheck = healthcheck,
-                HasBuild = service.HasBuild
+                Build = build
             };
         }
 
@@ -490,7 +500,9 @@ public sealed class ComposeProjectStore
                 row.Service,
                 row.Setting,
                 row.Outcome,
-                row.Message)).ToList() ?? []
+                row.Message))
+                .Where(row => !ComposeBuildReview.IsRecomputableRow(row))
+                .ToList() ?? []
         };
 
         ComposeAppliedSnapshot? applied = null;
@@ -529,6 +541,60 @@ public sealed class ComposeProjectStore
             Applied = applied,
             CreatedAt = document.CreatedAt,
             UpdatedAt = document.UpdatedAt
+        };
+    }
+
+    private BuildDocument ToBuildDocument(ImageBuildOptions build)
+    {
+        string? protectedArgs = null;
+        if (build.BuildArgs is { Count: > 0 } buildArgs)
+        {
+            var serialized = JsonSerializer.Serialize(buildArgs, JsonOptions);
+            protectedArgs = _protector.Protect(serialized);
+        }
+
+        return new BuildDocument
+        {
+            Context = build.ContextPath,
+            Dockerfile = build.Dockerfile,
+            Target = build.Target,
+            Labels = build.Labels is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : build.Labels.ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value,
+                    StringComparer.Ordinal),
+            Pull = build.Pull,
+            NoCache = build.NoCache,
+            ProtectedArgs = protectedArgs
+        };
+    }
+
+    private ImageBuildOptions ToBuildOptions(BuildDocument buildDocument)
+    {
+        Dictionary<string, string> buildArgs;
+        if (string.IsNullOrEmpty(buildDocument.ProtectedArgs))
+        {
+            buildArgs = new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+        else
+        {
+            var plaintext = _protector.Unprotect(buildDocument.ProtectedArgs);
+            buildArgs = JsonSerializer.Deserialize<Dictionary<string, string>>(plaintext, JsonOptions)
+                ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        return new ImageBuildOptions
+        {
+            ContextPath = buildDocument.Context,
+            Dockerfile = buildDocument.Dockerfile,
+            BuildArgs = buildArgs,
+            Target = buildDocument.Target,
+            Labels = buildDocument.Labels is null
+                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                : new Dictionary<string, string>(buildDocument.Labels, StringComparer.Ordinal),
+            Pull = buildDocument.Pull,
+            NoCache = buildDocument.NoCache
         };
     }
 
@@ -634,7 +700,19 @@ public sealed class ComposeProjectStore
         public List<MountDocument>? Configs { get; set; } = [];
         public HealthcheckDocument? Healthcheck { get; set; }
         public bool HasBuild { get; set; }
+        public BuildDocument? Build { get; set; }
         public string? ProtectedEnvironment { get; set; }
+    }
+
+    private sealed class BuildDocument
+    {
+        public string Context { get; set; } = string.Empty;
+        public string? Dockerfile { get; set; }
+        public string? Target { get; set; }
+        public Dictionary<string, string>? Labels { get; set; } = new(StringComparer.Ordinal);
+        public bool Pull { get; set; }
+        public bool NoCache { get; set; }
+        public string? ProtectedArgs { get; set; }
     }
 
     private sealed class DependencyDocument

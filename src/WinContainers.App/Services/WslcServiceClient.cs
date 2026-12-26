@@ -183,6 +183,39 @@ public sealed class WslcServiceClient : IWslcServiceClient
         return ExtractField(json, "output") ?? json;
     }
 
+    public async Task<ImageBuildResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        using var httpRequest = CreateRequest(HttpMethod.Post, "/api/images/build");
+        httpRequest.Content = JsonContent.Create(new
+        {
+            tag = request.Tag,
+            contextPath = request.ContextPath,
+            dockerfile = request.Dockerfile,
+            buildArgs = request.BuildArgs,
+            target = request.Target,
+            labels = request.Labels,
+            noCache = request.NoCache,
+            pull = request.Pull
+        });
+
+        // The build response body contains redacted-but-raw build output and can be up to 256 KiB.
+        // Keep it out of the Output Pane; the Images view model writes its own value-free summary.
+        var (json, success, status) = await SendAndReadBodyAsync(httpRequest, includeResponseBodyPreview: false, ct: ct);
+        if (!success)
+        {
+            var failureKind = ExtractField(json, "failureKind");
+            var error = ExtractField(json, "error")
+                ?? ExtractField(json, "message")
+                ?? "The image build request failed.";
+            throw new ImageBuildApiException(error, status, failureKind);
+        }
+
+        return Deserialize<ImageBuildResult>(json, "The image build response was invalid.")
+            ?? throw new HttpRequestException("The image build response was empty.");
+    }
+
     public async Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, string? network = null, string? entrypoint = null, string? command = null, bool allowLocalNetworkAccess = false)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/containers/run");
@@ -439,20 +472,31 @@ public sealed class WslcServiceClient : IWslcServiceClient
         return new HttpRequestException($"{error} (HTTP {(int)status}).", null, status);
     }
 
-    private async Task<(string Body, bool IsSuccessStatusCode, HttpStatusCode StatusCode)> SendAndReadBodyAsync(HttpRequestMessage request)
+    private async Task<(string Body, bool IsSuccessStatusCode, HttpStatusCode StatusCode)> SendAndReadBodyAsync(
+        HttpRequestMessage request,
+        bool includeResponseBodyPreview = true,
+        CancellationToken ct = default)
     {
-        if (ShouldLogRequest(request.RequestUri))
+        var shouldLog = ShouldLogRequest(request.RequestUri);
+        if (shouldLog)
         {
             _output.Write($"[API][Request] {request.Method} {request.RequestUri}", LogLevel.Debug);
         }
 
-        using var response = await _http.SendAsync(request);
-        var body = await response.Content.ReadAsStringAsync();
+        using var response = await _http.SendAsync(request, ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
 
-        if (ShouldLogRequest(request.RequestUri))
+        if (shouldLog)
         {
-            var preview = body.Length > 1000 ? $"{body[..1000]}..." : body;
-            _output.Write($"[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}", LogLevel.Debug);
+            if (includeResponseBodyPreview)
+            {
+                var preview = body.Length > 1000 ? $"{body[..1000]}..." : body;
+                _output.Write($"[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}: {preview}", LogLevel.Debug);
+            }
+            else
+            {
+                _output.Write($"[API][Response] {(int)response.StatusCode} {response.ReasonPhrase}", LogLevel.Debug);
+            }
         }
 
         return (body, response.IsSuccessStatusCode, response.StatusCode);

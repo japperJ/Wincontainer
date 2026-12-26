@@ -796,6 +796,9 @@ internal sealed record IntegrationRunContainerInvocation(
 
 internal sealed class IntegrationRecordingDriver : IWslcDriver
 {
+    public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+        Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
     private readonly List<string> _createdContainers = [];
 
     private readonly List<string> _createdVolumes = [];

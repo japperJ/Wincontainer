@@ -515,7 +515,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
               builder:
                 image: builder:latest
                 profiles: [dev]
-                build: .
+                privileged: true
             """;
         var harness = new Harness(_directory);
 
@@ -528,7 +528,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
             && row.Setting == "profiles"
             && row.Outcome == ComposeReviewOutcome.Ignored);
         imported.Review.Rows.Should().NotContain(row =>
-            row.Service == "builder" && row.Setting == "build" && row.Outcome == ComposeReviewOutcome.Blocked);
+            row.Service == "builder" && row.Setting == "privileged" && row.Outcome == ComposeReviewOutcome.Blocked);
         harness.Store.Get("profiled")!.Desired.Services.Should().ContainKeys("web", "debug", "metrics", "builder");
 
         var up = await harness.Service.ApplyAsync("profiled", ComposeOperation.Up, imported.Review.ReviewToken);
@@ -595,7 +595,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
               builder:
                 image: builder:latest
                 profiles: [dev]
-                build: .
+                privileged: true
             """;
         var defaultHarness = new Harness(_directory);
         var imported = await defaultHarness.Service.ImportAsync(new ComposeImportRequest(yaml));
@@ -1146,7 +1146,7 @@ public sealed class ComposeTracerBulletTests : IDisposable
             Clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
             Driver = new RecordingDriver();
             var reviewStore = new ComposeReviewStore(Clock);
-            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock);
+            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock, new ImageBuildService(Driver));
         }
 
         public RecordingProtector Protector { get; }
@@ -1191,6 +1191,9 @@ public sealed class ComposeTracerBulletTests : IDisposable
 
     private sealed class RecordingDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly List<FakeContainer> _containers = [];
         private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _networks = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _volumes = new(StringComparer.Ordinal);

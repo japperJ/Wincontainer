@@ -106,7 +106,7 @@ public static class ComposeReconciliationPlanner
         // Config blockers from the Compatibility Review fail closed for every affected service.
         var blockedReasons = new Dictionary<string, string>(StringComparer.Ordinal);
         var projectBlocked = false;
-        foreach (var row in desired.ReviewRows.Where(row => row.Outcome == ComposeReviewOutcome.Blocked))
+        foreach (var row in ComposeBuildReview.GetBlockingRows(desired))
         {
             issues.Add(new ComposePreflightIssue(row.Service, BlockedConfigurationCode, row.Message));
             if (string.IsNullOrWhiteSpace(row.Service))

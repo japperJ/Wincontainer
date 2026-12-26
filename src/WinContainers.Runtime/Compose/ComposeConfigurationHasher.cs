@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 
 namespace WinContainers.Runtime.Compose;
@@ -57,6 +58,7 @@ public static class ComposeConfigurationHasher
                         mode = config.Mode
                     }),
                     hasBuild = pair.Value.HasBuild,
+                    build = CanonicalBuild(pair.Value.Build),
                     dependsOn = pair.Value.DependsOn
                         .OrderBy(entry => entry.Key, StringComparer.Ordinal)
                         .Select(entry => new { service = entry.Key, condition = entry.Value }),
@@ -209,11 +211,36 @@ public static class ComposeConfigurationHasher
             stopGracePeriod = service.StopGracePeriod,
             stopSignal = service.StopSignal,
             deployResources = service.DeployResources,
-            hasBuild = service.HasBuild
+            hasBuild = service.HasBuild,
+            build = CanonicalBuild(service.Build)
         };
 
         return Hash(canonical);
     }
+
+    private static object? CanonicalBuild(ImageBuildOptions? build)
+    {
+        if (build is null)
+            return null;
+
+        return new
+        {
+            context = build.ContextPath,
+            dockerfile = build.Dockerfile,
+            args = (build.BuildArgs ?? EmptyBuildMap)
+                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry => new { name = entry.Key, value = entry.Value }),
+            target = build.Target,
+            labels = (build.Labels ?? EmptyBuildMap)
+                .OrderBy(entry => entry.Key, StringComparer.Ordinal)
+                .Select(entry => new { name = entry.Key, value = entry.Value }),
+            pull = build.Pull,
+            noCache = build.NoCache
+        };
+    }
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyBuildMap =
+        new Dictionary<string, string>(StringComparer.Ordinal);
 
     private static IReadOnlyList<ServiceNetworkFingerprint> BuildServiceNetworks(
         ComposeServiceConfig service,

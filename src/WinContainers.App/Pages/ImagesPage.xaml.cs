@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using WinContainers.Runtime.Models;
+using WinContainers_App.Services;
 using WinContainers_App.ViewModels;
 
 namespace WinContainers_App.Pages;
@@ -235,6 +236,30 @@ public sealed partial class ImagesPage : Page
             };
             await ShowDialogAsync(errDlg);
         }
+    }
+
+    private async void BuildFromDockerfile_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ShowBuildFromDockerfileDialogAsync();
+        }
+        catch (Exception ex)
+        {
+            ImageBuildDialog.ReportBuildDialogFailure("Could not open the Build from Dockerfile dialog.", ex);
+        }
+    }
+
+    private async Task ShowBuildFromDockerfileDialogAsync()
+    {
+        var presenter = new ImageBuildDialogPresenter(
+            _viewModel.BuildImageAsync,
+            App.Services.GetRequiredService<ILogger<ImageBuildDialogPresenter>>());
+        var dialog = new ImageBuildDialog(presenter)
+        {
+            XamlRoot = XamlRoot
+        };
+        await ShowDialogAsync(dialog);
     }
 
     private async void RefreshImages_Click(object sender, RoutedEventArgs e)

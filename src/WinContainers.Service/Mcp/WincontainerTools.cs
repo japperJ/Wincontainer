@@ -239,13 +239,16 @@ public class WincontainerTools
         string Service,
         string Action,
         string Status,
-        string? ContainerId);
+        string? ContainerId,
+        string? Error,
+        string? FailureKind);
 
     private sealed record ComposeMcpMutationOutcome(
         string ProjectName,
         ComposeOperation Operation,
         bool Success,
         string? FailureReason,
+        string? FailureKind,
         string? Message,
         IReadOnlyList<ComposeMcpServiceOutcome> Services,
         IReadOnlyList<string> CreatedResources,
@@ -295,12 +298,15 @@ public class WincontainerTools
                 outcome.Operation,
                 outcome.Success,
                 outcome.FailureReason,
+                outcome.FailureKind,
                 outcome.Message,
                 outcome.Services.Select(service => new ComposeMcpServiceOutcome(
                     service.Service,
                     service.Action,
                     service.Status,
-                    service.ContainerId)).ToList(),
+                    service.ContainerId,
+                    service.Error,
+                    service.FailureKind)).ToList(),
                 outcome.CreatedResources,
                 outcome.RetainedResources),
             JsonOptions);
@@ -1187,6 +1193,41 @@ public class WincontainerTools
     {
         RequireNonEmpty(image, "image name");
         return await driver.PullImageAsync(image, ct);
+    }
+
+    [McpServerTool, Description("Build an image from a Dockerfile and a local Build Context. Returns the redacted structured result JSON. Stdin Build Context and Dockerfile inputs are rejected, Build Arguments values are never returned or logged, registry policy denials are classified as policy_blocked, and no extra human elicitation is required.")]
+    public static async Task<string> BuildImage(
+        [Description("Tag for the built image, e.g. 'app:latest'")] string tag,
+        [Description("Fully qualified path to an existing local Build Context")] string contextPath,
+        [Description("Optional Dockerfile path. Relative paths resolve against the Build Context; '-' is not allowed.")] string? dockerfile = null,
+        [Description("Optional Build Arguments map from argument name to value. Values are protected and never returned or logged.")] Dictionary<string, string>? buildArgs = null,
+        [Description("Optional build target for a multi-stage Dockerfile")] string? target = null,
+        [Description("Optional map of image labels")] Dictionary<string, string>? labels = null,
+        [Description("If true, do not use the build cache")] bool noCache = false,
+        [Description("If true, always attempt to pull newer base images")] bool pull = false,
+        ImageBuildService buildService = null!,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var result = await buildService.BuildAsync(new ImageBuildRequest
+            {
+                Tag = tag,
+                ContextPath = contextPath,
+                Dockerfile = dockerfile,
+                BuildArgs = buildArgs,
+                Target = target,
+                Labels = labels,
+                NoCache = noCache,
+                Pull = pull
+            }, ct);
+
+            return JsonSerializer.Serialize(result, JsonOptions);
+        }
+        catch (ImageBuildValidationException ex)
+        {
+            throw new McpException(ex.Message);
+        }
     }
 
     [McpServerTool, Description("Remove (delete) a downloaded image by ID or tag. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation before execution.")]

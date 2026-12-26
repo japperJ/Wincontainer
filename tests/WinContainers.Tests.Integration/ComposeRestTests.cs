@@ -644,7 +644,7 @@ public sealed class ComposeRestTests : ServiceHostTestBase
 
             using var blockedImport = await client.PostAsJsonAsync(
                 "/api/compose/projects",
-                new { yaml = MinimalYaml + "\n    build: ." });
+                new { yaml = MinimalYaml + "\n    privileged: true" });
             blockedImport.StatusCode.Should().Be(HttpStatusCode.OK);
             var blockedBody = await blockedImport.Content.ReadAsStringAsync();
             blockedBody.Should().Contain("Blocked");
@@ -1069,6 +1069,9 @@ public sealed class ComposeRestTests : ServiceHostTestBase
 
     private sealed class ComposeRestDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly List<FakeContainer> _containers = [];
         private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _networks = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _volumes = new(StringComparer.Ordinal);

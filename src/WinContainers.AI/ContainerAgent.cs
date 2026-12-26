@@ -316,7 +316,8 @@ public sealed class ContainerAgent
 
         // deploy_compose_stack performs its own approval after import, using only the
         // redacted review. Never run the generic pre-tool prompt for it because its arguments
-        // contain the user's raw YAML.
+        // contain the user's raw YAML. build_image stays on this generic path so its
+        // confirmation follows the same confirm-destructive-actions setting as exec_command.
         var requiresConfirmation = !string.Equals(call.Name, "deploy_compose_stack", StringComparison.Ordinal)
             && _confirmDestructiveActions
             && AgentToolRegistry.RequiresConfirmation(call.Name, arguments);

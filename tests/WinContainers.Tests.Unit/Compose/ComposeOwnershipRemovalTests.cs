@@ -501,7 +501,7 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
           web:
             image: nginx:alpine
             container_name: alpha-web
-            build: .
+            privileged: true
             volumes:
               - data:/data
               - shared:/shared
@@ -510,7 +510,7 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
           proxy:
             image: nginx:alpine
             container_name: alpha-proxy
-            build: .
+            privileged: true
             networks:
               - shared_net
         networks:
@@ -531,7 +531,7 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
             Clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-12-24T12:00:00+00:00"));
             Driver = new RecordingDriver();
             var reviewStore = new ComposeReviewStore(Clock);
-            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock);
+            Service = new ComposeProjectService(Store, reviewStore, Driver, Clock, new ImageBuildService(Driver));
         }
 
         public RecordingProtector Protector { get; }
@@ -569,6 +569,9 @@ public sealed class ComposeOwnershipRemovalTests : IDisposable
 
     private sealed class RecordingDriver : IWslcDriver
     {
+        public Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(WinContainers.Core.ImageBuildRequest request, CancellationToken ct) =>
+            Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(0, "build output", string.Empty, false));
+
         private readonly List<FakeContainer> _containers = [];
         private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _networks = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _volumes = new(StringComparer.Ordinal);

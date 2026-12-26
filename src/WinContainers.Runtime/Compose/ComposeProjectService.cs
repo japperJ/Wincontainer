@@ -16,10 +16,13 @@ public sealed class ComposeProjectService(
     IComposeReviewStore reviewStore,
     IWslcDriver driver,
     TimeProvider timeProvider,
+    ImageBuildService imageBuildService,
     IComposeWaitScheduler? waitScheduler = null,
     ComposeDependencyWaitOptions? dependencyWaitOptions = null,
     ComposeSecretConfigStager? staging = null) : IComposeProjectService
 {
+    private readonly ImageBuildService _imageBuild =
+        imageBuildService ?? throw new ArgumentNullException(nameof(imageBuildService));
     private readonly IComposeWaitScheduler _waitScheduler =
         waitScheduler ?? new TimeProviderComposeWaitScheduler(timeProvider);
     private readonly ComposeDependencyWaitOptions _dependencyWaitOptions =
@@ -719,6 +722,52 @@ public sealed class ComposeProjectService(
             store.Save(project with { UpdatedAt = importNow });
         }
 
+        // Whole-graph preflight passed. Build every active build-backed Compose Service in
+        // dependency/plan order before staging, pulls, networks, volumes, or containers. A build
+        // failure aborts Up without touching existing containers and leaves retry to reconcile.
+        var hasPreflightBuilds = plan.Entries.Any(entry =>
+            desired.Services.TryGetValue(entry.Service, out var candidate) && candidate.Build is not null);
+        if (hasPreflightBuilds)
+        {
+            var buildFailure = await BuildServicesInPreflightAsync(
+                project,
+                desired,
+                plan.Entries,
+                identities,
+                serviceOutcomes,
+                ct);
+            if (buildFailure is not null)
+                return buildFailure;
+
+            // The built image identity may have changed from the identity observed before the
+            // build. Re-plan with fresh identity evidence so unchanged services are kept and a
+            // changed built image recreates only the affected service.
+            plan = ComposeReconciliationPlanner.Build(new ComposePlanContext
+            {
+                Operation = ComposeOperation.Up,
+                Desired = desired,
+                DeclaredServiceNames = DeclaredServiceNames(originalDesired),
+                Applied = project.Applied,
+                Containers = containers,
+                ImageIdentities = identities
+            });
+            if (!plan.CanApply)
+            {
+                var nameConflict = plan.PreflightIssues.FirstOrDefault(issue =>
+                    string.Equals(issue.Code, ComposeReconciliationPlanner.ContainerNameConflictCode, StringComparison.Ordinal));
+                if (project.Applied is null && nameConflict is not null)
+                {
+                    return ComposeApplyOutcome.Refused(
+                        projectName,
+                        ComposeOperation.Up,
+                        ComposeReconciliationPlanner.ContainerNameConflictCode,
+                        nameConflict.Message);
+                }
+
+                return PreflightRefusal(projectName, ComposeOperation.Up, plan);
+            }
+        }
+
         ComposeStagingSession stagingSession;
         try
         {
@@ -745,6 +794,8 @@ public sealed class ComposeProjectService(
         foreach (var entry in plan.Entries.Where(entry => entry.Action is ComposeServiceAction.Create or ComposeServiceAction.Recreate))
         {
             var service = desired.Services[entry.Service];
+            if (service.Build is not null)
+                continue;
             if (!HasImage(images, service.Image) && ensuredImages.Add(service.Image))
             {
                 var pullResult = await driver.PullImageAsync(service.Image, ct);
@@ -2057,9 +2108,122 @@ public sealed class ComposeProjectService(
     private static TimeSpan ParseComposeDuration(string? value, TimeSpan fallback) =>
         ComposeDuration.TryParse(value, out var parsed) ? parsed : fallback;
 
+    private async Task<ComposeApplyOutcome?> BuildServicesInPreflightAsync(
+        ComposeProject project,
+        ComposeDesiredConfiguration desired,
+        IReadOnlyList<ComposePlanEntry> planEntries,
+        Dictionary<string, ImageIdentityEvidence> identities,
+        List<ComposeServiceOutcome> serviceOutcomes,
+        CancellationToken ct)
+    {
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in planEntries)
+        {
+            if (!visited.Add(entry.Service))
+                continue;
+            if (!desired.Services.TryGetValue(entry.Service, out var service) || service.Build is null)
+                continue;
+
+            ImageBuildResult result;
+            try
+            {
+                result = await _imageBuild.BuildAsync(
+                    service.Build.ToImageBuildRequest(service.Image),
+                    ct);
+            }
+            catch (ImageBuildValidationException ex)
+            {
+                var validationOutput = ComposeRedaction.Redact(ex.Message, desired);
+                return FailBuild(
+                    project,
+                    desired,
+                    service,
+                    ImageBuildFailureKinds.BuildFailed,
+                    validationOutput,
+                    serviceOutcomes);
+            }
+
+            if (!result.Success)
+            {
+                var failureKind = string.IsNullOrWhiteSpace(result.FailureKind)
+                    ? ImageBuildFailureKinds.BuildFailed
+                    : result.FailureKind;
+                var output = ComposeRedaction.Redact(result.Output ?? string.Empty, desired);
+                if (string.IsNullOrWhiteSpace(output))
+                    output = $"Image build failed for '{service.Image}'.";
+                return FailBuild(
+                    project,
+                    desired,
+                    service,
+                    failureKind,
+                    output,
+                    serviceOutcomes);
+            }
+
+            var identity = await driver.GetImageIdentityAsync(service.Image, ct);
+            if (identity.HasError)
+            {
+                var message = ComposeRedaction.Redact(
+                    $"Image identity for built image '{service.Image}' could not be resolved: {identity.Error}",
+                    desired);
+                serviceOutcomes.Add(new ComposeServiceOutcome(
+                    service.Name,
+                    "build",
+                    "failed",
+                    null,
+                    message));
+                AddNotCreatedOutcomes(
+                    desired,
+                    serviceOutcomes,
+                    "Service was not created because an earlier built image identity could not be resolved.");
+                return FailRuntime(project, ComposeOperation.Up, message, [], serviceOutcomes);
+            }
+
+            identities[service.Name] = identity;
+        }
+
+        return null;
+    }
+
+    private static ComposeApplyOutcome FailBuild(
+        ComposeProject project,
+        ComposeDesiredConfiguration desired,
+        ComposeServiceConfig service,
+        string failureKind,
+        string redactedOutput,
+        List<ComposeServiceOutcome> serviceOutcomes)
+    {
+        serviceOutcomes.Add(new ComposeServiceOutcome(
+            service.Name,
+            "build",
+            "failed",
+            null,
+            redactedOutput)
+        {
+            FailureKind = failureKind
+        });
+        AddNotCreatedOutcomes(
+            desired,
+            serviceOutcomes,
+            "Service was not created because an earlier service build failed.");
+        return new ComposeApplyOutcome
+        {
+            ProjectName = project.Desired.ProjectName,
+            Operation = ComposeOperation.Up,
+            Success = false,
+            FailureReason = failureKind,
+            FailureKind = failureKind,
+            Message = redactedOutput,
+            Services = serviceOutcomes.ToList(),
+            CreatedResources = [],
+            RetainedResources = []
+        };
+    }
+
     private static void AddNotCreatedOutcomes(
         ComposeDesiredConfiguration desired,
-        List<ComposeServiceOutcome> serviceOutcomes)
+        List<ComposeServiceOutcome> serviceOutcomes,
+        string? reason = null)
     {
         var completed = serviceOutcomes
             .Select(outcome => outcome.Service)
@@ -2073,7 +2237,7 @@ public sealed class ComposeProjectService(
                 "create",
                 "not_created",
                 null,
-                "Service was not created because an earlier dependency did not become ready."));
+                reason ?? "Service was not created because an earlier dependency did not become ready."));
         }
     }
 

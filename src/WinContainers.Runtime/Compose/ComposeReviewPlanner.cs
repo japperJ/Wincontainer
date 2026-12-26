@@ -167,7 +167,8 @@ internal static class ComposeReviewPlanner
                 environmentNames,
                 service.Volumes.Count)
             {
-                Profiles = service.Profiles.ToList()
+                Profiles = service.Profiles.ToList(),
+                BuildArgumentNames = service.Build?.BuildArgumentNames ?? []
             });
 
             if (service.Profiles.Count > 0)
@@ -179,6 +180,7 @@ internal static class ComposeReviewPlanner
                     $"Service is active for the selected profiles: {string.Join(", ", service.Profiles)}."));
             }
 
+            AddBuildRow(rows, desired, service, capabilities);
             AddImageRow(rows, desired, service, inventory);
             AddContainerNameRow(rows, desired, service, capabilities, inventory);
             AddPortsRow(rows, service, capabilities);
@@ -211,8 +213,9 @@ internal static class ComposeReviewPlanner
         }
 
         foreach (var diagnostic in desired.ReviewRows.Where(row =>
-                     string.IsNullOrEmpty(row.Service)
-                     || services.Any(service => string.Equals(service.Service, row.Service, StringComparison.Ordinal))))
+                     (string.IsNullOrEmpty(row.Service)
+                      || services.Any(service => string.Equals(service.Service, row.Service, StringComparison.Ordinal)))
+                     && !ComposeBuildReview.IsBuildOwnedRow(row)))
         {
             rows.Add(diagnostic with
             {
@@ -299,6 +302,18 @@ internal static class ComposeReviewPlanner
             $"Runtime inventory inspected: {inventory.Containers.Count} container(s), {inventory.Volumes.Count} volume(s), {inventory.Networks.Count} network(s), {inventory.Images.Count} image(s)."));
     }
 
+    private static void AddBuildRow(
+        List<ComposeReviewRow> rows,
+        ComposeDesiredConfiguration desired,
+        ComposeServiceConfig service,
+        WslcCapabilities capabilities)
+    {
+        if (service.Build is null)
+            return;
+
+        rows.AddRange(ComposeBuildReview.BuildRows(desired, service, capabilities));
+    }
+
     private static void AddImageRow(
         List<ComposeReviewRow> rows,
         ComposeDesiredConfiguration desired,
@@ -312,6 +327,16 @@ internal static class ComposeReviewPlanner
                 "image",
                 ComposeReviewOutcome.Blocked,
                 "Service declares no image."));
+            return;
+        }
+
+        if (service.Build is not null)
+        {
+            rows.Add(new ComposeReviewRow(
+                service.Name,
+                "image",
+                ComposeReviewOutcome.Supported,
+                $"Image '{service.Image}' will be built from the Dockerfile before apply."));
             return;
         }
 

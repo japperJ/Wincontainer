@@ -103,6 +103,20 @@ _Avoid_: log window state, log cache
 A detached top-level window that mirrors one **Log Session**. At most one exists per **Log Source**; closing it detaches its view without discarding the shared buffer, and its source picker retargets the same window instead of opening another.
 _Avoid_: pop-out, detached tab
 
+## Image build terms
+
+**Image Build**:
+The operation that builds a tagged image from a Dockerfile and a **Build Context** through the typed `wslc image build` path.
+_Avoid_: docker build, image creation
+
+**Build Context**:
+The local directory sent to an **Image Build** as its Dockerfile build context.
+_Avoid_: build folder, context directory
+
+**Build Arguments**:
+Key/value inputs supplied to an **Image Build**. Their values are protected and never appear in review, API, MCP, AI, log, or outcome payloads; only argument names are public.
+_Avoid_: build args, build-time variables
+
 ## Compose terms
 
 **Compose Project**:
@@ -110,7 +124,7 @@ A named unit of one or more **Compose Services** defined by a Compose file graph
 _Avoid_: Stack, compose stack, compose app
 
 **Compose Service**:
-One service entry inside a **Compose Project**, mapped to at most one WSLC container and normalized into a runtime configuration fingerprint. It may be backed by an image or a Dockerfile build.
+One service entry inside a **Compose Project**, mapped to at most one WSLC container and normalized into a runtime configuration fingerprint. It may be backed by an image or an **Image Build**.
 _Avoid_: Compose container, stack service
 
 **Desired Configuration**:

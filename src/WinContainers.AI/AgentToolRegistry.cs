@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 using WinContainers.Runtime;
 using WinContainers.Runtime.Compose;
@@ -32,20 +33,17 @@ public sealed class AgentToolRegistry
     private readonly List<AgentTool> _tools;
     private readonly ToolImplementations _implementations;
 
-    public AgentToolRegistry(IWslcDriver driver, ComposeFileSaver compose)
-        : this(driver, compose, null)
-    {
-    }
-
     public AgentToolRegistry(
         IWslcDriver driver,
         ComposeFileSaver compose,
-        IComposeProjectService? composeProjectService)
+        IComposeProjectService? composeProjectService,
+        ImageBuildService imageBuildService)
     {
         ArgumentNullException.ThrowIfNull(driver);
         ArgumentNullException.ThrowIfNull(compose);
+        ArgumentNullException.ThrowIfNull(imageBuildService);
 
-        _implementations = new ToolImplementations(driver, compose, composeProjectService);
+        _implementations = new ToolImplementations(driver, compose, composeProjectService, imageBuildService);
         var methods = typeof(ToolImplementations)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
 
@@ -86,7 +84,7 @@ public sealed class AgentToolRegistry
     /// <summary>Returns whether a tool call can materially affect the host or container state.</summary>
     public static bool RequiresConfirmation(string name, IReadOnlyDictionary<string, object?>? arguments)
     {
-        if (DestructiveToolNames.Contains(name) || name is "exec_command" or "deploy_compose_stack")
+        if (DestructiveToolNames.Contains(name) || name is "exec_command" or "deploy_compose_stack" or "build_image")
             return true;
 
         return name == "run_container"
@@ -134,6 +132,7 @@ public sealed class AgentToolRegistry
             "run_container" => $"Run container from image '{Get("image")}'",
             "exec_command" => $"Run command in container '{Get("id")}': {Get("command")}",
             "pull_image" => $"Pull image '{Get("image")}'",
+            "build_image" => BuildImagePreview(args),
             "remove_image" => $"Remove image '{Get("id")}'",
             "create_volume" => $"Create volume '{Get("name")}'",
             "remove_volume" => $"Remove volume '{Get("name")}'",
@@ -161,6 +160,64 @@ public sealed class AgentToolRegistry
         : value is IEnumerable values
             ? string.Join(",", values.Cast<object?>().Select(item => item?.ToString()))
             : value?.ToString() ?? string.Empty;
+
+    private static string BuildImagePreview(IReadOnlyDictionary<string, object?> args)
+    {
+        var tag = args.TryGetValue("tag", out var tagValue) ? tagValue?.ToString() : null;
+        var contextPath = args.TryGetValue("contextPath", out var contextValue) ? contextValue?.ToString() : null;
+        var preview = $"Build image '{tag}' from Build Context '{contextPath}'";
+
+        if (args.TryGetValue("target", out var targetValue) && HasNonEmptyValue(targetValue))
+            preview += $" with target: {FormatPreviewScalar(targetValue)}";
+
+        if (args.TryGetValue("buildArgs", out var buildArgsValue))
+        {
+            var names = GetMapKeys(buildArgsValue);
+            if (names.Count > 0)
+                preview += $" with Build Arguments: {string.Join(", ", names)}";
+        }
+
+        return preview;
+    }
+
+    private static string FormatPreviewScalar(object? value) => value is string text
+        ? text
+        : value is null or IEnumerable
+            ? string.Empty
+            : value.ToString() ?? string.Empty;
+
+    private static IReadOnlyList<string> GetMapKeys(object? value)
+    {
+        if (value is null)
+            return [];
+
+        if (value is JsonElement element)
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+                return [];
+            return NormalizeKeys(element.EnumerateObject().Select(property => property.Name));
+        }
+
+        if (value is IDictionary dictionary)
+        {
+            return NormalizeKeys(dictionary.Keys.Cast<object?>().Select(key => key?.ToString()));
+        }
+
+        if (value is IEnumerable<KeyValuePair<string, object?>> objectPairs)
+            return NormalizeKeys(objectPairs.Select(pair => pair.Key));
+
+        if (value is IEnumerable<KeyValuePair<string, string>> stringPairs)
+            return NormalizeKeys(stringPairs.Select(pair => pair.Key));
+
+        return [];
+    }
+
+    private static IReadOnlyList<string> NormalizeKeys(IEnumerable<string?> keys) => keys
+        .Where(name => !string.IsNullOrWhiteSpace(name))
+        .Select(name => name!)
+        .Distinct(StringComparer.Ordinal)
+        .OrderBy(name => name, StringComparer.Ordinal)
+        .ToList();
 }
 
 /// <summary>
@@ -173,16 +230,21 @@ public sealed class ToolImplementations
     private readonly IWslcDriver _driver;
     private readonly ComposeFileSaver _compose;
     private readonly IComposeProjectService? _composeProjectService;
+    private readonly ImageBuildService _imageBuildService;
     private Func<ComposeReview, AgentStep, CancellationToken, Task<bool>>? _composeApprovalHandler;
 
     public ToolImplementations(
         IWslcDriver driver,
         ComposeFileSaver compose,
-        IComposeProjectService? composeProjectService = null)
+        IComposeProjectService? composeProjectService,
+        ImageBuildService imageBuildService)
     {
+        ArgumentNullException.ThrowIfNull(imageBuildService);
+
         _driver = driver;
         _compose = compose;
         _composeProjectService = composeProjectService;
+        _imageBuildService = imageBuildService;
     }
 
     internal void SetComposeApprovalHandler(
@@ -260,6 +322,33 @@ public sealed class ToolImplementations
     [Description("Pull an image from a registry.")]
     public async Task<string> pull_image([Description("Image name, e.g. 'nginx:latest'")] string image, CancellationToken ct)
         => await _driver.PullImageAsync(image, ct);
+
+    [Description("Build an image from a Dockerfile and local Build Context. Build Arguments values are protected and never returned; only argument names appear in confirmation previews. Returns a redacted structured result with success, tag, output, truncated, exitCode, and optional failureKind.")]
+    public async Task<string> build_image(
+        [Description("Tag for the built image, e.g. 'myapp:latest'")] string tag,
+        [Description("Existing fully qualified local directory path used as the Build Context")] string contextPath,
+        [Description("Optional Dockerfile path, relative to the Build Context")] string? dockerfile = null,
+        [Description("Optional Build Arguments map from argument name to value")] Dictionary<string, string>? buildArgs = null,
+        [Description("Optional multi-stage build target")] string? target = null,
+        [Description("Optional image labels map")] Dictionary<string, string>? labels = null,
+        [Description("Do not use the build cache")] bool noCache = false,
+        [Description("Always attempt to pull newer base images")] bool pull = false,
+        CancellationToken ct = default)
+    {
+        var request = new ImageBuildRequest
+        {
+            Tag = tag,
+            ContextPath = contextPath,
+            Dockerfile = dockerfile,
+            BuildArgs = buildArgs is null ? null : new Dictionary<string, string>(buildArgs, StringComparer.Ordinal),
+            Target = target,
+            Labels = labels is null ? null : new Dictionary<string, string>(labels, StringComparer.Ordinal),
+            NoCache = noCache,
+            Pull = pull
+        };
+        var result = await _imageBuildService.BuildAsync(request, ct);
+        return JsonSerializer.Serialize(result, AgentJson.Options);
+    }
 
     [Description("List all downloaded images.")]
     public async Task<string> list_images(CancellationToken ct) => await _driver.GetImagesAsync(ct);
@@ -378,34 +467,45 @@ public sealed class ToolImplementations
                 .ToList();
 }
 
+/// <summary>Shared serializer settings for value-free AI tool payloads.</summary>
+internal static class AgentJson
+{
+    public static JsonSerializerOptions Options { get; } = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false
+    };
+}
+
 /// <summary>Value-free projection used at the AI boundary for Compose review and outcomes.</summary>
 internal static class ComposeAgentResult
 {
-    private static readonly IReadOnlySet<string> FailureReasons = new HashSet<string>(StringComparer.Ordinal)
+    private static readonly IReadOnlySet<string> FailureReasons = CreateFailureReasons();
+
+    private static IReadOnlySet<string> CreateFailureReasons()
     {
-        "runtime_error", "blocked_configuration", "preflight_failed", "project_not_found",
-        "invalid_token", "token_expired", "config_drift", "inventory_drift", "image_drift",
-        "compose_unavailable", "invalid_request", "review_unavailable", "approval_required",
-        "compose_deployment_failed", "not_applied", "staging_cleanup_failed", "preflight_failed"
-    };
+        HashSet<string> reasons = new(StringComparer.Ordinal)
+        {
+            "runtime_error", "blocked_configuration", "preflight_failed", "project_not_found",
+            "invalid_token", "token_expired", "config_drift", "inventory_drift", "image_drift",
+            "compose_unavailable", "invalid_request", "review_unavailable", "approval_required",
+            "compose_deployment_failed", "not_applied", "staging_cleanup_failed"
+        };
+        reasons.UnionWith(ImageBuildFailureKinds.All);
+        return reasons;
+    }
 
     private static readonly IReadOnlySet<string> ServiceActions = new HashSet<string>(StringComparer.Ordinal)
     {
         "create", "created", "recreate", "recreated", "start", "started", "stop", "stopped",
         "remove", "removed", "restart", "restarted", "kept", "keep", "wait", "configure",
-        "configured", "pull"
+        "configured", "pull", "build"
     };
 
     private static readonly IReadOnlySet<string> ServiceStatuses = new HashSet<string>(StringComparer.Ordinal)
     {
         "running", "stopped", "created", "started", "removed", "missing", "failed",
         "blocked", "not_created", "restarted", "already_stopped", "configured"
-    };
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = false
     };
 
     public static string ReviewPreview(ComposeReview review)
@@ -440,7 +540,7 @@ internal static class ComposeAgentResult
                 $"- service {service.Service}: image={service.Image}, container={service.ContainerName ?? "(default)"}, " +
                 $"ports=[{string.Join(", ", service.Ports)}], env names=[{string.Join(", ", service.EnvironmentVariables)}], volumes={service.VolumeCount}");
         }
-        foreach (var row in review.Rows.Where(row => row.Outcome != ComposeReviewOutcome.Supported))
+        foreach (var row in review.GetDisplayRows())
         {
             var service = string.IsNullOrWhiteSpace(row.Service) ? "project" : row.Service;
             lines.Add($"- {service} {row.Setting}: {row.Outcome.ToString().ToLowerInvariant()} — {row.Message}");
@@ -456,11 +556,13 @@ internal static class ComposeAgentResult
             operation = outcome.Operation.ToString().ToLowerInvariant(),
             success = outcome.Success,
             failureReason = SafeFailureReason(outcome.FailureReason),
+            failureKind = SafeFailureKind(outcome.FailureKind),
             services = outcome.Services.Select(service => new
             {
                 service = service.Service,
                 action = SafeValue(service.Action, ServiceActions, "operation"),
-                status = SafeValue(service.Status, ServiceStatuses, "unknown")
+                status = SafeValue(service.Status, ServiceStatuses, "unknown"),
+                failureKind = SafeFailureKind(service.FailureKind)
             }).ToList(),
             serviceCount = outcome.Services.Count,
             createdResourceCount = outcome.CreatedResources.Count,
@@ -468,7 +570,7 @@ internal static class ComposeAgentResult
             createdResources = SafeResourceNames(outcome.CreatedResources, outcome),
             retainedResources = SafeResourceNames(outcome.RetainedResources, outcome)
         };
-        return JsonSerializer.Serialize(projection, JsonOptions);
+        return JsonSerializer.Serialize(projection, AgentJson.Options);
     }
 
     private static IReadOnlyList<string> SafeResourceNames(
@@ -496,6 +598,13 @@ internal static class ComposeAgentResult
     private static string? SafeFailureReason(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : SafeValue(value, FailureReasons, "operation_failed");
 
+    private static string? SafeFailureKind(string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? null
+            : ImageBuildFailureKinds.TryParse(value, out var failureKind)
+                ? failureKind
+                : ImageBuildFailureKinds.BuildFailed;
+
     private static string SafeValue(string? value, IReadOnlySet<string> allowed, string fallback) =>
         value is not null && allowed.Contains(value) ? value : fallback;
 
@@ -505,5 +614,5 @@ internal static class ComposeAgentResult
             success = false,
             failureReason = reason,
             message
-        }, JsonOptions);
+        }, AgentJson.Options);
 }

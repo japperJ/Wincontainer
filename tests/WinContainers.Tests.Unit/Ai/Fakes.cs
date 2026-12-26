@@ -106,6 +106,8 @@ public class FakeDriver : IWslcDriver
     public List<(string Id, string Command)> ExecCommands { get; } = [];
     public string? LastLoadImageTarPath { get; private set; }
     public string? LastLoadImageTarData { get; private set; }
+    public List<WinContainers.Core.ImageBuildRequest> ImageBuildRequests { get; } = [];
+    public Func<WinContainers.Core.ImageBuildRequest, CancellationToken, Task<WinContainers.Core.ImageBuildExecutionResult>>? OnBuildImage { get; set; }
 
     public string ContainersJson { get; set; } = "[]";
     public string ImagesJson { get; set; } = "[]";
@@ -171,6 +173,20 @@ public class FakeDriver : IWslcDriver
     }
 
     public Task<string> InspectImageAsync(string id, CancellationToken ct) => Task.FromResult("{}");
+
+    public virtual Task<WinContainers.Core.ImageBuildExecutionResult> BuildImageAsync(
+        WinContainers.Core.ImageBuildRequest request,
+        CancellationToken ct)
+    {
+        ImageBuildRequests.Add(request);
+        if (OnBuildImage is not null)
+            return OnBuildImage(request, ct);
+        return Task.FromResult(new WinContainers.Core.ImageBuildExecutionResult(
+            0,
+            "build output",
+            string.Empty,
+            TimedOut: false));
+    }
 
     public Task<WinContainers.Core.ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct) =>
         Task.FromResult(new WinContainers.Core.ImageIdentityEvidence(image, ImageId: $"sha256:{image}"));
