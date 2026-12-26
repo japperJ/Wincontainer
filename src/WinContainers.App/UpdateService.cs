@@ -26,14 +26,14 @@ public static class UpdateService
         return await updateManager.CheckForUpdatesAsync();
     }
 
-    public static async Task DownloadAndApplyAsync(UpdateInfo update, string channel)
+    public static async Task DownloadAndApplyAsync(UpdateInfo update, string channel, Action<int>? progress = null)
     {
         var updateManager = new UpdateManager(
             new GithubSource(GitHubRepoUrl, null, channel.Equals(BetaChannel, StringComparison.OrdinalIgnoreCase)));
 
         try
         {
-            await updateManager.DownloadUpdatesAsync(update);
+            await updateManager.DownloadUpdatesAsync(update, progress);
         }
         catch (Exception ex) when (IsMissingAssetFailure(ex))
         {

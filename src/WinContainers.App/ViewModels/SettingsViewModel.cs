@@ -186,6 +186,16 @@ public partial class SettingsViewModel : ViewModelBase
         private set => _upgradeState.AppUpdateStatus = value;
     }
 
+    public bool IsUpgradeActive => _upgradeState.IsUpgradeActive;
+    public bool IsWinContainersUpgradeActive => _upgradeState.ActiveUpgradeKind == UpgradeKind.WinContainers;
+    public int? UpgradePercent => _upgradeState.UpgradePercent;
+
+    public event EventHandler? UpgradeStateChanged
+    {
+        add => _upgradeState.StateChanged += value;
+        remove => _upgradeState.StateChanged -= value;
+    }
+
     private string _aiProviderKind = "OpenAiCompatible";
     public string AiProviderKind
     {
@@ -581,7 +591,10 @@ public partial class SettingsViewModel : ViewModelBase
 
         try
         {
-            await UpdateService.DownloadAndApplyAsync(update, UpdateChannel);
+            await UpdateService.DownloadAndApplyAsync(
+                update,
+                UpdateChannel,
+                percent => _upgradeState.ReportWinContainersUpgradeProgress(percent));
             AppUpdateAvailable = false;
             _upgradeState.AvailableAppUpdate = null;
             AppUpdateStatus = IsPortable
