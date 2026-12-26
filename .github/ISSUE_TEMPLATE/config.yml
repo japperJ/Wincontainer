@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/japperJ/Wincontainer/security/advisories/new
+    about: Report security vulnerabilities privately through GitHub Security Advisories. Do not open a public issue.
+  - name: Contributing guide
+    url: https://github.com/japperJ/Wincontainer/blob/master/CONTRIBUTING.md
+    about: Read build/test commands, architecture rules, and pull request expectations before contributing.
+  - name: Template Catalog
+    url: https://github.com/japperJ/wincontainer-templates
+    about: Request or update a template in the wincontainer-templates catalog.

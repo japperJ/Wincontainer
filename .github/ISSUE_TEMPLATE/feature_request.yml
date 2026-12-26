@@ -1,0 +1,68 @@
+name: Feature request
+description: Suggest an improvement within WinContainers' WSLC-only, local-first scope.
+title: "[Feature]: "
+labels:
+  - enhancement
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Please describe the problem before the solution. Catalog template requests belong in [`japperJ/wincontainer-templates`](https://github.com/japperJ/wincontainer-templates), and security issues belong in [private vulnerability reporting](https://github.com/japperJ/Wincontainer/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What workflow is difficult or missing today? Who is affected?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you would like, including UI, REST, MCP, or AI surfaces if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches or workarounds you considered.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Containers or terminal
+        - Images or image builds
+        - Volumes or networks
+        - Compose Projects (Stacks)
+        - Template Catalog integration
+        - MCP server or REST API
+        - In-App Assistant
+        - Settings, onboarding, or updates
+        - Documentation or contributor experience
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security, privacy, or trust considerations
+      description: Does this change auth, remote access, secrets/redaction, elevation, reviews, or data leaving the machine? If not, say none.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Boundaries and non-goals
+      description: Note any WinContainers boundaries this should respect (WSLC-only runtime, non-elevated default session, no Docker Desktop dependency, no raw wslc pass-through).
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: This request fits the documented WSLC-only, local-first scope (or explains why the boundary should change).
+          required: true

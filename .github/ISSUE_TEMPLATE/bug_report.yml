@@ -1,0 +1,84 @@
+name: Bug report
+description: Report a reproducible problem with WinContainers.
+title: "[Bug]: "
+labels:
+  - bug
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. **Do not include secrets, tokens, or personal data.** For security vulnerabilities, use [private vulnerability reporting](https://github.com/japperJ/Wincontainer/security/advisories/new) instead of a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the problem and its impact.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: WinContainers version and channel
+      description: Release tag or commit SHA; include Stable or Beta.
+      placeholder: e.g. v0.4.0-beta.1 (Beta) or a commit SHA
+    validations:
+      required: true
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows version
+      description: Output of `winver`.
+      placeholder: e.g. Windows 11 24H2 (26100)
+    validations:
+      required: true
+  - type: input
+    id: wsl-wslc-version
+    attributes:
+      label: WSL and WSLC versions
+      description: Output of `wsl --version` and `wslc --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: session
+    attributes:
+      label: Session context
+      description: WinContainers normally runs non-elevated in the default session.
+      options:
+        - Default non-elevated app session (wslc-cli-<user>)
+        - App was launched elevated
+        - Containers exist only in the old administrator session store
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, screenshots, or error output (redacted)
+      description: Remove secrets, tokens, environment values, and personal data before attaching.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed secrets, tokens, and personal data from the report and attachments.
+          required: true
