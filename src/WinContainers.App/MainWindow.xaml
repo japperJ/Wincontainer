@@ -26,7 +26,7 @@
             <StackPanel x:Name="TitleBarDragRegion" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <TextBlock Text="{x:Bind Title, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
             </StackPanel>
-            <Button x:Name="UpgradeIndicatorButton"
+            <Button x:Name="DownloadIndicatorButton"
                     Grid.Column="1"
                     Visibility="Collapsed"
                     VerticalAlignment="Center"
@@ -35,14 +35,14 @@
                     Background="Transparent"
                     BorderThickness="0"
                     IsTabStop="True"
-                    Click="UpgradeIndicatorButton_Click"
+                    Click="DownloadIndicatorButton_Click"
                     AutomationProperties.Name="Update download indicator"
-                    AutomationProperties.AutomationId="UpgradeDownloadIndicator">
+                    AutomationProperties.AutomationId="UpdateDownloadIndicator">
                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <FontIcon Glyph="&#xE896;"
                               FontSize="14"
                               VerticalAlignment="Center" />
-                    <ProgressRing x:Name="UpgradeIndicatorProgressRing"
+                    <ProgressRing x:Name="DownloadIndicatorProgressRing"
                                   Width="16"
                                   Height="16"
                                   Minimum="0"
@@ -52,8 +52,8 @@
                                   IsIndeterminate="False"
                                   VerticalAlignment="Center"
                                   AutomationProperties.Name="Update download progress"
-                                  AutomationProperties.AutomationId="UpgradeIndicatorProgressRing" />
-                    <TextBlock x:Name="UpgradeIndicatorPercentText"
+                                  AutomationProperties.AutomationId="DownloadIndicatorProgressRing" />
+                    <TextBlock x:Name="DownloadIndicatorPercentText"
                                Text=""
                                FontSize="12"
                                VerticalAlignment="Center" />
@@ -61,7 +61,7 @@
             </Button>
         </Grid>
 
-        <TextBlock x:Name="UpgradeAnnouncementText"
+        <TextBlock x:Name="UpdateAnnouncementText"
                    Grid.Row="0"
                    Width="1"
                    Height="1"

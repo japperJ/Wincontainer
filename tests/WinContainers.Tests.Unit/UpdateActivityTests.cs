@@ -3,37 +3,35 @@ using WinContainers.Core;
 
 namespace WinContainers.Tests.Unit;
 
-public sealed class UpgradeActivityTests
+public sealed class UpdateActivityTests
 {
     [Fact]
-    public void IdleState_HasNoActiveUpgradeAndNoVisibleText()
+    public void IdleState_HasNoActiveUpdateAndNoVisibleText()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
 
-        activity.ActiveKind.Should().Be(UpgradeKind.None);
+        activity.ActiveKind.Should().Be(UpdateKind.None);
         activity.IsActive.Should().BeFalse();
         activity.IsIndeterminate.Should().BeFalse();
         activity.Percent.Should().BeNull();
         activity.StatusText.Should().BeNull();
-        activity.Tooltip.Should().BeNull();
         activity.AccessibleName.Should().BeNull();
     }
 
     [Fact]
     public void StartingInstalledWinContainersUpdate_ShowsDeterminateDownloadWording()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
 
         activity.TryStartWinContainers("1.2.3", portable: false).Should().BeTrue();
 
-        activity.ActiveKind.Should().Be(UpgradeKind.WinContainers);
+        activity.ActiveKind.Should().Be(UpdateKind.WinContainers);
         activity.IsActive.Should().BeTrue();
         activity.IsIndeterminate.Should().BeFalse();
         activity.Version.Should().Be("1.2.3");
         activity.IsPortable.Should().BeFalse();
         activity.Percent.Should().Be(0);
         activity.StatusText.Should().Be("Downloading WinContainers 1.2.3 - 0%");
-        activity.Tooltip.Should().Be(activity.StatusText);
         activity.AccessibleName.Should().Be(
             "Downloading WinContainers 1.2.3, 0 percent. Activate to open update settings.");
     }
@@ -47,28 +45,26 @@ public sealed class UpgradeActivityTests
         int reportedPercent,
         int expectedPercent)
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
         activity.TryStartWinContainers("1.2.3", portable: false);
 
         activity.UpdatePercent(reportedPercent).Should().BeTrue();
 
         activity.Percent.Should().Be(expectedPercent);
         activity.StatusText.Should().Be($"Downloading WinContainers 1.2.3 - {expectedPercent}%");
-        activity.Tooltip.Should().Be(activity.StatusText);
         activity.AccessibleName.Should().Be(
-            $"Downloading WinContainers 1.2.3, {expectedPercent} percent. {UpgradeActivity.ActivateToOpenUpdateSettingsHint}");
+            $"Downloading WinContainers 1.2.3, {expectedPercent} percent. {UpdateActivity.ActivateToOpenUpdateSettingsHint}");
     }
 
     [Fact]
     public void SpecExample_AtFortyTwoPercent_MatchesAgreedWording()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
         activity.TryStartWinContainers("1.2.3", portable: false);
 
         activity.UpdatePercent(42);
 
         activity.StatusText.Should().Be("Downloading WinContainers 1.2.3 - 42%");
-        activity.Tooltip.Should().Be("Downloading WinContainers 1.2.3 - 42%");
         activity.AccessibleName.Should().Be(
             "Downloading WinContainers 1.2.3, 42 percent. Activate to open update settings.");
     }
@@ -79,7 +75,7 @@ public sealed class UpgradeActivityTests
     [InlineData(100)]
     public void PortableWinContainersUpdate_PreservesPortableInstructionsWithPercent(int percent)
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
         activity.TryStartWinContainers("1.2.3", portable: true);
 
         activity.UpdatePercent(percent);
@@ -87,25 +83,23 @@ public sealed class UpgradeActivityTests
         activity.IsPortable.Should().BeTrue();
         activity.StatusText.Should().Be(
             $"Downloading the portable update - {percent}%. Close WinContainers and replace the portable folder when prompted.");
-        activity.Tooltip.Should().Be(activity.StatusText);
         activity.AccessibleName.Should().Be(
-            $"Downloading the portable update, {percent} percent. Close WinContainers and replace the portable folder when prompted. {UpgradeActivity.ActivateToOpenUpdateSettingsHint}");
+            $"Downloading the portable update, {percent} percent. Close WinContainers and replace the portable folder when prompted. {UpdateActivity.ActivateToOpenUpdateSettingsHint}");
     }
 
     [Fact]
     public void StartingWslcUpdate_IsIndeterminateAndKeepsUnchangedDownloadingWording()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
 
         activity.TryStartWslc("2.0.1").Should().BeTrue();
 
-        activity.ActiveKind.Should().Be(UpgradeKind.Wslc);
+        activity.ActiveKind.Should().Be(UpdateKind.Wslc);
         activity.IsActive.Should().BeTrue();
         activity.IsIndeterminate.Should().BeTrue();
         activity.Version.Should().Be("2.0.1");
         activity.Percent.Should().BeNull();
         activity.StatusText.Should().Be("Downloading WSLC 2.0.1...");
-        activity.Tooltip.Should().Be("Downloading WSLC 2.0.1...");
         activity.AccessibleName.Should().Be(
             "Downloading WSLC 2.0.1... Activate to open update settings.");
 
@@ -115,16 +109,16 @@ public sealed class UpgradeActivityTests
     }
 
     [Fact]
-    public void StartingAnotherUpgrade_WhileWinContainersUpdateIsActive_IsRefusedAndKeepsCurrentState()
+    public void StartingAnotherUpdate_WhileWinContainersUpdateIsActive_IsRefusedAndKeepsCurrentState()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
         activity.TryStartWinContainers("1.2.3", portable: false);
         activity.UpdatePercent(42);
 
         activity.TryStartWslc("2.0.1").Should().BeFalse();
         activity.TryStartWinContainers("9.9.9", portable: true).Should().BeFalse();
 
-        activity.ActiveKind.Should().Be(UpgradeKind.WinContainers);
+        activity.ActiveKind.Should().Be(UpdateKind.WinContainers);
         activity.Version.Should().Be("1.2.3");
         activity.IsPortable.Should().BeFalse();
         activity.Percent.Should().Be(42);
@@ -132,15 +126,15 @@ public sealed class UpgradeActivityTests
     }
 
     [Fact]
-    public void StartingAnotherUpgrade_WhileWslcUpdateIsActive_IsRefusedAndKeepsCurrentState()
+    public void StartingAnotherUpdate_WhileWslcUpdateIsActive_IsRefusedAndKeepsCurrentState()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
         activity.TryStartWslc("2.0.1");
 
         activity.TryStartWinContainers("1.2.3", portable: false).Should().BeFalse();
         activity.TryStartWslc("2.1.0").Should().BeFalse();
 
-        activity.ActiveKind.Should().Be(UpgradeKind.Wslc);
+        activity.ActiveKind.Should().Be(UpdateKind.Wslc);
         activity.Version.Should().Be("2.0.1");
         activity.Percent.Should().BeNull();
         activity.IsIndeterminate.Should().BeTrue();
@@ -150,7 +144,7 @@ public sealed class UpgradeActivityTests
     [Fact]
     public void Clear_AfterWinContainersUpdate_ReturnsToIdleWithNoVisibleText()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
         activity.TryStartWinContainers("1.2.3", portable: false);
         activity.UpdatePercent(42);
 
@@ -164,7 +158,7 @@ public sealed class UpgradeActivityTests
     [Fact]
     public void Clear_AfterWslcUpdate_ReturnsToIdleWithNoVisibleText()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
         activity.TryStartWslc("2.0.1");
 
         activity.Clear();
@@ -174,32 +168,19 @@ public sealed class UpgradeActivityTests
     }
 
     [Fact]
-    public void StartingAnotherUpgrade_AfterWslcUpdateClears_IsAllowed()
+    public void StartingAnotherUpdate_AfterWslcUpdateClears_IsAllowed()
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
         activity.TryStartWslc("2.0.1").Should().BeTrue();
 
         activity.Clear();
         activity.TryStartWinContainers("1.2.3", portable: false).Should().BeTrue();
 
-        activity.ActiveKind.Should().Be(UpgradeKind.WinContainers);
+        activity.ActiveKind.Should().Be(UpdateKind.WinContainers);
         activity.IsActive.Should().BeTrue();
         activity.IsIndeterminate.Should().BeFalse();
         activity.Percent.Should().Be(0);
         activity.StatusText.Should().Be("Downloading WinContainers 1.2.3 - 0%");
-    }
-
-    private static void AssertIdle(UpgradeActivity activity)
-    {
-        activity.ActiveKind.Should().Be(UpgradeKind.None);
-        activity.IsActive.Should().BeFalse();
-        activity.IsIndeterminate.Should().BeFalse();
-        activity.Version.Should().BeNull();
-        activity.IsPortable.Should().BeFalse();
-        activity.Percent.Should().BeNull();
-        activity.StatusText.Should().BeNull();
-        activity.Tooltip.Should().BeNull();
-        activity.AccessibleName.Should().BeNull();
     }
 
     [Theory]
@@ -207,7 +188,7 @@ public sealed class UpgradeActivityTests
     [InlineData("   ")]
     public void StartingWinContainersUpdate_WithBlankVersion_ThrowsAndStaysIdle(string version)
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
 
         activity.Invoking(a => a.TryStartWinContainers(version, portable: false))
             .Should().Throw<ArgumentException>();
@@ -220,7 +201,7 @@ public sealed class UpgradeActivityTests
     [InlineData("   ")]
     public void StartingWslcUpdate_WithBlankVersion_ThrowsAndStaysIdle(string version)
     {
-        var activity = new UpgradeActivity();
+        var activity = new UpdateActivity();
 
         activity.Invoking(a => a.TryStartWslc(version))
             .Should().Throw<ArgumentException>();
@@ -228,18 +209,37 @@ public sealed class UpgradeActivityTests
         AssertIdle(activity);
     }
 
+    [Fact]
+    public void DefaultOutcome_IsFailedSoAForgottenOutcomeNeverAnnouncesSuccess()
+    {
+        default(UpdateOutcome).Should().Be(UpdateOutcome.Failed);
+        ((int)UpdateOutcome.Failed).Should().Be(0);
+    }
+
     [Theory]
-    [InlineData(UpgradeKind.WinContainers, UpgradeOutcome.Completed, "WinContainers update finished.")]
-    [InlineData(UpgradeKind.WinContainers, UpgradeOutcome.Failed, "WinContainers update failed.")]
-    [InlineData(UpgradeKind.WinContainers, UpgradeOutcome.Cancelled, "Update cancelled.")]
-    [InlineData(UpgradeKind.Wslc, UpgradeOutcome.Completed, "WSLC update finished.")]
-    [InlineData(UpgradeKind.Wslc, UpgradeOutcome.Failed, "WSLC update failed.")]
-    [InlineData(UpgradeKind.Wslc, UpgradeOutcome.Cancelled, "Update cancelled.")]
-    public void FinishedAnnouncement_ShouldDescribeTheTerminalOutcome(
-        UpgradeKind kind,
-        UpgradeOutcome outcome,
+    [InlineData(UpdateKind.WinContainers, UpdateOutcome.Completed, "WinContainers update finished.")]
+    [InlineData(UpdateKind.WinContainers, UpdateOutcome.Failed, "WinContainers update failed.")]
+    [InlineData(UpdateKind.WinContainers, UpdateOutcome.Cancelled, "WinContainers update cancelled.")]
+    [InlineData(UpdateKind.Wslc, UpdateOutcome.Completed, "WSLC update finished.")]
+    [InlineData(UpdateKind.Wslc, UpdateOutcome.Failed, "WSLC update failed.")]
+    [InlineData(UpdateKind.Wslc, UpdateOutcome.Cancelled, "WSLC update cancelled.")]
+    public void OutcomeAnnouncement_ShouldDescribeTheTerminalOutcome(
+        UpdateKind kind,
+        UpdateOutcome outcome,
         string expected)
     {
-        UpgradeActivity.FinishedAnnouncement(kind, outcome).Should().Be(expected);
+        UpdateActivity.OutcomeAnnouncement(kind, outcome).Should().Be(expected);
+    }
+
+    private static void AssertIdle(UpdateActivity activity)
+    {
+        activity.ActiveKind.Should().Be(UpdateKind.None);
+        activity.IsActive.Should().BeFalse();
+        activity.IsIndeterminate.Should().BeFalse();
+        activity.Version.Should().BeNull();
+        activity.IsPortable.Should().BeFalse();
+        activity.Percent.Should().BeNull();
+        activity.StatusText.Should().BeNull();
+        activity.AccessibleName.Should().BeNull();
     }
 }

@@ -35,17 +35,6 @@ public sealed class ImageBuildAppSourceTests
         return source[start..end];
     }
 
-    private static string ExtractXamlElement(string xaml, string xName)
-    {
-        var marker = $"x:Name=\"{xName}\"";
-        var index = xaml.IndexOf(marker, StringComparison.Ordinal);
-        index.Should().BeGreaterThanOrEqualTo(0, $"expected XAML element x:Name='{xName}'");
-        var start = xaml.LastIndexOf('<', index);
-        var end = xaml.IndexOf('>', index);
-        end.Should().BeGreaterThan(index, $"expected XAML element x:Name='{xName}' to close");
-        return xaml[start..(end + 1)];
-    }
-
     [Fact]
     public void ImagesPage_ShouldExposeBuildFromDockerfileToolbarAction()
     {
@@ -203,7 +192,7 @@ public sealed class ImageBuildAppSourceTests
             "TargetBox", "LabelsBox", "NoCacheCheckBox", "PullCheckBox"
         })
         {
-            ExtractXamlElement(xaml, inputName)
+            TestSource.ExtractXamlOpeningTag(xaml, inputName)
                 .Should().Contain("IsEnabled=\"{x:Bind State.CanSubmit, Mode=OneWay}\"");
         }
 
@@ -251,7 +240,7 @@ public sealed class ImageBuildAppSourceTests
     [InlineData("OutputBox", "Build output")]
     public void ImageBuildDialog_ShouldNameEveryInteractiveControl(string control, string accessibleName)
     {
-        var element = ExtractXamlElement(ImageBuildDialogXaml(), control);
+        var element = TestSource.ExtractXamlOpeningTag(ImageBuildDialogXaml(), control);
 
         element.Should().Contain($"AutomationProperties.Name=\"{accessibleName}\"");
     }
@@ -276,21 +265,21 @@ public sealed class ImageBuildAppSourceTests
         var xaml = ImageBuildDialogXaml();
         var code = ImageBuildDialogCode();
 
-        ExtractXamlElement(xaml, "BuildProgressBar").Should().Contain("IsIndeterminate=\"True\"");
-        ExtractXamlElement(xaml, "BuildProgressBar")
+        TestSource.ExtractXamlOpeningTag(xaml, "BuildProgressBar").Should().Contain("IsIndeterminate=\"True\"");
+        TestSource.ExtractXamlOpeningTag(xaml, "BuildProgressBar")
             .Should().Contain("Visibility=\"{x:Bind State.IsBuilding, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}\"");
-        ExtractXamlElement(xaml, "ProgressText")
+        TestSource.ExtractXamlOpeningTag(xaml, "ProgressText")
             .Should().Contain("Visibility=\"{x:Bind State.IsBuilding, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}\"");
         xaml.Should().Contain("InfoBar");
-        ExtractXamlElement(xaml, "StatusBar").Should().Contain("IsClosable=\"False\"");
+        TestSource.ExtractXamlOpeningTag(xaml, "StatusBar").Should().Contain("IsClosable=\"False\"");
         xaml.Should().Contain("ScrollViewer");
         xaml.Should().Contain("MaxHeight=\"240\"");
         xaml.Should().Contain("MaxHeight=\"620\"");
         xaml.Should().Contain("VerticalScrollBarVisibility=\"Auto\"");
-        ExtractXamlElement(xaml, "OutputScroll")
+        TestSource.ExtractXamlOpeningTag(xaml, "OutputScroll")
             .Should().Contain("Visibility=\"{x:Bind State.HasOutput, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}\"");
-        ExtractXamlElement(xaml, "OutputBox").Should().Contain("IsReadOnly=\"True\"");
-        ExtractXamlElement(xaml, "OutputBox").Should().Contain("FontFamily=\"Consolas\"");
+        TestSource.ExtractXamlOpeningTag(xaml, "OutputBox").Should().Contain("IsReadOnly=\"True\"");
+        TestSource.ExtractXamlOpeningTag(xaml, "OutputBox").Should().Contain("FontFamily=\"Consolas\"");
 
         code.Should().Contain("args.Cancel = true;");
         code.Should().Contain("args.Cancel = State.IsBuilding;");
@@ -409,7 +398,7 @@ public sealed class ImageBuildAppSourceTests
         state.Should().NotContain("LocalSettings");
         state.Should().NotContain("_buildArguments");
         state.Should().NotContain("BuildArguments { get");
-        ExtractXamlElement(xaml, "BuildArgumentsBox").Should().NotContain("Text=\"{x:Bind");
+        TestSource.ExtractXamlOpeningTag(xaml, "BuildArgumentsBox").Should().NotContain("Text=\"{x:Bind");
     }
 
     [Fact]
@@ -431,9 +420,9 @@ public sealed class ImageBuildAppSourceTests
             source.Should().NotContain("SolidColorBrush");
         }
 
-        ExtractXamlElement(xaml, "BuildArgumentsHintText")
+        TestSource.ExtractXamlOpeningTag(xaml, "BuildArgumentsHintText")
             .Should().Contain("Style=\"{StaticResource SecondaryTextBlockStyle}\"");
-        ExtractXamlElement(xaml, "ProgressText")
+        TestSource.ExtractXamlOpeningTag(xaml, "ProgressText")
             .Should().Contain("Style=\"{StaticResource SecondaryTextBlockStyle}\"");
         ImagesPageXaml().Should().NotContain("SecondaryTextBlockStyle");
     }
@@ -508,7 +497,7 @@ public sealed class ImageBuildAppSourceTests
     {
         var xaml = ImageBuildDialogXaml();
         var code = ImageBuildDialogCode();
-        var cancelButton = ExtractXamlElement(xaml, "CancelButton");
+        var cancelButton = TestSource.ExtractXamlOpeningTag(xaml, "CancelButton");
 
         cancelButton.Should().Contain("Content=\"Cancel\"");
         cancelButton.Should().Contain("AutomationProperties.Name=\"Cancel build\"");

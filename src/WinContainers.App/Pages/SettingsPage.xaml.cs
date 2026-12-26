@@ -61,8 +61,8 @@ public sealed partial class SettingsPage : Page
 
     private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
     {
-        _viewModel.UpgradeStateChanged -= SettingsPage_UpgradeStateChanged;
-        _viewModel.UpgradeStateChanged += SettingsPage_UpgradeStateChanged;
+        _viewModel.UpdateStateChanged -= SettingsPage_UpdateStateChanged;
+        _viewModel.UpdateStateChanged += SettingsPage_UpdateStateChanged;
         UpdateUpdatesDisplay();
         _isLoading = true;
         try
@@ -113,10 +113,10 @@ public sealed partial class SettingsPage : Page
 
     private void SettingsPage_Unloaded(object sender, RoutedEventArgs e)
     {
-        _viewModel.UpgradeStateChanged -= SettingsPage_UpgradeStateChanged;
+        _viewModel.UpdateStateChanged -= SettingsPage_UpdateStateChanged;
     }
 
-    private void SettingsPage_UpgradeStateChanged(object? sender, EventArgs e)
+    private void SettingsPage_UpdateStateChanged(object? sender, EventArgs e)
     {
         if (!IsLoaded)
         {
@@ -139,26 +139,24 @@ public sealed partial class SettingsPage : Page
 
     private void UpdateUpdatesDisplay()
     {
-        var state = _viewModel.UpgradeState;
+        var display = UpdateSettingsDisplay.FromSnapshot(_viewModel.UpdateState);
 
-        AppUpdateStatusText.Text = state.AppUpdateStatus;
-        AppUpdateProgressBar.IsIndeterminate = false;
-        AppUpdateProgressBar.Value = state.IsWinContainersUpgradeActive
-            ? state.UpgradePercent ?? 0
-            : 0;
-        AppUpdateProgressBar.Visibility = state.IsWinContainersUpgradeActive
+        AppUpdateStatusText.Text = display.AppUpdateStatus;
+        AppUpdateProgressBar.IsIndeterminate = display.IsAppProgressIndeterminate;
+        AppUpdateProgressBar.Value = display.AppProgressValue;
+        AppUpdateProgressBar.Visibility = display.IsAppProgressVisible
             ? Visibility.Visible
             : Visibility.Collapsed;
-        CheckAppUpdateButton.IsEnabled = !state.IsCheckingAppUpdate && !state.IsUpgradeActive;
-        InstallAppUpdateButton.IsEnabled = state.AppUpdateAvailable && !state.IsCheckingAppUpdate && !state.IsUpgradeActive;
-        DeferAppUpdateButton.IsEnabled = state.AppUpdateAvailable && !state.IsCheckingAppUpdate && !state.IsUpgradeActive;
-        WslcUpdateStatusText.Text = state.WslcUpdateStatus;
-        WslcUpdateProgressBar.IsIndeterminate = true;
-        WslcUpdateProgressBar.Visibility = state.IsWslcUpgradeActive
+        CheckAppUpdateButton.IsEnabled = display.IsCheckAppUpdateEnabled;
+        InstallAppUpdateButton.IsEnabled = display.IsInstallAppUpdateEnabled;
+        DeferAppUpdateButton.IsEnabled = display.IsDeferAppUpdateEnabled;
+        WslcUpdateStatusText.Text = display.WslcUpdateStatus;
+        WslcUpdateProgressBar.IsIndeterminate = display.IsWslcProgressIndeterminate;
+        WslcUpdateProgressBar.Visibility = display.IsWslcProgressVisible
             ? Visibility.Visible
             : Visibility.Collapsed;
-        UpdateWslcButton.IsEnabled = state.WslcUpdateAvailable && !state.IsCheckingWslcUpdate && !state.IsUpgradeActive;
-        CheckWslcUpdateButton.IsEnabled = !state.IsCheckingWslcUpdate && !state.IsUpgradeActive;
+        CheckWslcUpdateButton.IsEnabled = display.IsCheckWslcUpdateEnabled;
+        UpdateWslcButton.IsEnabled = display.IsUpdateWslcEnabled;
     }
 
     private void UpdateStorageDisplay()
@@ -175,6 +173,7 @@ public sealed partial class SettingsPage : Page
     {
         RefreshStorageButton.IsEnabled = false;
         await _viewModel.RefreshStorageAsync();
+        if (!IsLoaded) return;
         UpdateStorageDisplay();
     }
 
@@ -186,6 +185,7 @@ public sealed partial class SettingsPage : Page
         StorageFreeWarnBox.Value = _viewModel.StorageWarnFreeSpaceGb;
         StorageStoreWarnBox.Value = _viewModel.StorageWarnStoreSizeGb;
         await _viewModel.RefreshStorageAsync();
+        if (!IsLoaded) return;
         UpdateStorageDisplay();
     }
 
@@ -260,18 +260,21 @@ public sealed partial class SettingsPage : Page
     {
         CheckWslcUpdateButton.IsEnabled = false;
         await _viewModel.CheckWslcUpdateAsync();
+        if (!IsLoaded) return;
         UpdateStatusDisplay();
     }
 
     private async void CheckAppUpdateButton_Click(object sender, RoutedEventArgs e)
     {
         await _viewModel.CheckAppUpdateAsync();
+        if (!IsLoaded) return;
         UpdateStatusDisplay();
     }
 
     private async void InstallAppUpdateButton_Click(object sender, RoutedEventArgs e)
     {
         await _viewModel.InstallAppUpdateAsync();
+        if (!IsLoaded) return;
         UpdateStatusDisplay();
     }
 
@@ -306,9 +309,11 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
+        if (!IsLoaded) return;
         CheckWslcUpdateButton.IsEnabled = false;
         UpdateWslcButton.IsEnabled = false;
         await _viewModel.UpdateWslcAsync();
+        if (!IsLoaded) return;
         UpdateStatusDisplay();
     }
 
