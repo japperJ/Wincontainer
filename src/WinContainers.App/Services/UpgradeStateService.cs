@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Dispatching;
 using Velopack;
 using WinContainers.Core;
@@ -8,26 +9,44 @@ namespace WinContainers_App.Services;
 /// App-wide owner of upgrade state: the single in-flight WinContainers or WSLC upgrade
 /// plus both Settings update sections' availability and status. It outlives transient
 /// Settings view models so navigating away and back preserves check results, deferred
-/// state, live progress, and failures. All notifications are raised on the UI thread.
+/// state, live progress, and failures. State is published through one immutable
+/// <see cref="Current"/> snapshot and notifications are marshaled onto the UI dispatcher.
 /// </summary>
 public sealed class UpgradeStateService
 {
     public const string DefaultAppUpdateStatus = "Use Check for updates to look for a newer WinContainers release.";
     public const string DefaultWslcUpdateStatus = "Use Check for updates to look for a newer WSLC release.";
 
+    private sealed record UpdateSectionState<TPending>(
+        bool IsChecking,
+        bool IsAvailable,
+        string Status,
+        TPending? Pending)
+        where TPending : class;
+
     private readonly object _gate = new();
     private readonly UpgradeActivity _activity = new();
-    private readonly DispatcherQueue? _dispatcher = DispatcherQueue.GetForCurrentThread() ?? App.DispatcherQueue;
+    private readonly DispatcherQueue? _dispatcher;
+    private UpdateSectionState<UpdateInfo> _appSection = new(false, false, DefaultAppUpdateStatus, null);
+    private UpdateSectionState<WslcUpdateInfo> _wslcSection = new(false, false, DefaultWslcUpdateStatus, null);
+    private UpgradeStateSnapshot _current;
 
-    private bool _isCheckingAppUpdate;
-    private bool _appUpdateAvailable;
-    private string _appUpdateStatus = DefaultAppUpdateStatus;
-    private UpdateInfo? _availableAppUpdate;
+    /// <summary>
+    /// Creates the singleton state owner. The UI dispatcher is captured from the
+    /// constructing thread and can still be resolved from <see cref="App.DispatcherQueue"/>
+    /// once the app assigns it.
+    /// </summary>
+    public UpgradeStateService()
+        : this(dispatcherQueue: null)
+    {
+    }
 
-    private bool _isCheckingWslcUpdate;
-    private bool _wslcUpdateAvailable;
-    private string _wslcUpdateStatus = DefaultWslcUpdateStatus;
-    private WslcUpdateInfo? _availableWslcUpdate;
+    /// <summary>Creates the state owner against an explicit UI dispatcher.</summary>
+    public UpgradeStateService(DispatcherQueue? dispatcherQueue)
+    {
+        _dispatcher = dispatcherQueue ?? DispatcherQueue.GetForCurrentThread();
+        _current = BuildSnapshotLocked();
+    }
 
     /// <summary>Raised on the UI thread whenever upgrade state changes.</summary>
     public event EventHandler? StateChanged;
@@ -38,315 +57,115 @@ public sealed class UpgradeStateService
     /// </summary>
     public event EventHandler<string>? AnnouncementRequested;
 
-    public bool IsCheckingAppUpdate
+    /// <summary>
+    /// One coherent snapshot of the active upgrade and both update sections. Read this
+    /// once per UI update instead of querying individual properties.
+    /// </summary>
+    public UpgradeStateSnapshot Current
     {
         get
         {
             lock (_gate)
             {
-                return _isCheckingAppUpdate;
-            }
-        }
-        internal set
-        {
-            lock (_gate)
-            {
-                if (_isCheckingAppUpdate == value)
-                {
-                    return;
-                }
-
-                _isCheckingAppUpdate = value;
-            }
-
-            RaiseStateChanged();
-        }
-    }
-
-    public bool AppUpdateAvailable
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _appUpdateAvailable;
-            }
-        }
-        internal set
-        {
-            lock (_gate)
-            {
-                if (_appUpdateAvailable == value)
-                {
-                    return;
-                }
-
-                _appUpdateAvailable = value;
-            }
-
-            RaiseStateChanged();
-        }
-    }
-
-    public string AppUpdateStatus
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _appUpdateStatus;
-            }
-        }
-        internal set
-        {
-            lock (_gate)
-            {
-                if (string.Equals(_appUpdateStatus, value, StringComparison.Ordinal))
-                {
-                    return;
-                }
-
-                _appUpdateStatus = value;
-            }
-
-            RaiseStateChanged();
-        }
-    }
-
-    public UpdateInfo? AvailableAppUpdate
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _availableAppUpdate;
-            }
-        }
-        internal set
-        {
-            lock (_gate)
-            {
-                if (ReferenceEquals(_availableAppUpdate, value))
-                {
-                    return;
-                }
-
-                _availableAppUpdate = value;
-            }
-
-            RaiseStateChanged();
-        }
-    }
-
-    public bool IsCheckingWslcUpdate
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _isCheckingWslcUpdate;
-            }
-        }
-        internal set
-        {
-            lock (_gate)
-            {
-                if (_isCheckingWslcUpdate == value)
-                {
-                    return;
-                }
-
-                _isCheckingWslcUpdate = value;
-            }
-
-            RaiseStateChanged();
-        }
-    }
-
-    public bool WslcUpdateAvailable
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _wslcUpdateAvailable;
-            }
-        }
-        internal set
-        {
-            lock (_gate)
-            {
-                if (_wslcUpdateAvailable == value)
-                {
-                    return;
-                }
-
-                _wslcUpdateAvailable = value;
-            }
-
-            RaiseStateChanged();
-        }
-    }
-
-    public string WslcUpdateStatus
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _wslcUpdateStatus;
-            }
-        }
-        internal set
-        {
-            lock (_gate)
-            {
-                if (string.Equals(_wslcUpdateStatus, value, StringComparison.Ordinal))
-                {
-                    return;
-                }
-
-                _wslcUpdateStatus = value;
-            }
-
-            RaiseStateChanged();
-        }
-    }
-
-    public WslcUpdateInfo? AvailableWslcUpdate
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _availableWslcUpdate;
-            }
-        }
-        internal set
-        {
-            lock (_gate)
-            {
-                if (ReferenceEquals(_availableWslcUpdate, value))
-                {
-                    return;
-                }
-
-                _availableWslcUpdate = value;
-            }
-
-            RaiseStateChanged();
-        }
-    }
-
-    public bool IsUpgradeActive
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _activity.IsActive;
+                return _current;
             }
         }
     }
 
-    public UpgradeKind ActiveUpgradeKind
+    internal bool IsCheckingAppUpdate
     {
         get
         {
             lock (_gate)
             {
-                return _activity.ActiveKind;
+                return _appSection.IsChecking;
             }
         }
+        set => UpdateSection(ref _appSection, section => section with { IsChecking = value });
     }
 
-    public string? ActiveUpgradeVersion
+    internal bool AppUpdateAvailable
     {
         get
         {
             lock (_gate)
             {
-                return _activity.Version;
+                return _appSection.IsAvailable;
             }
         }
+        set => UpdateSection(ref _appSection, section => section with { IsAvailable = value });
     }
 
-    public bool IsActiveUpgradePortable
+    internal string AppUpdateStatus
     {
         get
         {
             lock (_gate)
             {
-                return _activity.IsPortable;
+                return _appSection.Status;
             }
         }
+        set => UpdateSection(ref _appSection, section => section with { Status = value });
     }
 
-    public int? UpgradePercent
+    internal UpdateInfo? AvailableAppUpdate
     {
         get
         {
             lock (_gate)
             {
-                return _activity.Percent;
+                return _appSection.Pending;
             }
         }
+        set => UpdateSection(ref _appSection, section => section with { Pending = value });
     }
 
-    public bool IsUpgradeIndeterminate
+    internal bool IsCheckingWslcUpdate
     {
         get
         {
             lock (_gate)
             {
-                return _activity.IsIndeterminate;
+                return _wslcSection.IsChecking;
             }
         }
+        set => UpdateSection(ref _wslcSection, section => section with { IsChecking = value });
     }
 
-    public string? UpgradeStatusText
+    internal bool WslcUpdateAvailable
     {
         get
         {
             lock (_gate)
             {
-                return _activity.StatusText;
+                return _wslcSection.IsAvailable;
             }
         }
+        set => UpdateSection(ref _wslcSection, section => section with { IsAvailable = value });
     }
 
-    public string? UpgradeTooltip
+    internal string WslcUpdateStatus
     {
         get
         {
             lock (_gate)
             {
-                return _activity.Tooltip;
+                return _wslcSection.Status;
             }
         }
+        set => UpdateSection(ref _wslcSection, section => section with { Status = value });
     }
 
-    public string? UpgradeAccessibleName
+    internal WslcUpdateInfo? AvailableWslcUpdate
     {
         get
         {
             lock (_gate)
             {
-                return _activity.AccessibleName;
+                return _wslcSection.Pending;
             }
         }
-    }
-
-    /// <summary>True while either upgrade is active or either section is checking for updates.</summary>
-    public bool IsBusy
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _activity.IsActive || _isCheckingAppUpdate || _isCheckingWslcUpdate;
-            }
-        }
+        set => UpdateSection(ref _wslcSection, section => section with { Pending = value });
     }
 
     public bool TryStartWinContainersUpgrade(string version, bool portable)
@@ -359,20 +178,17 @@ public sealed class UpgradeStateService
                 return false;
             }
 
-            _appUpdateStatus = _activity.StatusText ?? _appUpdateStatus;
+            _appSection = _appSection with { Status = _activity.StatusText ?? _appSection.Status };
             announcement = _activity.StatusText;
+            PublishSnapshotLocked();
         }
 
         RaiseStateChanged();
-        if (announcement is not null)
-        {
-            RaiseAnnouncement(announcement);
-        }
-
+        RaiseAnnouncement(announcement);
         return true;
     }
 
-    public bool ReportWinContainersUpgradeProgress(int percent)
+    public void ReportWinContainersUpgradeProgress(int percent)
     {
         var changed = false;
         lock (_gate)
@@ -380,13 +196,14 @@ public sealed class UpgradeStateService
             var previousPercent = _activity.Percent;
             if (!_activity.UpdatePercent(percent))
             {
-                return false;
+                return;
             }
 
             if (_activity.Percent != previousPercent)
             {
-                _appUpdateStatus = _activity.StatusText ?? _appUpdateStatus;
+                _appSection = _appSection with { Status = _activity.StatusText ?? _appSection.Status };
                 changed = true;
+                PublishSnapshotLocked();
             }
         }
 
@@ -394,8 +211,6 @@ public sealed class UpgradeStateService
         {
             RaiseStateChanged();
         }
-
-        return true;
     }
 
     public bool TryStartWslcUpgrade(string version)
@@ -408,81 +223,118 @@ public sealed class UpgradeStateService
                 return false;
             }
 
-            _wslcUpdateStatus = _activity.StatusText ?? _wslcUpdateStatus;
+            _wslcSection = _wslcSection with { Status = _activity.StatusText ?? _wslcSection.Status };
             announcement = _activity.StatusText;
+            PublishSnapshotLocked();
         }
 
         RaiseStateChanged();
-        if (announcement is not null)
-        {
-            RaiseAnnouncement(announcement);
-        }
-
+        RaiseAnnouncement(announcement);
         return true;
     }
 
-    public void ClearUpgradeActivity()
+    public void ClearUpgradeActivity(UpgradeOutcome outcome)
     {
         var wasActive = false;
         string? announcement = null;
         lock (_gate)
         {
-            wasActive = _activity.IsActive;
-            var activeKind = _activity.ActiveKind;
-            _activity.Clear();
-            if (wasActive)
+            if (_activity.IsActive)
             {
-                announcement = activeKind == UpgradeKind.Wslc
-                    ? _wslcUpdateStatus
-                    : _appUpdateStatus;
-                if (string.IsNullOrWhiteSpace(announcement)
-                    || announcement.StartsWith("Downloading ", StringComparison.Ordinal))
-                {
-                    announcement = activeKind == UpgradeKind.Wslc
-                        ? "WSLC update finished."
-                        : "WinContainers update finished.";
-                }
+                wasActive = true;
+                var kind = _activity.ActiveKind;
+                var terminalStatus = kind == UpgradeKind.Wslc ? _wslcSection.Status : _appSection.Status;
+                announcement = string.IsNullOrWhiteSpace(terminalStatus)
+                    || string.Equals(terminalStatus, _activity.StatusText, StringComparison.Ordinal)
+                        ? UpgradeActivity.FinishedAnnouncement(kind, outcome)
+                        : terminalStatus;
+
+                _activity.Clear();
+                PublishSnapshotLocked();
             }
         }
 
         if (wasActive)
         {
             RaiseStateChanged();
-            RaiseAnnouncement(announcement!);
+            RaiseAnnouncement(announcement);
         }
     }
+
+    private void UpdateSection<T>(ref T field, Func<T, T> mutate)
+    {
+        lock (_gate)
+        {
+            var updated = mutate(field);
+            if (EqualityComparer<T>.Default.Equals(field, updated))
+            {
+                return;
+            }
+
+            field = updated;
+            PublishSnapshotLocked();
+        }
+
+        RaiseStateChanged();
+    }
+
+    private void PublishSnapshotLocked()
+    {
+        _current = BuildSnapshotLocked();
+    }
+
+    private UpgradeStateSnapshot BuildSnapshotLocked() => new(
+        _activity.ActiveKind,
+        _activity.Percent,
+        _activity.StatusText,
+        _activity.Tooltip,
+        _activity.AccessibleName,
+        _appSection.IsChecking,
+        _appSection.IsAvailable,
+        _appSection.Status,
+        _appSection.Pending,
+        _wslcSection.IsChecking,
+        _wslcSection.IsAvailable,
+        _wslcSection.Status,
+        _wslcSection.Pending);
 
     private void RaiseStateChanged()
     {
-        if (StateChanged is null)
-        {
-            return;
-        }
-
-        var dispatcher = _dispatcher;
-        if (dispatcher is null || dispatcher.HasThreadAccess)
-        {
-            StateChanged?.Invoke(this, EventArgs.Empty);
-            return;
-        }
-
-        dispatcher.TryEnqueue(() => StateChanged?.Invoke(this, EventArgs.Empty));
+        RunOnUiThread(() => StateChanged?.Invoke(this, EventArgs.Empty));
     }
 
-    private void RaiseAnnouncement(string message)
+    private void RaiseAnnouncement(string? message)
     {
-        if (string.IsNullOrWhiteSpace(message) || AnnouncementRequested is null)
+        if (string.IsNullOrWhiteSpace(message))
         {
             return;
         }
 
-        var dispatcher = _dispatcher;
-        if (dispatcher is null || dispatcher.HasThreadAccess)
+        RunOnUiThread(() => AnnouncementRequested?.Invoke(this, message));
+    }
+
+    private DispatcherQueue? ResolveDispatcher() => _dispatcher ?? App.DispatcherQueue;
+
+    private void RunOnUiThread(Action action)
+    {
+        var dispatcher = ResolveDispatcher();
+        if (dispatcher is null)
         {
-            AnnouncementRequested?.Invoke(this, message);
+            // No dispatcher exists (for example a headless host), so there is no UI
+            // thread to marshal to and the notification is delivered inline.
+            action();
             return;
         }
 
-        dispatcher.TryEnqueue(() => AnnouncementRequested?.Invoke(this, message));
+        if (dispatcher.HasThreadAccess)
+        {
+            action();
+            return;
+        }
+
+        if (!dispatcher.TryEnqueue(() => action()))
+        {
+            Debug.WriteLine("[UpgradeStateService] UI dispatcher is shutting down; notification dropped.");
+        }
     }
 }

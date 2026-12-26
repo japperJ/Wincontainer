@@ -22,7 +22,7 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 - **Template Catalog** — browse and search **137 first-party templates across 16 categories**, load Compose-backed templates into the Create Container preview, and install validated templates through preview, explicit approval, readiness checks, and non-secret provenance.
 - **Built-in MCP server** — connect Copilot, Cursor, Claude, and other MCP clients to containers, images, volumes, networks, templates, and saved Compose Projects with human approval for mutations.
 - **Optional AI assistant** — manage containers in natural language with OpenAI-compatible endpoints or local Ollama; Compose deployments go through the same reviewed and expressly approved path.
-- **Onboarding & updates** — detect WSL2, virtualization, and WSLC prerequisites; install or update WSLC; check Stable or Beta app updates; run portable or install with the Windows setup executable.
+- **Onboarding & updates** — detect WSL2, virtualization, and WSLC prerequisites; install or update WSLC; check Stable or Beta app updates; run portable or install with the Windows setup executable. Active downloads show a title-bar indicator and inline progress in Settings.
 
 ## Screenshots
 
@@ -80,8 +80,16 @@ Everything below is available in the WinUI app alongside the REST, MCP, and AI s
 | **Stacks (Compose Projects)** | Import from pasted YAML or a file path, edit profiles, inspect the value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup. |
 | **Volumes and Networks** | List, create, inspect, and remove resources through the same typed runtime path. |
 | **Terminal** | Open interactive command execution in a running container and use command templates. |
-| **Settings** | Configure API port and bearer token, remote API access, MCP server/logging/confirmation toggles, AI provider, and template sources (HTTP(S) URLs or local folders); view **WSLC Storage** usage/free-space warnings; manage app and WSLC update channels. |
+| **Settings** | Configure API port and bearer token, remote API access, MCP server/logging/confirmation toggles, AI provider, and template sources (HTTP(S) URLs or local folders); view **WSLC Storage** usage/free-space warnings; manage app and WSLC update channels and follow active upgrades with inline progress bars and live status. |
 | **Tray and windows** | The tray icon provides **Open WinContainers** and **Exit**. Detached Log Windows have their own taskbar entry; while any Log Window is open, closing the main window hides it instead of exiting. |
+
+### Update download indicator and progress
+
+WinContainers shows update downloads in two places from one shared state:
+
+- **Title-bar indicator** — appears on the right side of the title bar, left of the system caption buttons, only while an upgrade is actively downloading or installing. A WinContainers self-update shows a download glyph, a determinate progress ring, and the percent complete; a WSLC update shows the download glyph with an indeterminate spinning ring and no number. The indicator is collapsed when idle, stays visible on every page, and hides when the upgrade completes, fails, or is cancelled. Hovering shows the same status text as the Settings update card. Clicking or keyboard-activating the indicator selects **Settings** and scrolls the update card into view.
+- **Settings inline progress** — the WinContainers Updates card shows a determinate progress bar with live status text, and the WSLC Updates card shows an indeterminate progress bar with the existing downloading status while the elevated download, verification, and install run. Update state lives outside the transient Settings page, so navigating away and returning keeps live progress or the final status.
+- **Single active upgrade** — only one upgrade runs at a time. While either upgrade is active, the action buttons in both the WinContainers and WSLC update sections are disabled; unrelated Settings controls remain usable. There is no cancel control, closing the window mid-download behaves as before, and failures remain in Settings and the Output pane. The title-bar indicator has no error or success state, and screen-reader announcements are limited to upgrade start, finish, failure, and cancellation rather than percent ticks.
 
 ## Security and trust model
 

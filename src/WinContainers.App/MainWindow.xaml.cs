@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private const double DefaultAiPanelWidth = 380;
     private const double MinAiPanelWidth = 220;
     private const double MaxAiPanelWidth = 900;
+    private const string IdleIndicatorAutomationName = "Update download indicator";
 
     private bool _isDraggingAiPanel;
     private double _dragStartPointerX;
@@ -59,7 +60,7 @@ public sealed partial class MainWindow : Window
     private nint _mainHwnd;
     private InputNonClientPointerSource? _nonClientPointerSource;
     private XamlRoot? _titleBarXamlRoot;
-    private bool _suppressSettingsSelectionNavigation;
+    private RectInt32? _upgradePassthroughRect;
 
     public MainWindow()
     {
@@ -99,6 +100,7 @@ public sealed partial class MainWindow : Window
 
         _upgradeState.StateChanged += OnUpgradeStateChanged;
         _upgradeState.AnnouncementRequested += OnUpgradeAnnouncement;
+        Closed += OnMainWindowClosed;
         UpdateUpgradeIndicator();
 
         _output.OutputWritten += OnOutputWritten;
@@ -157,30 +159,46 @@ public sealed partial class MainWindow : Window
 
     private void OnUpgradeAnnouncement(object? sender, string message)
     {
+        // Clear first so repeating the same outcome text still re-triggers the live region.
+        UpgradeAnnouncementText.Text = string.Empty;
         UpgradeAnnouncementText.Text = message;
+    }
+
+    private void OnMainWindowClosed(object sender, WindowEventArgs args)
+    {
+        _upgradeState.StateChanged -= OnUpgradeStateChanged;
+        _upgradeState.AnnouncementRequested -= OnUpgradeAnnouncement;
+        _settingsService.SettingsSaved -= OnSettingsSaved;
+        _output.OutputWritten -= OnOutputWritten;
+        _output.OutputCleared -= OnOutputCleared;
+
+        if (_titleBarXamlRoot is not null)
+        {
+            _titleBarXamlRoot.Changed -= TitleBar_XamlRoot_Changed;
+            _titleBarXamlRoot = null;
+        }
     }
 
     private void UpdateUpgradeIndicator()
     {
-        var isActive = _upgradeState.IsUpgradeActive;
+        var state = _upgradeState.Current;
+        var isActive = state.IsUpgradeActive;
         var wasVisible = UpgradeIndicatorButton.Visibility == Visibility.Visible;
         UpgradeIndicatorButton.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
         var visibilityChanged = wasVisible != isActive;
 
         if (isActive)
         {
-            var isIndeterminate = _upgradeState.IsUpgradeIndeterminate;
-            var percent = _upgradeState.UpgradePercent ?? 0;
-            var tooltip = _upgradeState.UpgradeTooltip ?? _upgradeState.UpgradeStatusText;
-            var accessibleName = _upgradeState.UpgradeAccessibleName ?? _upgradeState.UpgradeStatusText;
+            var isIndeterminate = state.IsUpgradeIndeterminate;
+            var percent = state.UpgradePercent ?? 0;
 
             UpgradeIndicatorProgressRing.IsActive = true;
             UpgradeIndicatorProgressRing.IsIndeterminate = isIndeterminate;
             UpgradeIndicatorProgressRing.Value = percent;
             UpgradeIndicatorPercentText.Text = isIndeterminate ? string.Empty : $"{percent}%";
             UpgradeIndicatorPercentText.Visibility = isIndeterminate ? Visibility.Collapsed : Visibility.Visible;
-            ToolTipService.SetToolTip(UpgradeIndicatorButton, tooltip);
-            AutomationProperties.SetName(UpgradeIndicatorButton, accessibleName ?? "Update download in progress");
+            ToolTipService.SetToolTip(UpgradeIndicatorButton, state.UpgradeTooltip);
+            AutomationProperties.SetName(UpgradeIndicatorButton, state.UpgradeAccessibleName);
         }
         else
         {
@@ -190,10 +208,9 @@ public sealed partial class MainWindow : Window
             UpgradeIndicatorPercentText.Text = string.Empty;
             UpgradeIndicatorPercentText.Visibility = Visibility.Collapsed;
             ToolTipService.SetToolTip(UpgradeIndicatorButton, null);
-            AutomationProperties.SetName(UpgradeIndicatorButton, "Update download indicator");
+            AutomationProperties.SetName(UpgradeIndicatorButton, IdleIndicatorAutomationName);
         }
 
-        UpdateTitleBarLayout();
         if (visibilityChanged)
         {
             UpdateUpgradePassthroughRegions();
@@ -259,32 +276,79 @@ public sealed partial class MainWindow : Window
         }
 
         _nonClientPointerSource ??= InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+
+        var nextRect = ComputeUpgradePassthroughRect();
+        if (Nullable.Equals(nextRect, _upgradePassthroughRect))
+        {
+            return;
+        }
+
+        // Preserve any passthrough regions owned by other title-bar elements and
+        // replace only the rect this indicator previously registered.
+        var regions = new List<RectInt32>();
+        var existing = _nonClientPointerSource.GetRegionRects(NonClientRegionKind.Passthrough);
+        if (existing is not null)
+        {
+            foreach (var existingRect in existing)
+            {
+                if (_upgradePassthroughRect is { } previous && SameRect(existingRect, previous))
+                {
+                    continue;
+                }
+
+                regions.Add(existingRect);
+            }
+        }
+
+        if (nextRect is { } current)
+        {
+            regions.Add(current);
+        }
+
+        _upgradePassthroughRect = nextRect;
+
+        if (regions.Count == 0)
+        {
+            _nonClientPointerSource.ClearRegionRects(NonClientRegionKind.Passthrough);
+        }
+        else
+        {
+            _nonClientPointerSource.SetRegionRects(NonClientRegionKind.Passthrough, regions.ToArray());
+        }
+    }
+
+    private RectInt32? ComputeUpgradePassthroughRect()
+    {
         if (UpgradeIndicatorButton.Visibility != Visibility.Visible
             || UpgradeIndicatorButton.XamlRoot is not { } xamlRoot
             || UpgradeIndicatorButton.ActualWidth <= 0
             || UpgradeIndicatorButton.ActualHeight <= 0)
         {
-            _nonClientPointerSource.ClearRegionRects(NonClientRegionKind.Passthrough);
-            return;
+            return null;
         }
 
         var scale = xamlRoot.RasterizationScale;
         if (!double.IsFinite(scale) || scale <= 0)
         {
-            return;
+            return null;
         }
 
         var bounds = UpgradeIndicatorButton.TransformToVisual(null).TransformBounds(
             new Rect(0, 0, UpgradeIndicatorButton.ActualWidth, UpgradeIndicatorButton.ActualHeight));
-        var rect = new RectInt32
+        return new RectInt32
         {
             X = (int)Math.Round(bounds.X * scale),
             Y = (int)Math.Round(bounds.Y * scale),
             Width = (int)Math.Round(bounds.Width * scale),
             Height = (int)Math.Round(bounds.Height * scale),
         };
-        _nonClientPointerSource.SetRegionRects(NonClientRegionKind.Passthrough, new[] { rect });
     }
+
+    private static bool SameRect(RectInt32 left, RectInt32 right) =>
+        left.X == right.X
+        && left.Y == right.Y
+        && left.Width == right.Width
+        && left.Height == right.Height;
 
     private void UpgradeIndicatorButton_Click(object sender, RoutedEventArgs e)
     {
@@ -293,24 +357,16 @@ public sealed partial class MainWindow : Window
 
     private void OpenUpdateSettings()
     {
-        var alreadyOnSettings = RootFrame.Content is SettingsPage;
-        _suppressSettingsSelectionNavigation = true;
-        try
+        RootNavigation.Visibility = Visibility.Visible;
+        if (RootFrame.Content is SettingsPage settingsPage)
         {
             RootNavigation.SelectedItem = RootNavigation.SettingsItem;
-
-            if (alreadyOnSettings && RootFrame.Content is SettingsPage settingsPage)
-            {
-                settingsPage.ScrollToUpdates();
-                return;
-            }
-
-            NavigateToPage(typeof(SettingsPage), SettingsPage.ScrollToUpdatesParameter);
+            settingsPage.ScrollToUpdates();
+            return;
         }
-        finally
-        {
-            _suppressSettingsSelectionNavigation = false;
-        }
+
+        NavigateToPage(typeof(SettingsPage), SettingsPage.ScrollToUpdatesParameter);
+        RootNavigation.SelectedItem = RootNavigation.SettingsItem;
     }
 
     private void ShowAdministratorSessionNoticeIfNeeded()
@@ -530,11 +586,6 @@ public sealed partial class MainWindow : Window
 
     private void RootNavigation_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (_suppressSettingsSelectionNavigation)
-        {
-            return;
-        }
-
         if (args.IsSettingsSelected)
         {
             if (RootFrame.Content is SettingsPage)

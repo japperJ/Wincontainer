@@ -8,6 +8,14 @@ public enum UpgradeKind
     Wslc,
 }
 
+/// <summary>How the active upgrade ended when its activity clears.</summary>
+public enum UpgradeOutcome
+{
+    Completed,
+    Failed,
+    Cancelled,
+}
+
 /// <summary>
 /// Pure state for the single in-flight WinContainers or WSLC upgrade, including the
 /// user-visible wording derived from that state. UI-free so the single-flight rules
@@ -17,6 +25,8 @@ public sealed class UpgradeActivity
 {
     /// <summary>Screen-reader hint appended to the accessible name while an upgrade is active.</summary>
     public const string ActivateToOpenUpdateSettingsHint = "Activate to open update settings.";
+
+    private readonly record struct Presentation(string StatusText, string AccessibleName);
 
     /// <summary>The kind of the active upgrade, or <see cref="UpgradeKind.None"/> when idle.</summary>
     public UpgradeKind ActiveKind { get; private set; } = UpgradeKind.None;
@@ -36,36 +46,49 @@ public sealed class UpgradeActivity
     /// <summary>True when an active upgrade has no determinate percentage (the WSLC update).</summary>
     public bool IsIndeterminate => IsActive && Percent is null;
 
-    /// <summary>Settings status line text, or null when idle.</summary>
-    public string? StatusText => ActiveKind switch
+    private Presentation? CurrentPresentation => ActiveKind switch
     {
-        UpgradeKind.WinContainers when IsPortable =>
+        UpgradeKind.WinContainers when IsPortable => new Presentation(
             $"Downloading the portable update - {Percent}%. Close WinContainers and replace the portable folder when prompted.",
-        UpgradeKind.WinContainers => $"Downloading WinContainers {Version} - {Percent}%",
-        UpgradeKind.Wslc => $"Downloading WSLC {Version}...",
+            $"Downloading the portable update, {Percent} percent. Close WinContainers and replace the portable folder when prompted. {ActivateToOpenUpdateSettingsHint}"),
+        UpgradeKind.WinContainers => new Presentation(
+            $"Downloading WinContainers {Version} - {Percent}%",
+            $"Downloading WinContainers {Version}, {Percent} percent. {ActivateToOpenUpdateSettingsHint}"),
+        UpgradeKind.Wslc => new Presentation(
+            $"Downloading WSLC {Version}...",
+            $"Downloading WSLC {Version}... {ActivateToOpenUpdateSettingsHint}"),
         _ => null,
     };
+
+    /// <summary>Settings status line text, or null when idle.</summary>
+    public string? StatusText => CurrentPresentation?.StatusText;
 
     /// <summary>Title-bar indicator tooltip, identical to <see cref="StatusText"/>.</summary>
     public string? Tooltip => StatusText;
 
     /// <summary>Accessible name for the title-bar indicator, or null when idle.</summary>
-    public string? AccessibleName => ActiveKind switch
+    public string? AccessibleName => CurrentPresentation?.AccessibleName;
+
+    /// <summary>
+    /// Fallback screen-reader announcement used when an active upgrade clears without a
+    /// terminal Settings status (for example an interrupted operation).
+    /// </summary>
+    public static string FinishedAnnouncement(UpgradeKind kind, UpgradeOutcome outcome) => outcome switch
     {
-        UpgradeKind.WinContainers when IsPortable =>
-            $"Downloading the portable update, {Percent} percent. Close WinContainers and replace the portable folder when prompted. {ActivateToOpenUpdateSettingsHint}",
-        UpgradeKind.WinContainers =>
-            $"Downloading WinContainers {Version}, {Percent} percent. {ActivateToOpenUpdateSettingsHint}",
-        UpgradeKind.Wslc =>
-            $"Downloading WSLC {Version}... {ActivateToOpenUpdateSettingsHint}",
-        _ => null,
+        UpgradeOutcome.Completed => kind == UpgradeKind.Wslc
+            ? "WSLC update finished."
+            : "WinContainers update finished.",
+        UpgradeOutcome.Cancelled => "Update cancelled.",
+        _ => kind == UpgradeKind.Wslc
+            ? "WSLC update failed."
+            : "WinContainers update failed.",
     };
 
     /// <summary>
     /// Starts a determinate WinContainers update. Returns false without changing state
     /// while another upgrade is active.
     /// </summary>
-    public bool TryStartWinContainers(string version, bool portable, int initialPercent = 0)
+    public bool TryStartWinContainers(string version, bool portable)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
         if (IsActive)
@@ -76,7 +99,7 @@ public sealed class UpgradeActivity
         ActiveKind = UpgradeKind.WinContainers;
         Version = version;
         IsPortable = portable;
-        Percent = Math.Clamp(initialPercent, 0, 100);
+        Percent = 0;
         return true;
     }
 
