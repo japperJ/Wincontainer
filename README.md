@@ -206,7 +206,7 @@ To add or update a template, open an issue or pull request in [`wincontainer-tem
 The **Stacks** page turns a `docker-compose.yml` into a saved **Compose Project** with a reviewed lifecycle:
 
 1. Open **Stacks**.
-2. Paste Compose YAML into **Paste Compose YAML**, or enter a **Compose file path** on disk.
+2. Paste Compose YAML into **Paste Compose YAML** (or choose **Expand editor** for a large editor when pasting longer files), or enter a **Compose file path** on disk.
 3. Optionally set a **Project name** (the YAML `name:` or the file's parent directory is used by default).
 4. Click **Import YAML** to save the project and inspect the value-free **Compatibility Review**.
 5. Set comma-separated **Profiles** on the project card if needed and choose **Up**, **Restart**, **Stop**, **Down**, or **Remove**.

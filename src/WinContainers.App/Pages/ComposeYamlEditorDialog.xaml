@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="WinContainers_App.Pages.ComposeYamlEditorDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Compose YAML editor"
+    PrimaryButtonText="Use this YAML"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    MaxWidth="1040">
+
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">1100</x:Double>
+        <x:Double x:Key="ContentDialogMaxHeight">900</x:Double>
+    </ContentDialog.Resources>
+
+    <Grid Width="820" RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBox
+            x:Name="YamlBox"
+            Grid.Row="0"
+            AcceptsReturn="True"
+            TextWrapping="NoWrap"
+            FontFamily="Consolas"
+            FontSize="13"
+            IsSpellCheckEnabled="False"
+            Height="520"
+            ScrollViewer.HorizontalScrollBarVisibility="Auto"
+            ScrollViewer.VerticalScrollBarVisibility="Auto"
+            AutomationProperties.Name="Compose YAML editor" />
+        <TextBlock
+            Grid.Row="1"
+            Text="Paste or edit the full Compose YAML, then choose Use this YAML to return it to Stacks."
+            TextWrapping="Wrap"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+    </Grid>
+</ContentDialog>
