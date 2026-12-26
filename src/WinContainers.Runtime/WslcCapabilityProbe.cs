@@ -32,7 +32,8 @@ public static class WslcCapabilityProbe
         string? volumeCreateHelp,
         string? networkConnectHelp,
         string? stopHelp,
-        string? imageBuildHelp)
+        string? imageBuildHelp,
+        string? containerRestartHelp = null)
     {
         var parsedVersion = ParseVersion(versionOutput, out var normalizedVersion);
         var runHelpOk = LooksLikeHelp(runHelp);
@@ -41,6 +42,7 @@ public static class WslcCapabilityProbe
         var networkConnectOk = LooksLikeHelp(networkConnectHelp);
         var stopHelpOk = LooksLikeHelp(stopHelp);
         var imageBuildOk = LooksLikeHelp(imageBuildHelp);
+        var containerRestartOk = LooksLikeHelp(containerRestartHelp);
 
         var supported = new HashSet<string>(StringComparer.Ordinal);
         if (runHelpOk)
@@ -84,6 +86,9 @@ public static class WslcCapabilityProbe
 
         if (networkConnectOk)
             supported.Add(WslcCapabilityNames.NetworkConnect);
+
+        if (containerRestartOk)
+            supported.Add(WslcCapabilityNames.ContainerRestart);
 
         if (runHelpOk && HasFlag(runHelp, "--stop-signal")
             && stopHelpOk && HasFlag(stopHelp, "--signal"))

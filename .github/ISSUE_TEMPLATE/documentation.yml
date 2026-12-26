@@ -1,0 +1,40 @@
+name: Documentation issue
+description: Report missing, stale, or inaccurate documentation.
+title: "[Docs]: "
+labels:
+  - documentation
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping keep the docs accurate. For security vulnerabilities, use [private vulnerability reporting](https://github.com/japperJ/Wincontainer/security/advisories/new) instead of a public issue.
+  - type: textarea
+    id: location
+    attributes:
+      label: Documentation location
+      description: File, section, or URL. Include a quote or screenshot if helpful.
+      placeholder: e.g. README.md "Security and trust model" or docs/adr/0004-limit-elevation-to-install-time.md
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing?
+      description: Describe the inaccuracy, gap, or confusing wording.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested correction
+      description: What should the docs say instead? Link to code, an ADR, or behavior that supports it.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: This report does not contain secrets, tokens, or personal data.
+          required: true

@@ -1,0 +1,8 @@
+# Default code owner for all files in this repository.
+# See https://docs.github.com/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+* @japperJ
+
+# Security-sensitive surfaces and automation require maintainer review.
+/.github/ @japperJ
+/SECURITY.md @japperJ
+/Directory.Packages.props @japperJ

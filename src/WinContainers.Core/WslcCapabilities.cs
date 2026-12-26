@@ -9,6 +9,7 @@ public static class WslcCapabilityNames
     public const string Environment = "environment";
     public const string Network = "network";
     public const string ContainerName = "container_name";
+    public const string ContainerRestart = "container_restart";
     public const string RestartPolicy = "restart_policy";
     public const string Healthcheck = "healthcheck";
     public const string HealthcheckInterval = "healthcheck_interval";
@@ -42,6 +43,7 @@ public static class WslcCapabilityNames
         Environment,
         Network,
         ContainerName,
+        ContainerRestart,
         RestartPolicy,
         Healthcheck,
         HealthcheckInterval,

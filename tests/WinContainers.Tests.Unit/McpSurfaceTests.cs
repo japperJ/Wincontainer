@@ -1,9 +1,12 @@
+using System.ComponentModel;
 using System.Reflection;
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using WinContainers.Core;
 using WinContainers.Core.Compose;
 using WinContainers.Runtime;
 using WinContainers.Runtime.Compose;
@@ -31,14 +34,22 @@ public class McpSurfaceTests
         public string ImagesJson { get => _inner.ImagesJson; set => _inner.ImagesJson = value; }
         public string VolumesJson { get => _inner.VolumesJson; set => _inner.VolumesJson = value; }
         public string NetworksJson { get => _inner.NetworksJson; set => _inner.NetworksJson = value; }
+        public Func<WslcCapabilities>? Capabilities { get; set; }
+        public Func<string, CancellationToken, Task<string>>? OnRestart { get; set; }
+        public List<string> RestartedContainers { get; } = [];
 
         public Task<bool> IsAvailableAsync(CancellationToken ct) => _inner.IsAvailableAsync(ct);
         public Task<string> GetVersionAsync(CancellationToken ct) => _inner.GetVersionAsync(ct);
-        public Task<WinContainers.Core.WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) => Task.FromResult(WinContainers.Core.WslcCapabilities.AllSupported());
+        public Task<WslcCapabilities> ProbeCapabilitiesAsync(CancellationToken ct) =>
+            Task.FromResult(Capabilities?.Invoke() ?? WslcCapabilities.AllSupported());
         public Task<string> GetContainersAsync(CancellationToken ct) => _inner.GetContainersAsync(ct);
         public Task<string> StartContainerAsync(string id, CancellationToken ct) => _inner.StartContainerAsync(id, ct);
         public Task<string> StopContainerAsync(string id, CancellationToken ct) => _inner.StopContainerAsync(id, ct);
-        public Task<string> RestartContainerAsync(string id, CancellationToken ct) => _inner.RestartContainerAsync(id, ct);
+        public Task<string> RestartContainerAsync(string id, CancellationToken ct)
+        {
+            RestartedContainers.Add(id);
+            return OnRestart is not null ? OnRestart(id, ct) : _inner.RestartContainerAsync(id, ct);
+        }
         public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) => _inner.RenameContainerAsync(id, name, ct);
         public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default) => _inner.RemoveContainerAsync(id, force, ct);
         public Task<string> InspectContainerAsync(string id, CancellationToken ct) => Task.FromResult(ContainerInspect);
@@ -272,6 +283,110 @@ public class McpSurfaceTests
         var driver = new ScriptedDriver();
         var act = async () => await WinContainers.Service.Mcp.WincontainerTools.StopContainer(id, driver, CancellationToken.None);
         await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task RestartContainer_RejectsBlankId(string id)
+    {
+        var driver = new ScriptedDriver();
+        var act = async () => await WincontainerTools.RestartContainer(id, driver, CancellationToken.None);
+        await act.Should().ThrowAsync<ArgumentException>();
+        driver.RestartedContainers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RestartContainer_DelegatesToTypedDriverAndReturnsResult()
+    {
+        var driver = new ScriptedDriver();
+
+        var result = await WincontainerTools.RestartContainer("web", driver, CancellationToken.None);
+
+        result.Should().Be("restarted web");
+        driver.RestartedContainers.Should().ContainSingle().Which.Should().Be("web");
+    }
+
+    [Fact]
+    public async Task RestartContainer_ReturnsStructuredFailureWhenEngineLacksRestartCapability()
+    {
+        var capabilities = new WslcCapabilities
+        {
+            ProbeSucceeded = true,
+            MeetsMinimumVersion = true,
+            SupportedCapabilities = WslcCapabilityNames.All
+                .Where(name => name != WslcCapabilityNames.ContainerRestart)
+                .ToList(),
+            MissingCapabilities = [WslcCapabilityNames.ContainerRestart]
+        };
+        var driver = new ScriptedDriver { Capabilities = () => capabilities };
+
+        var result = await WincontainerTools.RestartContainer("web", driver, CancellationToken.None);
+
+        driver.RestartedContainers.Should().BeEmpty();
+        using var doc = JsonDocument.Parse(result);
+        var root = doc.RootElement;
+        root.GetProperty("tool").GetString().Should().Be("restart_container");
+        root.GetProperty("success").GetBoolean().Should().BeFalse();
+        root.GetProperty("result").GetString().Should().Contain("not supported");
+        root.GetProperty("failure").GetProperty("reason").GetString().Should().Be("unsupported_engine_capability");
+        root.GetProperty("failure").GetProperty("container").GetString().Should().Be("web");
+    }
+
+    [Fact]
+    public async Task RestartContainer_ReturnsStructuredFailureWhenEngineRejectsRestartCommand()
+    {
+        var driver = new ScriptedDriver
+        {
+            OnRestart = (_, _) => Task.FromResult("wslc error (1): unknown command \"restart\"")
+        };
+
+        var result = await WincontainerTools.RestartContainer("web", driver, CancellationToken.None);
+
+        driver.RestartedContainers.Should().ContainSingle().Which.Should().Be("web");
+        using var doc = JsonDocument.Parse(result);
+        var root = doc.RootElement;
+        root.GetProperty("success").GetBoolean().Should().BeFalse();
+        root.GetProperty("result").GetString().Should().Contain("unknown command");
+        root.GetProperty("failure").GetProperty("reason").GetString().Should().Be("unsupported_engine_capability");
+    }
+
+    [Fact]
+    public async Task RestartContainer_ReturnsStructuredFailureWhenRestartFails()
+    {
+        var driver = new ScriptedDriver
+        {
+            OnRestart = (_, _) => Task.FromResult("wslc error (1): No such container: missing")
+        };
+
+        var result = await WincontainerTools.RestartContainer("missing", driver, CancellationToken.None);
+
+        driver.RestartedContainers.Should().ContainSingle().Which.Should().Be("missing");
+        using var doc = JsonDocument.Parse(result);
+        var root = doc.RootElement;
+        root.GetProperty("success").GetBoolean().Should().BeFalse();
+        root.GetProperty("result").GetString().Should().Contain("No such container");
+        root.GetProperty("guidance").GetString().Should().NotBeNullOrWhiteSpace();
+        root.GetProperty("failure").GetProperty("reason").GetString().Should().Be("restart_failed");
+    }
+
+    [Fact]
+    public void McpTools_ExposeRestartContainerAndOmitRenameContainer()
+    {
+        var toolMethods = typeof(WincontainerTools)
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Where(method => method.GetCustomAttribute<McpServerToolAttribute>() is not null)
+            .ToList();
+
+        toolMethods.Select(method => method.Name).Should().Contain(
+            nameof(WincontainerTools.StartContainer),
+            nameof(WincontainerTools.StopContainer),
+            nameof(WincontainerTools.RestartContainer));
+        toolMethods.Select(method => method.Name).Should().NotContain("RenameContainer");
+
+        var restart = toolMethods.Single(method => method.Name == nameof(WincontainerTools.RestartContainer));
+        restart.GetCustomAttribute<DescriptionAttribute>()!.Description.Should().StartWith("Restart a container");
+        restart.GetParameters().Select(parameter => parameter.ParameterType).Should().NotContain(typeof(McpServer));
     }
 
     [Fact]
