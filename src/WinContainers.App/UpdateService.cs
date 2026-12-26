@@ -20,16 +20,14 @@ public static class UpdateService
 
     public static async Task<UpdateInfo?> CheckForUpdatesAsync(string channel = StableChannel)
     {
-        var updateManager = new UpdateManager(
-            new GithubSource(GitHubRepoUrl, null, channel.Equals(BetaChannel, StringComparison.OrdinalIgnoreCase)));
+        var updateManager = CreateUpdateManager(channel);
 
         return await updateManager.CheckForUpdatesAsync();
     }
 
     public static async Task DownloadAndApplyAsync(UpdateInfo update, string channel, Action<int>? progress = null)
     {
-        var updateManager = new UpdateManager(
-            new GithubSource(GitHubRepoUrl, null, channel.Equals(BetaChannel, StringComparison.OrdinalIgnoreCase)));
+        var updateManager = CreateUpdateManager(channel);
 
         try
         {
@@ -44,6 +42,24 @@ public static class UpdateService
 
         // Velopack waits for this process to exit before replacing the running release.
         updateManager.WaitExitThenApplyUpdates(update);
+    }
+
+    private static UpdateManager CreateUpdateManager(string channel)
+    {
+        var isBeta = channel.Equals(BetaChannel, StringComparison.OrdinalIgnoreCase);
+        var normalizedChannel = isBeta ? BetaChannel : StableChannel;
+
+        // Velopack otherwise defaults to the channel baked into the installed package,
+        // so a Beta-installed build would keep reading releases.beta.json even when the
+        // user selects Stable (and vice versa). ExplicitChannel makes the Settings choice
+        // authoritative; AllowVersionDowngrade lets channel switches land on a lower version.
+        return new UpdateManager(
+            new GithubSource(GitHubRepoUrl, null, isBeta),
+            new UpdateOptions
+            {
+                ExplicitChannel = normalizedChannel,
+                AllowVersionDowngrade = true
+            });
     }
 
     private static bool IsMissingAssetFailure(Exception ex)
