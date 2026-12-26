@@ -36,12 +36,10 @@
                     BorderThickness="0"
                     IsTabStop="True"
                     Click="UpgradeIndicatorButton_Click"
-                    ToolTipService.ToolTip="Update download in progress"
                     AutomationProperties.Name="Update download indicator"
                     AutomationProperties.AutomationId="UpgradeDownloadIndicator">
                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <FontIcon x:Name="UpgradeIndicatorGlyph"
-                              Glyph="&#xE896;"
+                    <FontIcon Glyph="&#xE896;"
                               FontSize="14"
                               VerticalAlignment="Center" />
                     <ProgressRing x:Name="UpgradeIndicatorProgressRing"
@@ -52,7 +50,9 @@
                                   Value="0"
                                   IsActive="False"
                                   IsIndeterminate="False"
-                                  VerticalAlignment="Center" />
+                                  VerticalAlignment="Center"
+                                  AutomationProperties.Name="Update download progress"
+                                  AutomationProperties.AutomationId="UpgradeIndicatorProgressRing" />
                     <TextBlock x:Name="UpgradeIndicatorPercentText"
                                Text=""
                                FontSize="12"

@@ -289,35 +289,6 @@ public sealed class ElevatedInstallerSecurityContractTests
             || string.Equals(segment, "obj", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string ExtractMethod(string source, string methodName)
-    {
-        var lines = source.Replace("\r\n", "\n").Split('\n');
-        var signature = new Regex($@"\b{Regex.Escape(methodName)}\s*\(");
-        for (var index = 0; index < lines.Length; index++)
-        {
-            var trimmed = lines[index].TrimStart();
-            if (trimmed.Length == lines[index].Length ||
-                !(trimmed.StartsWith("private ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("public ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("internal ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("protected ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("static ", StringComparison.Ordinal))
-                || !signature.IsMatch(lines[index]))
-            {
-                continue;
-            }
-
-            var indent = lines[index][..(lines[index].Length - trimmed.Length)];
-            var closing = indent + "}";
-            for (var end = index + 1; end < lines.Length; end++)
-            {
-                if (lines[end].TrimEnd() == closing)
-                {
-                    return string.Join("\n", lines[index..(end + 1)]);
-                }
-            }
-        }
-
-        throw new InvalidOperationException($"Method '{methodName}' was not found in the source.");
-    }
+    private static string ExtractMethod(string source, string methodName) =>
+        TestSource.ExtractMethod(source, methodName);
 }

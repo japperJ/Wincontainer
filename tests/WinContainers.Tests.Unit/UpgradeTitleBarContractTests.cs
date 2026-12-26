@@ -17,10 +17,13 @@ public sealed class UpgradeTitleBarContractTests
         titleBar.Should().Contain("Visibility=\"Collapsed\"");
         titleBar.Should().Contain("Click=\"UpgradeIndicatorButton_Click\"");
         titleBar.Should().Contain("AutomationProperties.AutomationId=\"UpgradeDownloadIndicator\"");
-        titleBar.Should().Contain("<FontIcon x:Name=\"UpgradeIndicatorGlyph\"");
         titleBar.Should().Contain("Glyph=\"&#xE896;\"");
         titleBar.Should().Contain("<ProgressRing x:Name=\"UpgradeIndicatorProgressRing\"");
         titleBar.Should().Contain("<TextBlock x:Name=\"UpgradeIndicatorPercentText\"");
+
+        var progressRing = TestSource.ExtractXamlElement(xaml, "UpgradeIndicatorProgressRing");
+        progressRing.Should().Contain("AutomationProperties.Name=\"Update download progress\"");
+        progressRing.Should().Contain("AutomationProperties.AutomationId=\"UpgradeIndicatorProgressRing\"");
 
         var indicatorIndex = titleBar.IndexOf("x:Name=\"UpgradeIndicatorButton\"", StringComparison.Ordinal);
         indicatorIndex.Should().BeGreaterThanOrEqualTo(0);
@@ -43,6 +46,7 @@ public sealed class UpgradeTitleBarContractTests
         button.Should().Contain("VerticalAlignment=\"Center\"");
         button.Should().Contain("AutomationProperties.Name=");
         button.Should().NotContain("LiveSetting", "the button name updates every percent tick and must not be a live region");
+        button.Should().NotContain("ToolTipService.ToolTip=", "the tooltip is wired dynamically from the shared status text");
 
         xaml.Should().Contain("Text=\"{x:Bind Title, Mode=OneWay}\"");
         xaml.Should().NotContain("<TextBlock Text=\"WinContainers\"");
@@ -80,23 +84,27 @@ public sealed class UpgradeTitleBarContractTests
         source.Should().Contain("TitleBar.SizeChanged += TitleBar_SizeChanged;");
         source.Should().Contain("UpgradeIndicatorButton.SizeChanged += UpgradeIndicatorButton_SizeChanged;");
 
-        var stateChanged = ExtractMethod(source, "OnUpgradeStateChanged");
+        var stateChanged = TestSource.ExtractMethod(source, "OnUpgradeStateChanged");
         stateChanged.Should().Contain("UpdateUpgradeIndicator();");
 
-        var update = ExtractMethod(source, "UpdateUpgradeIndicator");
-        update.Should().Contain("_upgradeState.IsUpgradeActive");
+        var update = TestSource.ExtractMethod(source, "UpdateUpgradeIndicator");
+        update.Should().Contain("var state = _upgradeState.Current;");
+        Regex.Matches(update, @"_upgradeState\.Current").Count
+            .Should().Be(1, "the indicator projects one coherent snapshot");
+        update.Should().Contain("var isActive = state.IsUpgradeActive;");
         update.Should().Contain("UpgradeIndicatorButton.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;");
-        update.Should().Contain("_upgradeState.IsUpgradeIndeterminate");
-        update.Should().Contain("_upgradeState.UpgradePercent");
-        update.Should().Contain("_upgradeState.UpgradeTooltip");
-        update.Should().Contain("_upgradeState.UpgradeAccessibleName");
+        update.Should().Contain("var isIndeterminate = state.IsUpgradeIndeterminate;");
+        update.Should().Contain("var percent = state.UpgradePercent ?? 0;");
         update.Should().Contain("UpgradeIndicatorProgressRing.IsActive = true;");
         update.Should().Contain("UpgradeIndicatorProgressRing.IsIndeterminate = isIndeterminate;");
         update.Should().Contain("UpgradeIndicatorProgressRing.Value = percent;");
         update.Should().Contain("UpgradeIndicatorPercentText.Text = isIndeterminate ? string.Empty : $\"{percent}%\";");
         update.Should().Contain("UpgradeIndicatorPercentText.Visibility = isIndeterminate ? Visibility.Collapsed : Visibility.Visible;");
-        update.Should().Contain("ToolTipService.SetToolTip(UpgradeIndicatorButton, tooltip);");
-        update.Should().Contain("AutomationProperties.SetName(UpgradeIndicatorButton, accessibleName");
+        update.Should().Contain("ToolTipService.SetToolTip(UpgradeIndicatorButton, state.UpgradeTooltip);");
+        update.Should().Contain("AutomationProperties.SetName(UpgradeIndicatorButton, state.UpgradeAccessibleName);");
+        update.Should().Contain("AutomationProperties.SetName(UpgradeIndicatorButton, IdleIndicatorAutomationName);");
+        update.Should().NotContain("UpgradeStatusText");
+        update.Should().NotContain("Update download in progress");
         update.Should().Contain("UpdateUpgradePassthroughRegions();");
         update.Should().Contain("DispatcherQueue.TryEnqueue(UpdateUpgradePassthroughRegions);");
     }
@@ -107,42 +115,49 @@ public sealed class UpgradeTitleBarContractTests
         var source = AppSource.Read("MainWindow.xaml.cs");
 
         source.Should().Contain("private InputNonClientPointerSource? _nonClientPointerSource;");
+        source.Should().Contain("private RectInt32? _upgradePassthroughRect;");
         source.Should().Contain("InputNonClientPointerSource.GetForWindowId(AppWindow.Id)");
         source.Should().Contain("NonClientRegionKind.Passthrough");
-        source.Should().Contain("ClearRegionRects(NonClientRegionKind.Passthrough)");
-        source.Should().Contain("SetRegionRects(NonClientRegionKind.Passthrough, new[] { rect })");
-        source.Should().Contain("TransformToVisual(null)");
-        source.Should().Contain("xamlRoot.RasterizationScale");
-        source.Should().Contain("bounds.X * scale");
-        source.Should().Contain("bounds.Width * scale");
 
-        var layout = ExtractMethod(source, "UpdateTitleBarLayout");
+        var regions = TestSource.ExtractMethod(source, "UpdateUpgradePassthroughRegions");
+        regions.Should().Contain("var nextRect = ComputeUpgradePassthroughRect();");
+        regions.Should().Contain("_nonClientPointerSource.GetRegionRects(NonClientRegionKind.Passthrough)");
+        regions.Should().Contain("_upgradePassthroughRect is { } previous && SameRect(existingRect, previous)");
+        regions.Should().Contain("_upgradePassthroughRect = nextRect;");
+        regions.Should().Contain("ClearRegionRects(NonClientRegionKind.Passthrough)");
+        regions.Should().Contain("SetRegionRects(NonClientRegionKind.Passthrough");
+        regions.Should().Contain("SameRect(");
+
+        var compute = TestSource.ExtractMethod(source, "ComputeUpgradePassthroughRect");
+        compute.Should().Contain("UpgradeIndicatorButton.Visibility != Visibility.Visible");
+        compute.Should().Contain("UpgradeIndicatorButton.XamlRoot");
+        compute.Should().Contain("xamlRoot.RasterizationScale");
+        compute.Should().Contain("!double.IsFinite(scale) || scale <= 0");
+        compute.Should().Contain("return null;");
+        compute.Should().Contain("UpgradeIndicatorButton.TransformToVisual(null)");
+        compute.Should().Contain("new RectInt32");
+        compute.Should().Contain("bounds.X * scale");
+        compute.Should().Contain("bounds.Width * scale");
+
+        var layout = TestSource.ExtractMethod(source, "UpdateTitleBarLayout");
         layout.Should().Contain("TitleBar.XamlRoot");
         layout.Should().Contain("RightPaddingColumn.Width");
         layout.Should().Contain("AppWindow.TitleBar.RightInset / scale");
 
-        var regions = ExtractMethod(source, "UpdateUpgradePassthroughRegions");
-        regions.Should().Contain("UpgradeIndicatorButton.Visibility != Visibility.Visible");
-        regions.Should().Contain("ClearRegionRects(NonClientRegionKind.Passthrough)");
-        regions.Should().Contain("UpgradeIndicatorButton.TransformToVisual(null)");
-        regions.Should().Contain("xamlRoot.RasterizationScale");
-        regions.Should().Contain("new RectInt32");
-        regions.Should().Contain("SetRegionRects(NonClientRegionKind.Passthrough, new[] { rect })");
-
-        var loaded = ExtractMethod(source, "TitleBar_Loaded");
+        var loaded = TestSource.ExtractMethod(source, "TitleBar_Loaded");
         loaded.Should().Contain("Changed += TitleBar_XamlRoot_Changed;");
         loaded.Should().Contain("UpdateTitleBarLayout();");
         loaded.Should().Contain("UpdateUpgradePassthroughRegions();");
 
-        var sizeChanged = ExtractMethod(source, "TitleBar_SizeChanged");
+        var sizeChanged = TestSource.ExtractMethod(source, "TitleBar_SizeChanged");
         sizeChanged.Should().Contain("UpdateTitleBarLayout();");
         sizeChanged.Should().Contain("UpdateUpgradePassthroughRegions();");
 
-        var xamlRootChanged = ExtractMethod(source, "TitleBar_XamlRoot_Changed");
+        var xamlRootChanged = TestSource.ExtractMethod(source, "TitleBar_XamlRoot_Changed");
         xamlRootChanged.Should().Contain("UpdateTitleBarLayout();");
         xamlRootChanged.Should().Contain("UpdateUpgradePassthroughRegions();");
 
-        var indicatorSizeChanged = ExtractMethod(source, "UpgradeIndicatorButton_SizeChanged");
+        var indicatorSizeChanged = TestSource.ExtractMethod(source, "UpgradeIndicatorButton_SizeChanged");
         indicatorSizeChanged.Should().Contain("UpdateUpgradePassthroughRegions();");
     }
 
@@ -151,19 +166,27 @@ public sealed class UpgradeTitleBarContractTests
     {
         var source = AppSource.Read("MainWindow.xaml.cs");
 
-        var click = ExtractMethod(source, "UpgradeIndicatorButton_Click");
+        var click = TestSource.ExtractMethod(source, "UpgradeIndicatorButton_Click");
         click.Should().Contain("OpenUpdateSettings();");
 
-        var open = ExtractMethod(source, "OpenUpdateSettings");
+        var open = TestSource.ExtractMethod(source, "OpenUpdateSettings");
+        open.Should().Contain("RootNavigation.Visibility = Visibility.Visible;");
         open.Should().Contain("RootNavigation.SelectedItem = RootNavigation.SettingsItem;");
-        open.Should().Contain("_suppressSettingsSelectionNavigation = true;");
-        open.Should().Contain("_suppressSettingsSelectionNavigation = false;");
-        open.Should().Contain("if (alreadyOnSettings && RootFrame.Content is SettingsPage settingsPage)");
+        open.Should().Contain("if (RootFrame.Content is SettingsPage settingsPage)");
         open.Should().Contain("settingsPage.ScrollToUpdates();");
         open.Should().Contain("NavigateToPage(typeof(SettingsPage), SettingsPage.ScrollToUpdatesParameter);");
+        open.Should().NotContain("_suppressSettingsSelectionNavigation");
 
-        var selectionChanged = ExtractMethod(source, "RootNavigation_SelectionChanged");
-        selectionChanged.Should().Contain("if (_suppressSettingsSelectionNavigation)");
+        var navigateIndex = open.IndexOf("NavigateToPage(typeof(SettingsPage), SettingsPage.ScrollToUpdatesParameter);", StringComparison.Ordinal);
+        var selectAfterNavigateIndex = open.LastIndexOf("RootNavigation.SelectedItem = RootNavigation.SettingsItem;", StringComparison.Ordinal);
+        selectAfterNavigateIndex.Should().BeGreaterThan(
+            navigateIndex,
+            "selecting Settings after navigation avoids a second navigation while keeping the Settings entry selected");
+
+        var selectionChanged = TestSource.ExtractMethod(source, "RootNavigation_SelectionChanged");
+        selectionChanged.Should().NotContain("_suppressSettingsSelectionNavigation");
+        selectionChanged.Should().Contain("if (args.IsSettingsSelected)");
+        selectionChanged.Should().Contain("if (RootFrame.Content is SettingsPage)");
         selectionChanged.Should().Contain("NavigateTo(\"Settings\");");
     }
 
@@ -173,19 +196,21 @@ public sealed class UpgradeTitleBarContractTests
         var xaml = AppSource.Read("Pages/SettingsPage.xaml");
         var codeBehind = AppSource.Read("Pages/SettingsPage.xaml.cs");
 
-        xaml.Should().Contain("<ScrollViewer x:Name=\"SettingsScrollViewer\">");
+        xaml.Should().Contain("<ScrollViewer>");
         xaml.Should().Contain("x:Name=\"UpdatesCard\"");
 
         codeBehind.Should().Contain("public const string ScrollToUpdatesParameter =");
-        var onNavigatedTo = ExtractMethod(codeBehind, "OnNavigatedTo");
+        var onNavigatedTo = TestSource.ExtractMethod(codeBehind, "OnNavigatedTo");
         onNavigatedTo.Should().Contain("e.Parameter as string");
         onNavigatedTo.Should().Contain("ScrollToUpdatesParameter");
 
-        var scroll = ExtractMethod(codeBehind, "ScrollToUpdates");
+        var scroll = TestSource.ExtractMethod(codeBehind, "ScrollToUpdates");
+        scroll.Should().Contain("if (!IsLoaded || _isLoading)");
+        scroll.Should().Contain("_scrollToUpdatesOnLoad = true;");
         scroll.Should().Contain("UpdatesCard.StartBringIntoView();");
 
-        var loaded = ExtractMethod(codeBehind, "SettingsPage_Loaded");
-        loaded.Should().Contain("if (_scrollToUpdatesOnLoad)");
+        var loaded = TestSource.ExtractMethod(codeBehind, "SettingsPage_Loaded");
+        loaded.Should().Contain("if (_scrollToUpdatesOnLoad && IsLoaded)");
         loaded.Should().Contain("ScrollToUpdates();");
         var loadIndex = loaded.IndexOf("await _viewModel.LoadAsync();", StringComparison.Ordinal);
         var scrollIndex = loaded.IndexOf("ScrollToUpdates();", StringComparison.Ordinal);
@@ -199,56 +224,46 @@ public sealed class UpgradeTitleBarContractTests
         var mainWindow = AppSource.Read("MainWindow.xaml.cs");
 
         service.Should().Contain("public event EventHandler<string>? AnnouncementRequested;");
-        service.Should().Contain("private void RaiseAnnouncement(string message)");
+        service.Should().Contain("private void RaiseAnnouncement(string? message)");
+        service.Should().Contain("public void ClearUpgradeActivity(UpgradeOutcome outcome)");
+        service.Should().Contain("UpgradeActivity.FinishedAnnouncement(kind, outcome)");
+        service.Should().NotContain("StartsWith(\"Downloading");
 
-        var startWinContainers = ExtractMethod(service, "TryStartWinContainersUpgrade");
+        var startWinContainers = TestSource.ExtractMethod(service, "TryStartWinContainersUpgrade");
         startWinContainers.Should().Contain("RaiseAnnouncement(");
-        var startWslc = ExtractMethod(service, "TryStartWslcUpgrade");
+        var startWslc = TestSource.ExtractMethod(service, "TryStartWslcUpgrade");
         startWslc.Should().Contain("RaiseAnnouncement(");
-        var clear = ExtractMethod(service, "ClearUpgradeActivity");
+        var clear = TestSource.ExtractMethod(service, "ClearUpgradeActivity");
         clear.Should().Contain("RaiseAnnouncement(");
-        var progress = ExtractMethod(service, "ReportWinContainersUpgradeProgress");
+        var progress = TestSource.ExtractMethod(service, "ReportWinContainersUpgradeProgress");
         progress.Should().NotContain("RaiseAnnouncement");
         progress.Should().NotContain("AnnouncementRequested");
         progress.Should().Contain("RaiseStateChanged();");
 
-        var handler = ExtractMethod(mainWindow, "OnUpgradeAnnouncement");
-        handler.Should().Contain("UpgradeAnnouncementText.Text = message;");
-        var stateChanged = ExtractMethod(mainWindow, "OnUpgradeStateChanged");
+        var handler = TestSource.ExtractMethod(mainWindow, "OnUpgradeAnnouncement");
+        var clearIndex = handler.IndexOf("UpgradeAnnouncementText.Text = string.Empty;", StringComparison.Ordinal);
+        var setIndex = handler.IndexOf("UpgradeAnnouncementText.Text = message;", StringComparison.Ordinal);
+        clearIndex.Should().BeGreaterThanOrEqualTo(0);
+        setIndex.Should().BeGreaterThan(clearIndex, "repeating the same announcement must re-trigger the live region");
+        var stateChanged = TestSource.ExtractMethod(mainWindow, "OnUpgradeStateChanged");
         stateChanged.Should().NotContain("UpgradeAnnouncementText");
         stateChanged.Should().NotContain("Announcement");
         mainWindow.Should().Contain("_upgradeState.AnnouncementRequested += OnUpgradeAnnouncement;");
     }
 
-    private static string ExtractMethod(string source, string methodName)
+    [Fact]
+    public void MainWindowCodeBehind_ShouldDetachSingletonAndRootSubscriptionsOnClosed()
     {
-        var lines = source.Replace("\r\n", "\n").Split('\n');
-        var signature = new Regex($@"\b{Regex.Escape(methodName)}\s*\(");
-        for (var index = 0; index < lines.Length; index++)
-        {
-            var trimmed = lines[index].TrimStart();
-            if (trimmed.Length == lines[index].Length ||
-                !(trimmed.StartsWith("private ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("public ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("internal ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("protected ", StringComparison.Ordinal)
-                  || trimmed.StartsWith("static ", StringComparison.Ordinal))
-                || !signature.IsMatch(lines[index]))
-            {
-                continue;
-            }
+        var source = AppSource.Read("MainWindow.xaml.cs");
 
-            var indent = lines[index][..(lines[index].Length - trimmed.Length)];
-            var closing = indent + "}";
-            for (var end = index + 1; end < lines.Length; end++)
-            {
-                if (lines[end].TrimEnd() == closing)
-                {
-                    return string.Join("\n", lines[index..(end + 1)]);
-                }
-            }
-        }
-
-        throw new InvalidOperationException($"Method '{methodName}' was not found in the source.");
+        source.Should().Contain("Closed += OnMainWindowClosed;");
+        var closed = TestSource.ExtractMethod(source, "OnMainWindowClosed");
+        closed.Should().Contain("private void OnMainWindowClosed(object sender, WindowEventArgs args)");
+        closed.Should().Contain("_upgradeState.StateChanged -= OnUpgradeStateChanged;");
+        closed.Should().Contain("_upgradeState.AnnouncementRequested -= OnUpgradeAnnouncement;");
+        closed.Should().Contain("_settingsService.SettingsSaved -= OnSettingsSaved;");
+        closed.Should().Contain("_output.OutputWritten -= OnOutputWritten;");
+        closed.Should().Contain("_output.OutputCleared -= OnOutputCleared;");
+        closed.Should().Contain("_titleBarXamlRoot.Changed -= TitleBar_XamlRoot_Changed;");
     }
 }

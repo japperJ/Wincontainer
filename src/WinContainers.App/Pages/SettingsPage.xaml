@@ -7,7 +7,7 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <ScrollViewer x:Name="SettingsScrollViewer">
+    <ScrollViewer>
         <StackPanel Spacing="16" Padding="24">
             <Border Padding="24" CornerRadius="16" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                 <StackPanel Spacing="12">
@@ -263,13 +263,15 @@
                             <ComboBoxItem Content="Stable" Tag="stable" />
                             <ComboBoxItem Content="Beta" Tag="beta" />
                         </ComboBox>
-                        <TextBlock x:Name="AppUpdateStatusText" Text="Use Check for updates to look for a newer WinContainers release." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="AppUpdateStatusText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <ProgressBar x:Name="AppUpdateProgressBar"
                                      Minimum="0"
                                      Maximum="100"
                                      Value="0"
                                      IsIndeterminate="False"
-                                     Visibility="Collapsed" />
+                                     Visibility="Collapsed"
+                                     AutomationProperties.Name="WinContainers update download progress"
+                                     AutomationProperties.AutomationId="AppUpdateProgressBar" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button x:Name="CheckAppUpdateButton" Content="Check for updates" Click="CheckAppUpdateButton_Click" />
                             <Button x:Name="InstallAppUpdateButton" Content="Download and Install" Click="InstallAppUpdateButton_Click" IsEnabled="False" />
@@ -279,10 +281,12 @@
 
                      <StackPanel Spacing="8">
                         <TextBlock Text="WSLC Updates" Style="{StaticResource SubtitleTextBlockStyle}" />
-                        <TextBlock x:Name="WslcUpdateStatusText" Text="Use Check for updates to look for a newer WSLC release." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="WslcUpdateStatusText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <ProgressBar x:Name="WslcUpdateProgressBar"
                                      IsIndeterminate="True"
-                                     Visibility="Collapsed" />
+                                     Visibility="Collapsed"
+                                     AutomationProperties.Name="WSLC update progress"
+                                     AutomationProperties.AutomationId="WslcUpdateProgressBar" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button x:Name="CheckWslcUpdateButton" Content="Check for updates" Click="CheckWslcUpdateButton_Click" />
                             <Button x:Name="UpdateWslcButton" Content="Update WSLC" Click="UpdateWslcButton_Click" IsEnabled="False" />

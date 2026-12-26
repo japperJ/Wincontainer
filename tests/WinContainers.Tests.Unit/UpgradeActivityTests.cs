@@ -203,14 +203,43 @@ public sealed class UpgradeActivityTests
     }
 
     [Theory]
-    [InlineData(150, 100)]
-    [InlineData(-1, 0)]
-    public void InitialPercent_IsClampedToZeroThroughOneHundred(int initialPercent, int expectedPercent)
+    [InlineData("")]
+    [InlineData("   ")]
+    public void StartingWinContainersUpdate_WithBlankVersion_ThrowsAndStaysIdle(string version)
     {
         var activity = new UpgradeActivity();
 
-        activity.TryStartWinContainers("1.2.3", portable: false, initialPercent).Should().BeTrue();
+        activity.Invoking(a => a.TryStartWinContainers(version, portable: false))
+            .Should().Throw<ArgumentException>();
 
-        activity.Percent.Should().Be(expectedPercent);
+        AssertIdle(activity);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void StartingWslcUpdate_WithBlankVersion_ThrowsAndStaysIdle(string version)
+    {
+        var activity = new UpgradeActivity();
+
+        activity.Invoking(a => a.TryStartWslc(version))
+            .Should().Throw<ArgumentException>();
+
+        AssertIdle(activity);
+    }
+
+    [Theory]
+    [InlineData(UpgradeKind.WinContainers, UpgradeOutcome.Completed, "WinContainers update finished.")]
+    [InlineData(UpgradeKind.WinContainers, UpgradeOutcome.Failed, "WinContainers update failed.")]
+    [InlineData(UpgradeKind.WinContainers, UpgradeOutcome.Cancelled, "Update cancelled.")]
+    [InlineData(UpgradeKind.Wslc, UpgradeOutcome.Completed, "WSLC update finished.")]
+    [InlineData(UpgradeKind.Wslc, UpgradeOutcome.Failed, "WSLC update failed.")]
+    [InlineData(UpgradeKind.Wslc, UpgradeOutcome.Cancelled, "Update cancelled.")]
+    public void FinishedAnnouncement_ShouldDescribeTheTerminalOutcome(
+        UpgradeKind kind,
+        UpgradeOutcome outcome,
+        string expected)
+    {
+        UpgradeActivity.FinishedAnnouncement(kind, outcome).Should().Be(expected);
     }
 }

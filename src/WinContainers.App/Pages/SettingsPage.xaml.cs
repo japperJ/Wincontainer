@@ -34,6 +34,12 @@ public sealed partial class SettingsPage : Page
 
     public void ScrollToUpdates()
     {
+        if (!IsLoaded || _isLoading)
+        {
+            _scrollToUpdatesOnLoad = true;
+            return;
+        }
+
         UpdateLayout();
         UpdatesCard.StartBringIntoView();
     }
@@ -55,12 +61,18 @@ public sealed partial class SettingsPage : Page
 
     private async void SettingsPage_Loaded(object sender, RoutedEventArgs e)
     {
+        _viewModel.UpgradeStateChanged -= SettingsPage_UpgradeStateChanged;
         _viewModel.UpgradeStateChanged += SettingsPage_UpgradeStateChanged;
         UpdateUpdatesDisplay();
         _isLoading = true;
         try
         {
             await _viewModel.LoadAsync();
+            if (!IsLoaded)
+            {
+                return;
+            }
+
             PortBox.Text = _viewModel.PortText;
             TokenBox.Text = _viewModel.TokenText;
             ApiLoggingToggle.IsOn = _viewModel.ApiLoggingEnabled;
@@ -86,15 +98,16 @@ public sealed partial class SettingsPage : Page
             StorageStoreWarnBox.Value = _viewModel.StorageWarnStoreSizeGb;
             UpdateStorageDisplay();
             UpdateStatusDisplay();
-            if (_scrollToUpdatesOnLoad)
-            {
-                _scrollToUpdatesOnLoad = false;
-                ScrollToUpdates();
-            }
         }
         finally
         {
             _isLoading = false;
+        }
+
+        if (_scrollToUpdatesOnLoad && IsLoaded)
+        {
+            _scrollToUpdatesOnLoad = false;
+            ScrollToUpdates();
         }
     }
 
@@ -105,6 +118,11 @@ public sealed partial class SettingsPage : Page
 
     private void SettingsPage_UpgradeStateChanged(object? sender, EventArgs e)
     {
+        if (!IsLoaded)
+        {
+            return;
+        }
+
         UpdateUpdatesDisplay();
     }
 
@@ -121,24 +139,26 @@ public sealed partial class SettingsPage : Page
 
     private void UpdateUpdatesDisplay()
     {
-        AppUpdateStatusText.Text = _viewModel.AppUpdateStatus;
+        var state = _viewModel.UpgradeState;
+
+        AppUpdateStatusText.Text = state.AppUpdateStatus;
         AppUpdateProgressBar.IsIndeterminate = false;
-        AppUpdateProgressBar.Value = _viewModel.IsWinContainersUpgradeActive
-            ? _viewModel.UpgradePercent ?? 0
+        AppUpdateProgressBar.Value = state.IsWinContainersUpgradeActive
+            ? state.UpgradePercent ?? 0
             : 0;
-        AppUpdateProgressBar.Visibility = _viewModel.IsWinContainersUpgradeActive
+        AppUpdateProgressBar.Visibility = state.IsWinContainersUpgradeActive
             ? Visibility.Visible
             : Visibility.Collapsed;
-        CheckAppUpdateButton.IsEnabled = !_viewModel.IsCheckingAppUpdate && !_viewModel.IsUpgradeActive;
-        InstallAppUpdateButton.IsEnabled = _viewModel.AppUpdateAvailable && !_viewModel.IsCheckingAppUpdate && !_viewModel.IsUpgradeActive;
-        DeferAppUpdateButton.IsEnabled = _viewModel.AppUpdateAvailable && !_viewModel.IsCheckingAppUpdate && !_viewModel.IsUpgradeActive;
-        WslcUpdateStatusText.Text = _viewModel.WslcUpdateStatus;
+        CheckAppUpdateButton.IsEnabled = !state.IsCheckingAppUpdate && !state.IsUpgradeActive;
+        InstallAppUpdateButton.IsEnabled = state.AppUpdateAvailable && !state.IsCheckingAppUpdate && !state.IsUpgradeActive;
+        DeferAppUpdateButton.IsEnabled = state.AppUpdateAvailable && !state.IsCheckingAppUpdate && !state.IsUpgradeActive;
+        WslcUpdateStatusText.Text = state.WslcUpdateStatus;
         WslcUpdateProgressBar.IsIndeterminate = true;
-        WslcUpdateProgressBar.Visibility = _viewModel.IsWslcUpgradeActive
+        WslcUpdateProgressBar.Visibility = state.IsWslcUpgradeActive
             ? Visibility.Visible
             : Visibility.Collapsed;
-        UpdateWslcButton.IsEnabled = _viewModel.WslcUpdateAvailable && !_viewModel.IsCheckingWslcUpdate && !_viewModel.IsUpgradeActive;
-        CheckWslcUpdateButton.IsEnabled = !_viewModel.IsCheckingWslcUpdate && !_viewModel.IsUpgradeActive;
+        UpdateWslcButton.IsEnabled = state.WslcUpdateAvailable && !state.IsCheckingWslcUpdate && !state.IsUpgradeActive;
+        CheckWslcUpdateButton.IsEnabled = !state.IsCheckingWslcUpdate && !state.IsUpgradeActive;
     }
 
     private void UpdateStorageDisplay()
