@@ -42,6 +42,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         var volumeCreateHelpTask = RunAndCaptureAsync(WslcCommands.VolumeCreateHelp(), RuntimeProbeTimeoutMs, ct);
         var networkConnectHelpTask = RunAndCaptureAsync(WslcCommands.NetworkConnectHelp(), RuntimeProbeTimeoutMs, ct);
         var stopHelpTask = RunAndCaptureAsync(WslcCommands.ContainerStopHelp(), RuntimeProbeTimeoutMs, ct);
+        var containerRestartHelpTask = RunAndCaptureAsync(WslcCommands.ContainerRestartHelp(), RuntimeProbeTimeoutMs, ct);
         var imageBuildHelpTask = RunAndCaptureAsync(WslcCommands.ImageBuildHelp(), RuntimeProbeTimeoutMs, ct);
 
         await Task.WhenAll(
@@ -51,6 +52,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
             volumeCreateHelpTask,
             networkConnectHelpTask,
             stopHelpTask,
+            containerRestartHelpTask,
             imageBuildHelpTask);
 
         return WslcCapabilityProbe.Parse(
@@ -60,7 +62,8 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
             await volumeCreateHelpTask,
             await networkConnectHelpTask,
             await stopHelpTask,
-            await imageBuildHelpTask);
+            await imageBuildHelpTask,
+            await containerRestartHelpTask);
     }
 
     public Task<string> GetContainersAsync(CancellationToken ct) =>

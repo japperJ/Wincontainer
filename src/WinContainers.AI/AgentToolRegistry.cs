@@ -128,7 +128,6 @@ public sealed class AgentToolRegistry
             "get_container_logs" => $"Get logs for container '{Get("id")}'",
             "start_container" => $"Start container '{Get("id")}'",
             "stop_container" => $"Stop container '{Get("id")}'",
-            "rename_container" => $"Rename container '{Get("id")}' to '{Get("name")}'",
             "run_container" => $"Run container from image '{Get("image")}'",
             "exec_command" => $"Run command in container '{Get("id")}': {Get("command")}",
             "pull_image" => $"Pull image '{Get("image")}'",

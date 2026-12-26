@@ -622,6 +622,82 @@ public class WincontainerTools
         return await driver.StopContainerAsync(id, ct);
     }
 
+    [McpServerTool, Description("Restart a container by ID or name using the typed WSLC restart command. Non-destructive lifecycle action: no Allow/Deny elicitation is required. If the installed WSLC engine does not support `container restart`, returns a structured unsupported capability failure.")]
+    public static async Task<string> RestartContainer(
+        [Description("Container ID or name")] string id,
+        IWslcDriver driver,
+        CancellationToken ct)
+    {
+        RequireNonEmpty(id, "container id");
+
+        WslcCapabilities? capabilities = null;
+        try
+        {
+            capabilities = await driver.ProbeCapabilitiesAsync(ct);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or NotImplementedException)
+        {
+            // Fall through to the typed command so the driver can report the real engine response.
+        }
+
+        if (capabilities is not null
+            && !capabilities.Supports(WslcCapabilityNames.ContainerRestart))
+        {
+            return Wrap(
+                "restart_container",
+                false,
+                "Container restart is not supported by the installed WSLC engine (`wslc container restart` is unavailable).",
+                guidance: "Update WSLC to a version that supports `wslc container restart`, or stop and start the container instead.",
+                failure: new { reason = "unsupported_engine_capability", container = SafeDisplayValue(id) });
+        }
+
+        string result;
+        try
+        {
+            result = await driver.RestartContainerAsync(id, ct);
+        }
+        catch (NotSupportedException ex)
+        {
+            return Wrap(
+                "restart_container",
+                false,
+                $"Container restart is not supported by the installed WSLC engine: {SafeDisplayValue(ex.Message)}",
+                guidance: "Update WSLC to a version that supports `wslc container restart`, or stop and start the container instead.",
+                failure: new { reason = "unsupported_engine_capability", container = SafeDisplayValue(id) });
+        }
+
+        if (IsWslcError(result)
+            || result.TrimStart().StartsWith("Error:", StringComparison.OrdinalIgnoreCase))
+        {
+            if (IsUnsupportedRestartResponse(result))
+            {
+                return Wrap(
+                    "restart_container",
+                    false,
+                    result,
+                    guidance: "The installed WSLC engine does not support `wslc container restart`. Update WSLC or stop and start the container instead.",
+                    failure: new { reason = "unsupported_engine_capability", container = SafeDisplayValue(id) });
+            }
+
+            return Wrap(
+                "restart_container",
+                false,
+                result,
+                guidance: "Check the container ID or name and the runtime state, then try again.",
+                failure: new { reason = "restart_failed", container = SafeDisplayValue(id) });
+        }
+
+        return result;
+    }
+
+    private static bool IsUnsupportedRestartResponse(string response) =>
+        response.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
+        || response.Contains("unrecognized command", StringComparison.OrdinalIgnoreCase)
+        || response.Contains("unsupported", StringComparison.OrdinalIgnoreCase)
+        || response.Contains("not supported", StringComparison.OrdinalIgnoreCase)
+        || response.Contains("no such command", StringComparison.OrdinalIgnoreCase)
+        || response.Contains("invalid command", StringComparison.OrdinalIgnoreCase);
+
     [McpServerTool, Description("Remove (delete) a container by ID or name. DESTRUCTIVE: requires an in-request human Allow/Deny elicitation before execution.")]
     public static async Task<string> RemoveContainer(
         [Description("Container ID or name")] string id,
