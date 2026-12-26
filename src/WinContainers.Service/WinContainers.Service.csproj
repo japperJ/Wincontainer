@@ -10,6 +10,7 @@
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="ModelContextProtocol.Extensions.Skills" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" />
     <ProjectReference Include="..\WinContainers.Core\WinContainers.Core.csproj" />
     <ProjectReference Include="..\WinContainers.Runtime\WinContainers.Runtime.csproj" />
   </ItemGroup>
