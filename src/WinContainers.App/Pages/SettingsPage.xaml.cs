@@ -133,6 +133,10 @@ public sealed partial class SettingsPage : Page
         InstallAppUpdateButton.IsEnabled = _viewModel.AppUpdateAvailable && !_viewModel.IsCheckingAppUpdate && !_viewModel.IsUpgradeActive;
         DeferAppUpdateButton.IsEnabled = _viewModel.AppUpdateAvailable && !_viewModel.IsCheckingAppUpdate && !_viewModel.IsUpgradeActive;
         WslcUpdateStatusText.Text = _viewModel.WslcUpdateStatus;
+        WslcUpdateProgressBar.IsIndeterminate = true;
+        WslcUpdateProgressBar.Visibility = _viewModel.IsWslcUpgradeActive
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         UpdateWslcButton.IsEnabled = _viewModel.WslcUpdateAvailable && !_viewModel.IsCheckingWslcUpdate && !_viewModel.IsUpgradeActive;
         CheckWslcUpdateButton.IsEnabled = !_viewModel.IsCheckingWslcUpdate && !_viewModel.IsUpgradeActive;
     }

@@ -188,6 +188,7 @@ public partial class SettingsViewModel : ViewModelBase
 
     public bool IsUpgradeActive => _upgradeState.IsUpgradeActive;
     public bool IsWinContainersUpgradeActive => _upgradeState.ActiveUpgradeKind == UpgradeKind.WinContainers;
+    public bool IsWslcUpgradeActive => _upgradeState.ActiveUpgradeKind == UpgradeKind.Wslc;
     public int? UpgradePercent => _upgradeState.UpgradePercent;
 
     public event EventHandler? UpgradeStateChanged
