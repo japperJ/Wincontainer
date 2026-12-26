@@ -17,8 +17,17 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 - **Optional AI assistant** — manage containers in natural language with OpenAI-compatible endpoints or local Ollama; Compose deployments go through the same reviewed and expressly approved path.
 - **Onboarding & updates** — detect WSL2, virtualization, and WSLC prerequisites; install or update WSLC; check Stable or Beta app updates; run portable or install with the Windows setup executable.
 
+## Screenshots
+
+| Containers | Compose Projects (Stacks) |
+| --- | --- |
+| ![Containers page showing containers and Compose project groups](docs/images/screenshots/containers.png) | ![Stacks page showing saved Compose Projects with lifecycle actions](docs/images/screenshots/stacks.png) |
+
+![Template Catalog showing search and bundled templates](docs/images/screenshots/template-catalog.png)
+
 ## Table of Contents
 
+- [Screenshots](#screenshots)
 - [Requirements](#requirements)
 - [Download](#download)
 - [Compose Projects (Stacks)](#compose-projects-stacks)
