@@ -6,6 +6,9 @@ on:
 
 permissions:
   contents: read
+  id-token: write
+  attestations: write
+  artifact-metadata: write
 
 jobs:
   build-release:
@@ -25,18 +28,87 @@ jobs:
         run: dotnet test tests/WinContainers.Tests.Unit/WinContainers.Tests.Unit.csproj -c Release --no-build --nologo -v q
       - name: Run integration tests
         run: dotnet test tests/WinContainers.Tests.Integration/WinContainers.Tests.Integration.csproj -c Release --no-build --nologo -v q
+      - name: Prepare optional Authenticode certificate
+        id: signing
+        shell: pwsh
+        env:
+          SIGNING_PFX_BASE64: ${{ secrets.WINCONTAINERS_SIGNING_PFX_BASE64 }}
+          SIGNING_PFX_PASSWORD: ${{ secrets.WINCONTAINERS_SIGNING_PFX_PASSWORD }}
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "WinContainers-signing.pfx"
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
+            Write-Host "No WINCONTAINERS_SIGNING_PFX_BASE64 secret configured; building unsigned release artifacts."
+            "pfx_path=" >> $env:GITHUB_OUTPUT
+            "has_certificate=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) {
+            throw "WINCONTAINERS_SIGNING_PFX_PASSWORD secret is required when WINCONTAINERS_SIGNING_PFX_BASE64 is set."
+          }
+          [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
+          "pfx_path=$pfxPath" >> $env:GITHUB_OUTPUT
+          "has_certificate=true" >> $env:GITHUB_OUTPUT
       - name: Build release artifacts
         shell: pwsh
+        env:
+          WINCONTAINERS_PFX_PASSWORD: ${{ secrets.WINCONTAINERS_SIGNING_PFX_PASSWORD }}
         run: |
           $tag = '${{ github.ref_name }}'
           $channel = if ($tag -match '-') { 'Beta' } else { 'Stable' }
-          ./tools/build-release.ps1 -Version $tag.Substring(1) -Channel $channel
+          $buildArgs = @{
+            Version = $tag.Substring(1)
+            Channel = $channel
+          }
+          $pfxPath = '${{ steps.signing.outputs.pfx_path }}'
+          if (-not [string]::IsNullOrWhiteSpace($pfxPath)) {
+            $buildArgs.PfxPath = $pfxPath
+          }
+          ./tools/build-release.ps1 @buildArgs
+      - name: Remove temporary signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          $pfxPath = '${{ steps.signing.outputs.pfx_path }}'
+          if (-not [string]::IsNullOrWhiteSpace($pfxPath) -and (Test-Path -LiteralPath $pfxPath)) {
+            Remove-Item -LiteralPath $pfxPath -Force
+          }
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: publish/win-x64
+          format: spdx-json
+          output-file: release/WinContainers-${{ github.ref_name }}-sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'
+          ./tools/write-release-checksums.ps1 -ReleaseDir ./release -Tag $tag
       - name: Test release contracts
         shell: pwsh
-        run: ./tools/test-release-contracts.ps1 -PolicyPath ./update-policy.json
+        run: |
+          $tag = '${{ github.ref_name }}'
+          ./tools/test-release-contracts.ps1 -PolicyPath ./release/update-policy.json -ChecksumPath "./release/WinContainers-$tag-checksums.json"
+      - name: Attest release artifacts (build provenance)
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            release/WinContainers-*-Setup.exe
+            release/WinContainers-*-Portable.zip
+            release/WinContainers-*.nupkg
+            release/WinContainers-*-checksums.json
+            release/update-policy.json
+      - name: Attest release SBOM
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            release/WinContainers-*-Setup.exe
+            release/WinContainers-*-Portable.zip
+            release/WinContainers-*.nupkg
+          sbom-path: release/WinContainers-${{ github.ref_name }}-sbom.spdx.json
       - uses: actions/upload-artifact@v4
         with:
           name: WinContainers-${{ github.ref_name }}
           path: |
             release/*
-            update-policy.json

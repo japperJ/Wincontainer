@@ -81,10 +81,17 @@ dotnet publish src/WinContainers.App/WinContainers.App.csproj -c Debug -r win-x6
 Release packaging (requires `vpk`):
 
 ```powershell
-pwsh tools/build-release.ps1 -Version <version>
+pwsh tools/build-release.ps1 -Version <version> -Channel Stable
 ```
 
-Generate a local signing certificate only when needed; `*.pfx` is ignored.
+Stable versions have no prerelease suffix; Beta versions use
+`-<prerelease>` and the Beta channel. The script derives the channel when
+omitted and rejects a mismatch. Generate a local signing certificate only when
+needed; `*.pfx` is ignored. Tag builds sign when the optional
+`WINCONTAINERS_SIGNING_PFX_BASE64` and `WINCONTAINERS_SIGNING_PFX_PASSWORD`
+secrets exist, generate an SBOM and SHA-256 checksums with
+`tools/write-release-checksums.ps1`, and create GitHub artifact attestations.
+See `docs/RELEASE.md` for the release checklist.
 
 ## 5. Check for locked processes before rebuilding
 

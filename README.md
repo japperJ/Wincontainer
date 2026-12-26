@@ -3,7 +3,7 @@
 ![WinContainers](src/WinContainers.App/Assets/Wide310x150Logo.scale-200.png)
 
 [![CI](https://github.com/japperJ/Wincontainer/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/japperJ/Wincontainer/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/japperJ/Wincontainer?include_prereleases&label=release)](https://github.com/japperJ/Wincontainer/releases)
+[![Latest release](https://img.shields.io/github/v/release/japperJ/Wincontainer?label=release)](https://github.com/japperJ/Wincontainer/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?logo=windows)](#requirements)
 
@@ -178,7 +178,7 @@ Set-VMProcessor -VMName "yourVM" -ExposeVirtualizationExtensions $true
 
 ## Download
 
-Download the latest installer or portable ZIP from [GitHub Releases](https://github.com/japperJ/Wincontainer/releases).
+Download the latest stable installer or portable ZIP from [GitHub Releases](https://github.com/japperJ/Wincontainer/releases). Beta prereleases are available through the Beta update channel. Each release includes `WinContainers-<tag>-checksums.json` with SHA-256 hashes, an SPDX SBOM, and GitHub artifact attestations; see [docs/RELEASE.md](docs/RELEASE.md) for verification and signing details.
 
 The installed application lives under `%LOCALAPPDATA%\WinContainers`. Portable builds can be extracted to any folder.
 
