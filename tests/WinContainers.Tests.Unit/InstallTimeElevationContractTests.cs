@@ -8,7 +8,7 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void MainWindowXaml_ShouldNotContainAdministratorWarningBanner()
     {
-        var source = ReadSource("src", "WinContainers.App", "MainWindow.xaml");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "MainWindow.xaml");
         var lower = source.ToLowerInvariant();
 
         source.Should().NotContain("AdminWarningBar");
@@ -19,7 +19,7 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void MainWindowXaml_ShouldShowInformationalAdministratorSessionNotice()
     {
-        var source = ReadSource("src", "WinContainers.App", "MainWindow.xaml");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "MainWindow.xaml");
         var notice = ExtractInfoBar(source, "AdminSessionNoticeBar");
 
         notice.Should().Contain("Severity=\"Informational\"");
@@ -36,7 +36,7 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void MainWindowCodeBehind_ShouldRemoveRuntimeAdministratorDetectionAndBanner()
     {
-        var source = ReadSource("src", "WinContainers.App", "MainWindow.xaml.cs");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "MainWindow.xaml.cs");
 
         source.Should().NotContain("using System.Security.Principal");
         source.Should().NotContain("WindowsPrincipal");
@@ -50,9 +50,9 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void MainWindowCodeBehind_ShouldMakeAdministratorSessionNoticeExistenceGatedOneTimePersistedAndNonDestructive()
     {
-        var source = ReadSource("src", "WinContainers.App", "MainWindow.xaml.cs");
-        var notice = ExtractMethod(source, "ShowAdministratorSessionNoticeIfNeeded");
-        var directory = ExtractMethod(source, "GetAdministratorSessionDirectory");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "MainWindow.xaml.cs");
+        var notice = TestSource.ExtractMethod(source, "ShowAdministratorSessionNoticeIfNeeded");
+        var directory = TestSource.ExtractMethod(source, "GetAdministratorSessionDirectory");
 
         notice.Should().Contain("Directory.Exists");
         notice.Should().Contain("GetAdministratorSessionDirectory()");
@@ -90,7 +90,7 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void AppSettings_ShouldDefaultAdministratorSessionNoticeShownToFalse()
     {
-        var source = ReadSource("src", "WinContainers.App", "Services", "AppSettings.cs");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Services", "AppSettings.cs");
 
         source.Should().Contain("public bool AdministratorSessionNoticeShown { get; set; }");
         Regex.IsMatch(source, @"AdministratorSessionNoticeShown\s*\{[^}]*\}\s*=\s*true").Should().BeFalse();
@@ -99,9 +99,9 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void OnboardingViewModel_ShouldCallSharedElevatedCommandRunnerForBothPrerequisiteActions()
     {
-        var source = ReadSource("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
-        var installWsl2 = ExtractMethod(source, "InstallWsl2Async");
-        var fixVirtualization = ExtractMethod(source, "FixVirtualizationAsync");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs");
+        var installWsl2 = TestSource.ExtractMethod(source, "InstallWsl2Async");
+        var fixVirtualization = TestSource.ExtractMethod(source, "FixVirtualizationAsync");
 
         installWsl2.Should().Contain("await ElevatedCommandRunner.RunAsync(");
         fixVirtualization.Should().Contain("await ElevatedCommandRunner.RunAsync(");
@@ -114,7 +114,7 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void AppSources_ShouldRequestElevationOnlyThroughSharedElevatedCommandRunner()
     {
-        var appRoot = GetRepositoryPath("src", "WinContainers.App");
+        var appRoot = TestSource.GetRepositoryPath("src", "WinContainers.App");
         var elevationPattern = new Regex(
             "(?i)(-Verb\\s+RunAs|Verb\\s*=\\s*['\"]runas['\"])",
             RegexOptions.Compiled);
@@ -127,17 +127,17 @@ public sealed class InstallTimeElevationContractTests
 
         matches.Should().Equal("Services/ElevatedCommandRunner.cs");
 
-        ReadSource("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs")
+        TestSource.ReadRepository("src", "WinContainers.App", "ViewModels", "OnboardingViewModel.cs")
             .Should().Contain("ElevatedCommandRunner.RunAsync(");
-        ReadSource("src", "WinContainers.App", "Services", "WslcUpdateService.cs")
+        TestSource.ReadRepository("src", "WinContainers.App", "Services", "WslcUpdateService.cs")
             .Should().Contain("ElevatedCommandRunner.RunAsync(");
     }
 
     [Fact]
     public void SettingsPageUpdateWslcButton_ShouldRequireConfirmationBeforeStartingTheUpdate()
     {
-        var source = ReadSource("src", "WinContainers.App", "Pages", "SettingsPage.xaml.cs");
-        var handler = ExtractMethod(source, "UpdateWslcButton_Click");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "Pages", "SettingsPage.xaml.cs");
+        var handler = TestSource.ExtractMethod(source, "UpdateWslcButton_Click");
 
         handler.Should().Contain("new ContentDialog");
         Regex.IsMatch(handler, @"Title\s*=\s*""Update WSLC""").Should().BeTrue();
@@ -178,8 +178,8 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void SettingsViewModelUpdateWslcAsync_ShouldReportCancellationWithoutErrorLogOrRetry()
     {
-        var source = ReadSource("src", "WinContainers.App", "ViewModels", "SettingsViewModel.cs");
-        var update = ExtractMethod(source, "UpdateWslcAsync");
+        var source = TestSource.ReadRepository("src", "WinContainers.App", "ViewModels", "SettingsViewModel.cs");
+        var update = TestSource.ExtractMethod(source, "UpdateWslcAsync");
 
         var cancellation = Regex.Match(
             update,
@@ -203,7 +203,7 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void Readme_ShouldDescribeInstallTimeOnlyElevationAndNonElevatedDefaultSession()
     {
-        var readme = ReadSource("README.md");
+        var readme = TestSource.ReadRepository("README.md");
         var lower = readme.ToLowerInvariant();
 
         lower.Should().NotContain("privileged_host_port");
@@ -226,7 +226,7 @@ public sealed class InstallTimeElevationContractTests
     [Fact]
     public void DeploymentSkill_ShouldDescribeNonElevatedSessionAndAdministratorStoreWithoutRunAsWorkflow()
     {
-        var skill = ReadSource(".github", "skills", "deploying-to-wincontainer", "SKILL.md");
+        var skill = TestSource.ReadRepository(".github", "skills", "deploying-to-wincontainer", "SKILL.md");
         var lower = skill.ToLowerInvariant();
 
         lower.Should().NotContain("elevated admin session");
@@ -268,9 +268,6 @@ public sealed class InstallTimeElevationContractTests
         return source[start..end];
     }
 
-    private static string ReadSource(params string[] segments)
-        => File.ReadAllText(GetRepositoryPath(segments));
-
     private static bool IsBuildOutput(string path)
     {
         var segments = path.Split(
@@ -281,21 +278,4 @@ public sealed class InstallTimeElevationContractTests
             || string.Equals(segment, "obj", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string GetRepositoryPath(params string[] segments)
-    {
-        var pathParts = new List<string>
-        {
-            AppContext.BaseDirectory,
-            "..",
-            "..",
-            "..",
-            "..",
-            ".."
-        };
-        pathParts.AddRange(segments);
-        return Path.GetFullPath(Path.Combine(pathParts.ToArray()));
-    }
-
-    private static string ExtractMethod(string source, string methodName) =>
-        TestSource.ExtractMethod(source, methodName);
 }

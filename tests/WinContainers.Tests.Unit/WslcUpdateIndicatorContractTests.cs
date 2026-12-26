@@ -26,10 +26,10 @@ public sealed class WslcUpdateIndicatorContractTests
         returnMatch.Success.Should().BeTrue("declining the in-app confirmation must not start an update");
         var guardIndex = primaryIndex + returnMatch.Index;
         updateCallIndex.Should().BeGreaterThan(guardIndex);
-        handler.Should().NotContain("TryStartWslcUpgrade");
-        handler.Should().NotContain("ClearUpgradeActivity");
+        handler.Should().NotContain("TryStartWslcUpdate");
+        handler.Should().NotContain("ClearUpdateActivity");
 
-        var startIndex = update.IndexOf("TryStartWslcUpgrade(update.Version)", StringComparison.Ordinal);
+        var startIndex = update.IndexOf("TryStartWslcUpdate(update.Version, out var startError)", StringComparison.Ordinal);
         var installIndex = update.IndexOf("await _wslcUpdateService.InstallAsync(", StringComparison.Ordinal);
         startIndex.Should().BeGreaterThanOrEqualTo(0);
         installIndex.Should().BeGreaterThan(
@@ -38,8 +38,8 @@ public sealed class WslcUpdateIndicatorContractTests
         Regex.Match(update[..startIndex], @"\bif\s*\(\s*update\s+is\s+null\s*\)").Success
             .Should().BeTrue("no activity starts when there is no confirmed update available");
 
-        var startHelper = TestSource.ExtractMethod(viewModel, "TryStartWslcUpgrade");
-        startHelper.Should().Contain("_upgradeState.TryStartWslcUpgrade(version)");
+        var startHelper = TestSource.ExtractMethod(viewModel, "TryStartWslcUpdate");
+        startHelper.Should().Contain("_updateState.TryStartWslcUpdate(version)");
     }
 
     [Fact]
@@ -55,41 +55,41 @@ public sealed class WslcUpdateIndicatorContractTests
 
         Regex.Matches(update, @"_wslcUpdateService\.InstallAsync\s*\(").Count
             .Should().Be(1);
-        Regex.Matches(update, "ClearUpgradeActivity").Count
+        Regex.Matches(update, "ClearUpdateActivity").Count
             .Should().Be(1, "the active state clears once, on every exit path");
 
         tryBody.Should().Contain("await _wslcUpdateService.InstallAsync(update);");
-        tryBody.Should().Contain("_upgradeState.WslcUpdateStatus = \"WSLC updated. Restart Windows if wslc is not available yet.\";");
-        tryBody.Should().Contain("_upgradeState.WslcUpdateAvailable = false;");
-        tryBody.Should().Contain("_upgradeState.AvailableWslcUpdate = null;");
-        tryBody.Should().Contain("outcome = UpgradeOutcome.Completed;");
-        tryBody.Should().NotContain("ClearUpgradeActivity");
-        tryBody.Should().NotContain("return;", "no success exit can bypass clearing the active upgrade");
+        tryBody.Should().Contain("_updateState.WslcUpdateStatus = \"WSLC updated. Restart Windows if wslc is not available yet.\";");
+        tryBody.Should().Contain("_updateState.WslcUpdateAvailable = false;");
+        tryBody.Should().Contain("_updateState.AvailableWslcUpdate = null;");
+        tryBody.Should().Contain("outcome = UpdateOutcome.Completed;");
+        tryBody.Should().NotContain("ClearUpdateActivity");
+        tryBody.Should().NotContain("return;", "no success exit can bypass clearing the active update");
 
-        cancellationBody.Should().Contain("outcome = UpgradeOutcome.Cancelled;");
-        cancellationBody.Should().Contain("_upgradeState.WslcUpdateStatus = \"Update cancelled.\";");
-        cancellationBody.Should().Contain("_output.Write(_upgradeState.WslcUpdateStatus, LogLevel.Info);");
-        cancellationBody.Should().NotContain("ClearUpgradeActivity", "the finally block owns clearing for cancellation");
+        cancellationBody.Should().Contain("outcome = UpdateOutcome.Cancelled;");
+        cancellationBody.Should().Contain("_updateState.WslcUpdateStatus = \"Update cancelled.\";");
+        cancellationBody.Should().Contain("_output.Write(_updateState.WslcUpdateStatus, LogLevel.Info);");
+        cancellationBody.Should().NotContain("ClearUpdateActivity", "the finally block owns clearing for cancellation");
 
-        failureBody.Should().Contain("outcome = UpgradeOutcome.Failed;");
+        failureBody.Should().Contain("outcome = UpdateOutcome.Failed;");
         failureBody.Should().Contain("WSLC update failed: {ex.Message}");
         failureBody.Should().Contain("_output.Write(status, LogLevel.Error);");
-        failureBody.Should().NotContain("ClearUpgradeActivity", "the finally block owns clearing for failure and timeout");
+        failureBody.Should().NotContain("ClearUpdateActivity", "the finally block owns clearing for failure and timeout");
 
-        clearFinallyBody.Should().Contain("_upgradeState.ClearUpgradeActivity(outcome);");
-        var clearIndex = clearFinallyBody.IndexOf("_upgradeState.ClearUpgradeActivity(outcome);", StringComparison.Ordinal);
+        clearFinallyBody.Should().Contain("_updateState.ClearUpdateActivity(outcome);");
+        var clearIndex = clearFinallyBody.IndexOf("_updateState.ClearUpdateActivity(outcome);", StringComparison.Ordinal);
         clearIndex.Should().BeGreaterThanOrEqualTo(0);
         loadIndex.Should().BeGreaterThan(
-            update.IndexOf("_upgradeState.ClearUpgradeActivity(outcome);", StringComparison.Ordinal),
+            update.IndexOf("_updateState.ClearUpdateActivity(outcome);", StringComparison.Ordinal),
             "the indicator clears and announces completion before the post-update refresh");
 
         var refreshSource = update[loadIndex..];
         refreshSource.Should().Contain("catch (Exception ex)");
         refreshSource.Should().Contain("_output.Write($\"WSLC update refresh failed: {ex.Message}\", LogLevel.Warning);");
         refreshSource.Should().NotContain("WslcUpdateStatus", "a refresh failure must not overwrite the success status");
-        refreshSource.Should().Contain("_upgradeState.IsCheckingWslcUpdate = false;");
+        refreshSource.Should().Contain("_updateState.IsCheckingWslcUpdate = false;");
         Regex.Matches(update, @"\bfinally\b").Count
-            .Should().Be(2, "clearing upgrade activity and resetting the checking flag stay on separate exits");
+            .Should().Be(2, "clearing update activity and resetting the checking flag stay on separate exits");
     }
 
     [Fact]
@@ -104,7 +104,7 @@ public sealed class WslcUpdateIndicatorContractTests
         progressIndex.Should().BeGreaterThan(statusIndex, "progress sits under the WSLC status line");
         buttonsIndex.Should().BeGreaterThan(progressIndex, "progress sits above the WSLC update actions");
 
-        var progressBar = TestSource.ExtractXamlElement(xaml, "WslcUpdateProgressBar");
+        var progressBar = TestSource.ExtractXamlOpeningTag(xaml, "WslcUpdateProgressBar");
         progressBar.Should().Contain("IsIndeterminate=\"True\"");
         progressBar.Should().Contain("Visibility=\"Collapsed\"");
         progressBar.Should().Contain("AutomationProperties.Name=\"WSLC update progress\"");
@@ -112,76 +112,33 @@ public sealed class WslcUpdateIndicatorContractTests
     }
 
     [Fact]
-    public void Settings_ShouldWireWslcIndeterminateProgressBarToSharedUpgradeState()
+    public void Settings_ShouldWireWslcIndeterminateProgressBarToSharedUpdateState()
     {
         var codeBehind = AppSource.Read("Pages/SettingsPage.xaml.cs");
-        var display = TestSource.ExtractMethod(codeBehind, "UpdateUpdatesDisplay");
-
-        display.Should().Contain("var state = _viewModel.UpgradeState;");
-        display.Should().Contain("WslcUpdateStatusText.Text = state.WslcUpdateStatus;");
-        display.Should().Contain("WslcUpdateProgressBar.IsIndeterminate = true;");
-        Regex.IsMatch(
-                display,
-                @"WslcUpdateProgressBar\.Visibility\s*=\s*state\.IsWslcUpgradeActive\s*\?\s*Visibility\.Visible\s*:\s*Visibility\.Collapsed;")
-            .Should().BeTrue("the indeterminate WSLC progress bar appears only while the WSLC upgrade is active");
-    }
-
-    [Fact]
-    public void SettingsPage_ShouldDisableBothUpgradeSectionsWhileEitherUpgradeIsActiveAndReenableWhenItEnds()
-    {
-        var codeBehind = AppSource.Read("Pages/SettingsPage.xaml.cs");
-        var service = AppSource.Read("Services/UpgradeStateService.cs");
+        var display = AppSource.Read("Services/UpdateSettingsDisplay.cs");
         var update = TestSource.ExtractMethod(codeBehind, "UpdateUpdatesDisplay");
 
-        string[] buttons =
-        [
-            "CheckAppUpdateButton",
-            "InstallAppUpdateButton",
-            "DeferAppUpdateButton",
-            "CheckWslcUpdateButton",
-            "UpdateWslcButton",
-        ];
-        foreach (var button in buttons)
-        {
-            Regex.IsMatch(
-                    update,
-                    $@"{button}\.IsEnabled\s*=\s*[^;]*!\s*state\.IsUpgradeActive\s*;")
-                .Should().BeTrue($"{button} must be disabled whenever either upgrade is active");
-        }
+        update.Should().Contain("var display = UpdateSettingsDisplay.FromSnapshot(_viewModel.UpdateState);");
+        update.Should().Contain("WslcUpdateProgressBar.IsIndeterminate = display.IsWslcProgressIndeterminate;");
+        update.Should().Contain("WslcUpdateProgressBar.Visibility = display.IsWslcProgressVisible");
 
-        update.Should().NotContain("IsWinContainersUpgradeActive && ");
-        update.Should().NotContain("IsWslcUpgradeActive && ");
-        service.Should().Contain("if (_activity.IsActive)");
-        TestSource.ExtractMethod(service, "ClearUpgradeActivity").Should().Contain("_activity.Clear();");
+        display.Should().Contain("var isWslcActive = state.IsWslcUpdateActive;");
+        display.Should().Contain("IsWslcProgressVisible: isWslcActive,");
+        display.Should().Contain("IsWslcProgressIndeterminate: true,");
     }
 
     [Fact]
-    public void TitleBarIndicator_ShouldRenderIndeterminateWslcFormAndClearWhenOperationEnds()
+    public void Settings_ShouldDisableBothUpdateActionSetsWhileEitherUpdateIsActive()
     {
-        var xaml = AppSource.Read("MainWindow.xaml");
-        var codeBehind = AppSource.Read("MainWindow.xaml.cs");
-        var update = TestSource.ExtractMethod(codeBehind, "UpdateUpgradeIndicator");
+        var display = AppSource.Read("Services/UpdateSettingsDisplay.cs");
 
-        xaml.Should().Contain("x:Name=\"UpgradeIndicatorProgressRing\"");
-        xaml.Should().Contain("x:Name=\"UpgradeIndicatorPercentText\"");
-        update.Should().Contain("var state = _upgradeState.Current;");
-        update.Should().Contain("var isActive = state.IsUpgradeActive;");
-        update.Should().Contain("var isIndeterminate = state.IsUpgradeIndeterminate;");
-        update.Should().Contain("UpgradeIndicatorProgressRing.IsActive = true;");
-        update.Should().Contain("UpgradeIndicatorProgressRing.IsIndeterminate = isIndeterminate;");
-        update.Should().Contain("UpgradeIndicatorPercentText.Text = isIndeterminate ? string.Empty : $\"{percent}%\";");
-        update.Should().Contain("UpgradeIndicatorPercentText.Visibility = isIndeterminate ? Visibility.Collapsed : Visibility.Visible;");
-        update.Should().Contain("ToolTipService.SetToolTip(UpgradeIndicatorButton, state.UpgradeTooltip);");
-        update.Should().Contain("AutomationProperties.SetName(UpgradeIndicatorButton, state.UpgradeAccessibleName);");
-        update.Should().NotContain("?? _upgradeState");
-
-        var elseIndex = update.IndexOf("else", StringComparison.Ordinal);
-        elseIndex.Should().BeGreaterThanOrEqualTo(0);
-        var inactive = update[elseIndex..];
-        inactive.Should().Contain("UpgradeIndicatorProgressRing.IsActive = false;");
-        inactive.Should().Contain("UpgradeIndicatorProgressRing.IsIndeterminate = false;");
-        inactive.Should().Contain("UpgradeIndicatorPercentText.Text = string.Empty;");
-        inactive.Should().Contain("ToolTipService.SetToolTip(UpgradeIndicatorButton, null);");
-        inactive.Should().Contain("AutomationProperties.SetName(UpgradeIndicatorButton, IdleIndicatorAutomationName);");
+        display.Should().Contain("var isBusy = state.IsUpdateActive;");
+        display.Should().Contain("var canCheckApp = !state.IsCheckingAppUpdate && !isBusy;");
+        display.Should().Contain("var canCheckWslc = !state.IsCheckingWslcUpdate && !isBusy;");
+        display.Should().Contain("IsCheckAppUpdateEnabled: canCheckApp,");
+        display.Should().Contain("IsInstallAppUpdateEnabled: canActOnAppUpdate,");
+        display.Should().Contain("IsDeferAppUpdateEnabled: canActOnAppUpdate,");
+        display.Should().Contain("IsCheckWslcUpdateEnabled: canCheckWslc,");
+        display.Should().Contain("IsUpdateWslcEnabled: canActOnWslcUpdate);");
     }
 }

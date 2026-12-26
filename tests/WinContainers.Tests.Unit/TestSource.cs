@@ -85,7 +85,7 @@ internal static class TestSource
         throw new InvalidOperationException($"Block after '{marker}' was not closed.");
     }
 
-    public static string ExtractXamlElement(string xaml, string xName)
+    public static string ExtractXamlOpeningTag(string xaml, string xName)
     {
         var marker = $"x:Name=\"{xName}\"";
         var index = xaml.IndexOf(marker, StringComparison.Ordinal);
