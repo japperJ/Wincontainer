@@ -9,6 +9,10 @@ updates:
     labels:
       - "dependencies"
       - ".NET"
+    # FluentAssertions 8.x moved to the Xceed Community License; stay on 6.x.
+    ignore:
+      - dependency-name: "FluentAssertions"
+        versions: [">= 8.0.0"]
     groups:
       nuget-minor-and-patch:
         patterns:
