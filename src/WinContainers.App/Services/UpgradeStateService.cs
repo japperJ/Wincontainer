@@ -32,6 +32,12 @@ public sealed class UpgradeStateService
     /// <summary>Raised on the UI thread whenever upgrade state changes.</summary>
     public event EventHandler? StateChanged;
 
+    /// <summary>
+    /// Raised on the UI thread when an upgrade starts, finishes, fails, or is cancelled.
+    /// Percent ticks never raise this event.
+    /// </summary>
+    public event EventHandler<string>? AnnouncementRequested;
+
     public bool IsCheckingAppUpdate
     {
         get
@@ -345,6 +351,7 @@ public sealed class UpgradeStateService
 
     public bool TryStartWinContainersUpgrade(string version, bool portable)
     {
+        string? announcement;
         lock (_gate)
         {
             if (!_activity.TryStartWinContainers(version, portable))
@@ -353,9 +360,15 @@ public sealed class UpgradeStateService
             }
 
             _appUpdateStatus = _activity.StatusText ?? _appUpdateStatus;
+            announcement = _activity.StatusText;
         }
 
         RaiseStateChanged();
+        if (announcement is not null)
+        {
+            RaiseAnnouncement(announcement);
+        }
+
         return true;
     }
 
@@ -387,6 +400,7 @@ public sealed class UpgradeStateService
 
     public bool TryStartWslcUpgrade(string version)
     {
+        string? announcement;
         lock (_gate)
         {
             if (!_activity.TryStartWslc(version))
@@ -395,24 +409,46 @@ public sealed class UpgradeStateService
             }
 
             _wslcUpdateStatus = _activity.StatusText ?? _wslcUpdateStatus;
+            announcement = _activity.StatusText;
         }
 
         RaiseStateChanged();
+        if (announcement is not null)
+        {
+            RaiseAnnouncement(announcement);
+        }
+
         return true;
     }
 
     public void ClearUpgradeActivity()
     {
         var wasActive = false;
+        string? announcement = null;
         lock (_gate)
         {
             wasActive = _activity.IsActive;
+            var activeKind = _activity.ActiveKind;
             _activity.Clear();
+            if (wasActive)
+            {
+                announcement = activeKind == UpgradeKind.Wslc
+                    ? _wslcUpdateStatus
+                    : _appUpdateStatus;
+                if (string.IsNullOrWhiteSpace(announcement)
+                    || announcement.StartsWith("Downloading ", StringComparison.Ordinal))
+                {
+                    announcement = activeKind == UpgradeKind.Wslc
+                        ? "WSLC update finished."
+                        : "WinContainers update finished.";
+                }
+            }
         }
 
         if (wasActive)
         {
             RaiseStateChanged();
+            RaiseAnnouncement(announcement!);
         }
     }
 
@@ -431,5 +467,22 @@ public sealed class UpgradeStateService
         }
 
         dispatcher.TryEnqueue(() => StateChanged?.Invoke(this, EventArgs.Empty));
+    }
+
+    private void RaiseAnnouncement(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message) || AnnouncementRequested is null)
+        {
+            return;
+        }
+
+        var dispatcher = _dispatcher;
+        if (dispatcher is null || dispatcher.HasThreadAccess)
+        {
+            AnnouncementRequested?.Invoke(this, message);
+            return;
+        }
+
+        dispatcher.TryEnqueue(() => AnnouncementRequested?.Invoke(this, message));
     }
 }

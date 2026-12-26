@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
 using Windows.UI;
 using WinContainers_App.Services;
 using WinContainers_App.ViewModels;
@@ -9,9 +10,12 @@ namespace WinContainers_App.Pages;
 
 public sealed partial class SettingsPage : Page
 {
+    public const string ScrollToUpdatesParameter = "scrollToUpdates";
+
     private readonly SettingsViewModel _viewModel;
     private bool _isLoading;
     private bool _isSyncingAiState;
+    private bool _scrollToUpdatesOnLoad;
 
     public SettingsPage()
     {
@@ -20,6 +24,18 @@ public sealed partial class SettingsPage : Page
         _viewModel = ViewModelLocator.SettingsViewModel;
         Loaded += SettingsPage_Loaded;
         Unloaded += SettingsPage_Unloaded;
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        _scrollToUpdatesOnLoad = string.Equals(e.Parameter as string, ScrollToUpdatesParameter, StringComparison.Ordinal);
+    }
+
+    public void ScrollToUpdates()
+    {
+        UpdateLayout();
+        UpdatesCard.StartBringIntoView();
     }
 
     internal void RefreshAiState()
@@ -70,6 +86,11 @@ public sealed partial class SettingsPage : Page
             StorageStoreWarnBox.Value = _viewModel.StorageWarnStoreSizeGb;
             UpdateStorageDisplay();
             UpdateStatusDisplay();
+            if (_scrollToUpdatesOnLoad)
+            {
+                _scrollToUpdatesOnLoad = false;
+                ScrollToUpdates();
+            }
         }
         finally
         {
