@@ -2,6 +2,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
     [string]$OutputDirectory = (Join-Path (Get-Location) "dist\release-$Tag"),
+    [string]$PfxPath = "",
+    [string]$PfxPassword = "",
     [switch]$Publish,
     [switch]$Force
 )
@@ -37,6 +39,8 @@ $buildParams = @{
     Version = $version
     Channel = $channel
 }
+if ($PfxPath) { $buildParams.PfxPath = $PfxPath }
+if ($PfxPassword) { $buildParams.PfxPassword = $PfxPassword }
 if ($Force) { $buildParams.Force = $true }
 & (Join-Path $root "tools\build-release.ps1") @buildParams
 if ($LASTEXITCODE -ne 0) { throw "Release build failed." }
@@ -65,25 +69,28 @@ $declaredNames = @($declared | ForEach-Object { $_.RelativeFileName })
 $notProduced = @($declaredNames | Where-Object { -not (Test-Path (Join-Path $output $_)) })
 if ($notProduced.Count -gt 0) { throw "Velopack declared assets that were not produced: $($notProduced -join ', ')." }
 
-$assets = @(foreach ($name in @($declaredNames + @("releases.$channelName.json", "RELEASES-$channelName", "assets.$channelName.json"))) {
+$declaredAssets = @(foreach ($name in @($declaredNames + @("releases.$channelName.json", "RELEASES-$channelName", "assets.$channelName.json"))) {
     $path = Join-Path $output $name
-    if (-not (Test-Path $path)) { throw "Missing release asset: $path" }
-    Get-Item $path
+    if (-not (Test-Path -LiteralPath $path)) { throw "Missing release asset: $path" }
+    Get-Item -LiteralPath $path
 })
 
 # A package for a different version or channel must never reach a release
 # unannounced; fail instead of publishing an updater that cannot install.
-$stray = @(Get-ChildItem $output -File | Where-Object {
-    $_.Extension -in @(".nupkg", ".zip", ".exe") -and $_.Name -notin $assets.Name
+$stray = @(Get-ChildItem -LiteralPath $output -File | Where-Object {
+    $_.Extension -in @(".nupkg", ".zip", ".exe") -and $_.Name -notin $declaredAssets.Name
 })
 if ($stray.Count -gt 0) { throw "Release output contains artifacts that would not be published: $($stray.Name -join ', ')." }
-$checksumEntries = foreach ($asset in $assets) {
-    $hash = (Get-FileHash $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    [ordered]@{ name = $asset.Name; sizeBytes = $asset.Length; sha256 = $hash }
-}
+
 $checksumPath = Join-Path $output "WinContainers-$Tag-checksums.json"
-[ordered]@{ schemaVersion = 1; releaseTag = $Tag; algorithm = "sha256"; assets = @($checksumEntries) } |
-    ConvertTo-Json -Depth 5 | Set-Content $checksumPath -Encoding utf8NoBOM
+& (Join-Path $root "tools\write-release-checksums.ps1") -ReleaseDir $output -Tag $Tag
+if ($LASTEXITCODE -ne 0) { throw "Checksum generation failed." }
+$checksumManifest = Get-Content -LiteralPath $checksumPath -Raw | ConvertFrom-Json
+$assets = @(foreach ($entry in $checksumManifest.assets) {
+    $path = Join-Path $output $entry.name
+    if (-not (Test-Path -LiteralPath $path)) { throw "Missing release asset: $path" }
+    Get-Item -LiteralPath $path
+})
 & (Join-Path $root "tools\test-release-contracts.ps1") -PolicyPath (Join-Path $output "update-policy.json") -ChecksumPath $checksumPath
 if ($LASTEXITCODE -ne 0) { throw "Release contract validation failed." }
 
@@ -105,6 +112,6 @@ if (-not $remoteTagExists) {
 $releaseArgs = @("release", "create", $Tag, "--verify-tag", "--title", "$Tag $channel", "--generate-notes")
 if (-not $Publish) { $releaseArgs += "--draft" }
 if ($isPrerelease) { $releaseArgs += "--prerelease" }
-$releaseArgs += @($assets.FullName, $checksumPath, (Join-Path $output "update-policy.json"))
+$releaseArgs += @($assets.FullName, $checksumPath)
 & gh @releaseArgs
 if ($LASTEXITCODE -ne 0) { throw "GitHub release creation failed." }

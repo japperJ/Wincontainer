@@ -29,6 +29,9 @@ if ($ChecksumPath) {
     # though every other asset is present, so require it explicitly.
     $version = $manifest.releaseTag.Substring(1)
     $channel = if ($version.Contains("-")) { "beta" } else { "stable" }
+    if ($manifest.PSObject.Properties.Name -contains "channel" -and [string]$manifest.channel -ne $channel) {
+        throw "Checksum manifest channel '$($manifest.channel)' does not match release tag '$($manifest.releaseTag)' (expected '$channel')."
+    }
     $required = "WinContainers-$version-$channel-full.nupkg"
     if ($names -notcontains $required) { throw "Checksum manifest must publish the full update package: $required" }
 }

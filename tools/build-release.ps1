@@ -2,8 +2,9 @@ param(
     [string]$Configuration = "Release",
     [string]$Version = "0.0.1",
     [string]$PfxPath = "",
+    [string]$PfxPassword = "",
     [ValidateSet("Stable", "Beta")]
-    [string]$Channel = "Stable",
+    [string]$Channel,
     [switch]$Force
 )
 
@@ -11,6 +12,25 @@ $ErrorActionPreference = "Stop"
 $solutionDir = Split-Path $PSScriptRoot -Parent
 $solutionFile = Join-Path $solutionDir "WinContainers.slnx"
 $appProject = Join-Path $solutionDir "src\WinContainers.App\WinContainers.App.csproj"
+
+# Strict SemVer: numeric identifiers must not carry leading zeros. A tag such as
+# v0.2.00-beta.1a is normalized to 0.2.0-beta.1a by vpk, which makes the packed
+# asset names disagree with the version the updater derives from the tag.
+$strictNumber = '0|[1-9]\d*'
+$semverPattern = "($strictNumber)\.($strictNumber)\.($strictNumber)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+if ($Version -notmatch "^$semverPattern$") {
+    throw "Version must be a normalized SemVer value without leading zeros: $Version"
+}
+
+# Stable versions have no prerelease suffix and use the Stable channel; prerelease
+# versions use the Beta channel. Derive the channel when omitted, but fail closed
+# when an explicit channel disagrees with the version.
+$versionChannel = if ($Version.Contains("-")) { "Beta" } else { "Stable" }
+if (-not $PSBoundParameters.ContainsKey("Channel") -or [string]::IsNullOrWhiteSpace($Channel)) {
+    $Channel = $versionChannel
+} elseif ($Channel -ne $versionChannel) {
+    throw "Channel '$Channel' does not match version '$Version' (expected '$versionChannel'). Stable versions have no prerelease suffix; Beta versions use a -<prerelease> suffix."
+}
 $channelName = $Channel.ToLowerInvariant()
 
 # Clean up any previously published WinContainers process that could lock build output
@@ -20,8 +40,9 @@ Get-Process -Name "WinContainers.App" -ErrorAction SilentlyContinue | ForEach-Ob
 }
 
 # Default PFX path if not specified
+$defaultPfxPath = Join-Path $PSScriptRoot "WinContainers-dev.pfx"
 if (-not $PfxPath) {
-    $PfxPath = Join-Path $PSScriptRoot "WinContainers-dev.pfx"
+    $PfxPath = $defaultPfxPath
 }
 
 Write-Host "=== Building WinContainers v$Version ===" -ForegroundColor Cyan
@@ -104,14 +125,34 @@ if ($Force) {
     Get-ChildItem $releaseDir -File | Where-Object {
         $_.Name -in @("assets.$channelName.json", "releases.$channelName.json", "RELEASES-$channelName") -or
         $_.Name -match "^WinContainers-$channelName-" -or
-        $_.Name -match "^WinContainers-[0-9].*-$channelName-(full|delta)\.nupkg$"
+        $_.Name -match "^WinContainers-[0-9].*-$channelName-(full|delta)\.nupkg$" -or
+        $_.Name -match "^WinContainers-v.*-checksums\.json$" -or
+        $_.Name -match "^WinContainers-v.*-sbom\."
     } | Remove-Item -Force
 }
 
+$signingRequested = Test-Path -LiteralPath $PfxPath
+$effectivePfxPassword = $PfxPassword
+if (-not $effectivePfxPassword) {
+    $effectivePfxPassword = $env:WINCONTAINERS_PFX_PASSWORD
+}
+if (-not $effectivePfxPassword) {
+    $effectivePfxPassword = $env:WINCONTAINERS_SIGNING_PFX_PASSWORD
+}
+if ($signingRequested -and -not $effectivePfxPassword) {
+    if ($PfxPath -eq $defaultPfxPath) {
+        $effectivePfxPassword = "WinContainers-dev"
+    } else {
+        throw "PfxPassword or WINCONTAINERS_PFX_PASSWORD is required when signing with $PfxPath."
+    }
+}
+
+$timestampUrl = "http://timestamp.digicert.com"
 $signArgs = @()
-if (Test-Path $PfxPath) {
+if ($signingRequested) {
     Write-Host "  Signing with: $PfxPath" -ForegroundColor Yellow
-    $signArgs = @("--signParams", "sign /fd SHA256 /a /f `"$PfxPath`" /p WinContainers-dev")
+    $signParams = "sign /fd SHA256 /td SHA256 /tr $timestampUrl /f `"$PfxPath`" /p `"$effectivePfxPassword`""
+    $signArgs = @("--signParams", $signParams)
 } else {
     Write-Host "  No PFX found at $PfxPath - building unsigned" -ForegroundColor Yellow
     Write-Host "  Run: pwsh tools/generate-cert.ps1" -ForegroundColor Yellow
@@ -154,8 +195,38 @@ if ($LASTEXITCODE -ne 0) { throw "Installer bootstrapper build failed" }
 Copy-Item (Join-Path $bootstrapperDir "InstallerBootstrapper.exe") $setupPath -Force
 Remove-Item $payloadPath -Force
 
-# 6. Clean up dotnet build server processes (MSBuild node reuse leaves dotnet.exe alive)
-Write-Host "--- Step 6: Cleaning up build server processes ---" -ForegroundColor Yellow
+if ($signingRequested) {
+    Write-Host "--- Step 5b: Signing installer bootstrapper ---" -ForegroundColor Yellow
+    $signtoolCommand = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    $signtoolPath = if ($signtoolCommand) { $signtoolCommand.Source } else { $null }
+    if (-not $signtoolPath) {
+        $sdkRoots = @(
+            "${env:ProgramFiles(x86)}\Windows Kits\10\bin",
+            "${env:ProgramFiles}\Windows Kits\10\bin"
+        ) | Where-Object { Test-Path -LiteralPath $_ }
+        $signtoolPath = $sdkRoots |
+            ForEach-Object {
+                Get-ChildItem -LiteralPath $_ -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match '\\x64\\' } |
+                    Sort-Object FullName -Descending
+            } |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $signtoolPath) {
+        throw "signtool.exe was not found; cannot sign the installer bootstrapper."
+    }
+    & $signtoolPath sign /fd SHA256 /td SHA256 /tr $timestampUrl /f $PfxPath /p $effectivePfxPassword $setupPath
+    if ($LASTEXITCODE -ne 0) { throw "Installer bootstrapper signing failed" }
+}
+
+# 6. Include the update policy contract with the release assets
+Write-Host "--- Step 6: Copying update policy ---" -ForegroundColor Yellow
+$policyPath = Join-Path $solutionDir "update-policy.json"
+if (-not (Test-Path -LiteralPath $policyPath)) { throw "Missing update-policy.json at $policyPath" }
+Copy-Item -LiteralPath $policyPath -Destination (Join-Path $releaseDir "update-policy.json") -Force
+
+# 7. Clean up dotnet build server processes (MSBuild node reuse leaves dotnet.exe alive)
+Write-Host "--- Step 7: Cleaning up build server processes ---" -ForegroundColor Yellow
 dotnet build-server shutdown *> $null
 Write-Host "  Build servers shut down."
 
