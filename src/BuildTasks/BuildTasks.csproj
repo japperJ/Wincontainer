@@ -10,5 +10,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Build.Framework" Version="17.14.28" />
     <PackageReference Include="Microsoft.Build.Utilities.Core" Version="17.14.28" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" VersionOverride="11.0.1" />
   </ItemGroup>
 </Project>
