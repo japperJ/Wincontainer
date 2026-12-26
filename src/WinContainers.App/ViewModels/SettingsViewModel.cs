@@ -3,7 +3,6 @@ using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers_App.Services;
 using LogLevel = WinContainers_App.Services.LogLevel;
-using Velopack;
 using System.Collections.ObjectModel;
 
 namespace WinContainers_App.ViewModels;
@@ -16,29 +15,25 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly IWslcServiceClient _serviceClient;
     private readonly ChatHistoryStore _chatHistory;
     private readonly StorageUsageService _storageUsage;
+    private readonly UpgradeStateService _upgradeState;
 
-    private bool _isCheckingWslcUpdate;
     public bool IsCheckingWslcUpdate
     {
-        get => _isCheckingWslcUpdate;
-        private set => SetProperty(ref _isCheckingWslcUpdate, value);
+        get => _upgradeState.IsCheckingWslcUpdate;
+        private set => _upgradeState.IsCheckingWslcUpdate = value;
     }
 
-    private bool _wslcUpdateAvailable;
     public bool WslcUpdateAvailable
     {
-        get => _wslcUpdateAvailable;
-        private set => SetProperty(ref _wslcUpdateAvailable, value);
+        get => _upgradeState.WslcUpdateAvailable;
+        private set => _upgradeState.WslcUpdateAvailable = value;
     }
 
-    private string _wslcUpdateStatus = "Use Check for updates to look for a newer WSLC release.";
     public string WslcUpdateStatus
     {
-        get => _wslcUpdateStatus;
-        private set => SetProperty(ref _wslcUpdateStatus, value);
+        get => _upgradeState.WslcUpdateStatus;
+        private set => _upgradeState.WslcUpdateStatus = value;
     }
-
-    private WslcUpdateInfo? _availableWslcUpdate;
 
     private string? _portText;
     public string? PortText
@@ -173,28 +168,23 @@ public partial class SettingsViewModel : ViewModelBase
     public string AppVersion => UpdateService.CurrentVersion;
     public bool IsPortable => UpdateService.IsPortable;
 
-    private bool _isCheckingAppUpdate;
     public bool IsCheckingAppUpdate
     {
-        get => _isCheckingAppUpdate;
-        private set => SetProperty(ref _isCheckingAppUpdate, value);
+        get => _upgradeState.IsCheckingAppUpdate;
+        private set => _upgradeState.IsCheckingAppUpdate = value;
     }
 
-    private bool _appUpdateAvailable;
     public bool AppUpdateAvailable
     {
-        get => _appUpdateAvailable;
-        private set => SetProperty(ref _appUpdateAvailable, value);
+        get => _upgradeState.AppUpdateAvailable;
+        private set => _upgradeState.AppUpdateAvailable = value;
     }
 
-    private string _appUpdateStatus = "Use Check for updates to look for a newer WinContainers release.";
     public string AppUpdateStatus
     {
-        get => _appUpdateStatus;
-        private set => SetProperty(ref _appUpdateStatus, value);
+        get => _upgradeState.AppUpdateStatus;
+        private set => _upgradeState.AppUpdateStatus = value;
     }
-
-    private UpdateInfo? _availableAppUpdate;
 
     private string _aiProviderKind = "OpenAiCompatible";
     public string AiProviderKind
@@ -320,7 +310,7 @@ public partial class SettingsViewModel : ViewModelBase
         set => SetProperty(ref _storageWarnStoreSizeGb, value);
     }
 
-    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient, ChatHistoryStore chatHistory, StorageUsageService storageUsage)
+    public SettingsViewModel(IOutputService output, AppSettingsService settingsService, WslcUpdateService wslcUpdateService, IWslcServiceClient serviceClient, ChatHistoryStore chatHistory, StorageUsageService storageUsage, UpgradeStateService upgradeStateService)
     {
         _output = output;
         _settingsService = settingsService;
@@ -328,6 +318,7 @@ public partial class SettingsViewModel : ViewModelBase
         _serviceClient = serviceClient;
         _chatHistory = chatHistory;
         _storageUsage = storageUsage;
+        _upgradeState = upgradeStateService;
     }
 
     private bool _isLoading;
@@ -544,7 +535,7 @@ public partial class SettingsViewModel : ViewModelBase
     {
         IsCheckingAppUpdate = true;
         AppUpdateAvailable = false;
-        _availableAppUpdate = null;
+        _upgradeState.AvailableAppUpdate = null;
         try
         {
             var update = await UpdateService.CheckForUpdatesAsync(UpdateChannel);
@@ -555,7 +546,7 @@ public partial class SettingsViewModel : ViewModelBase
             var latest = _settingsService.Load();
             latest.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
             _settingsService.Save(latest);
-            _availableAppUpdate = update;
+            _upgradeState.AvailableAppUpdate = update;
             AppUpdateAvailable = update is not null && !string.Equals(
                 latest.DeferredUpdateVersion, update.TargetFullRelease.Version.ToString(), StringComparison.OrdinalIgnoreCase);
             AppUpdateStatus = AppUpdateAvailable
@@ -575,20 +566,24 @@ public partial class SettingsViewModel : ViewModelBase
 
     public async Task InstallAppUpdateAsync()
     {
-        if (_availableAppUpdate is null)
+        var update = _upgradeState.AvailableAppUpdate;
+        if (update is null)
         {
             return;
         }
 
         IsCheckingAppUpdate = true;
+        if (!_upgradeState.TryStartWinContainersUpgrade(update.TargetFullRelease.Version.ToString(), IsPortable))
+        {
+            IsCheckingAppUpdate = false;
+            return;
+        }
+
         try
         {
-            AppUpdateStatus = IsPortable
-                ? "Downloading the portable update. Close WinContainers and replace the portable folder when prompted."
-                : $"Downloading WinContainers {_availableAppUpdate.TargetFullRelease.Version}...";
-            await UpdateService.DownloadAndApplyAsync(_availableAppUpdate, UpdateChannel);
+            await UpdateService.DownloadAndApplyAsync(update, UpdateChannel);
             AppUpdateAvailable = false;
-            _availableAppUpdate = null;
+            _upgradeState.AvailableAppUpdate = null;
             AppUpdateStatus = IsPortable
                 ? "Portable update downloaded. Restart from the new folder to finish the update."
                 : "Update downloaded. WinContainers will restart to apply it.";
@@ -600,19 +595,20 @@ public partial class SettingsViewModel : ViewModelBase
         }
         finally
         {
+            _upgradeState.ClearUpgradeActivity();
             IsCheckingAppUpdate = false;
         }
     }
 
     public void DeferAppUpdate()
     {
-        if (_availableAppUpdate is null)
+        if (_upgradeState.AvailableAppUpdate is null)
         {
             return;
         }
 
         var settings = _settingsService.Load();
-        settings.DeferredUpdateVersion = _availableAppUpdate.TargetFullRelease.Version.ToString();
+        settings.DeferredUpdateVersion = _upgradeState.AvailableAppUpdate.TargetFullRelease.Version.ToString();
         _settingsService.Save(settings);
         AppUpdateAvailable = false;
         AppUpdateStatus = "Update deferred. Use Check for updates to review it again.";
@@ -622,14 +618,15 @@ public partial class SettingsViewModel : ViewModelBase
     {
         IsCheckingWslcUpdate = true;
         WslcUpdateAvailable = false;
-        _availableWslcUpdate = null;
+        _upgradeState.AvailableWslcUpdate = null;
         try
         {
             var installedVersion = await _serviceClient.GetVersionAsync();
-            _availableWslcUpdate = await _wslcUpdateService.CheckForUpdateAsync(installedVersion);
-            WslcUpdateAvailable = _availableWslcUpdate is not null;
+            var update = await _wslcUpdateService.CheckForUpdateAsync(installedVersion);
+            _upgradeState.AvailableWslcUpdate = update;
+            WslcUpdateAvailable = update is not null;
             WslcUpdateStatus = WslcUpdateAvailable
-                ? $"WSLC {_availableWslcUpdate!.Version} is available."
+                ? $"WSLC {update!.Version} is available."
                 : $"WSLC is up to date ({WslcVersionFormatter.Format(installedVersion)}).";
         }
         catch (Exception ex)
@@ -645,19 +642,26 @@ public partial class SettingsViewModel : ViewModelBase
 
     public async Task UpdateWslcAsync()
     {
-        if (_availableWslcUpdate is null)
+        var update = _upgradeState.AvailableWslcUpdate;
+        if (update is null)
         {
             return;
         }
 
         IsCheckingWslcUpdate = true;
+        if (!_upgradeState.TryStartWslcUpgrade(update.Version))
+        {
+            IsCheckingWslcUpdate = false;
+            return;
+        }
+
         try
         {
-            WslcUpdateStatus = $"Downloading WSLC {_availableWslcUpdate.Version}...";
-            await _wslcUpdateService.InstallAsync(_availableWslcUpdate);
+            await _wslcUpdateService.InstallAsync(update);
             WslcUpdateStatus = "WSLC updated. Restart Windows if wslc is not available yet.";
             WslcUpdateAvailable = false;
-            _availableWslcUpdate = null;
+            _upgradeState.AvailableWslcUpdate = null;
+            _upgradeState.ClearUpgradeActivity();
             await LoadAsync();
         }
         catch (OperationCanceledException)
@@ -672,6 +676,7 @@ public partial class SettingsViewModel : ViewModelBase
         }
         finally
         {
+            _upgradeState.ClearUpgradeActivity();
             IsCheckingWslcUpdate = false;
         }
     }

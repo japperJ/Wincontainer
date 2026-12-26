@@ -49,6 +49,7 @@ public partial class App : Application
 
         services.AddSingleton<IOutputService>(_ => OutputService.Instance);
         services.AddSingleton<AppSettingsService>();
+        services.AddSingleton<UpgradeStateService>();
         services.AddSingleton<StorageUsageService>();
         services.AddSingleton<INavigationService, NavigationService>();
         services.AddSingleton<IDialogService>(sp =>
