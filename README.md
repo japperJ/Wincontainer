@@ -7,7 +7,7 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 
 ## What It Does
 
-- **Containers** — view, start, stop, restart, rename, remove, inspect, open a terminal, toggle LAN access, and open live logs.
+- **Containers** — group containers by Compose Project, start/stop/remove/rename whole groups, view WSLC runtime-wide stats, and manage individual containers (start/stop/restart/rename/remove, inspect, terminal, LAN access, logs).
 - **Images** — pull, build from a Dockerfile, inspect, remove, load a `.tar` image (path or base64), and upload large images in chunks.
 - **Volumes & networks** — list, create, inspect, and remove resources.
 - **Compose Projects / Stacks** — import a Compose file by paste or file path (with `.env`, overrides, profiles, anchors, and full interpolation), inspect a value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup.
@@ -28,6 +28,10 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 ## Table of Contents
 
 - [Screenshots](#screenshots)
+- [Why WinContainers?](#why-wincontainers)
+- [Desktop workspace](#desktop-workspace)
+- [Security and trust model](#security-and-trust-model)
+- [Current boundaries](#current-boundaries)
 - [Requirements](#requirements)
 - [Download](#download)
 - [Compose Projects (Stacks)](#compose-projects-stacks)
@@ -39,6 +43,58 @@ WinContainers is a lightweight WinUI 3 app for containers, Docker Compose Projec
 - [AI Assistant](#ai-assistant)
 - [Runtime](#runtime)
 - [Open Source](#open-source)
+
+## Why WinContainers?
+
+WinContainers is intentionally focused rather than a Docker Desktop clone:
+
+- **WSLC-native, no second runtime** — `wslc.exe` is the only container engine. The app runs non-elevated and shares the same `wslc-cli-<user>` session as your shell, scripts, and CI; no Docker Desktop, daemon, or Kubernetes layer is required. MIT licensed.
+- **Built-in MCP server with guarded automation** — Streamable HTTP MCP at `/mcp`, a packaged `deploying-to-wincontainer` operational skill, local-only access by default, bearer-token + HTTPS guardrails for remote clients, and fail-closed human Allow/Deny elicitation for destructive tools.
+- **One fail-closed review model** — Compose Projects, image builds, templates, and AI/MCP mutations use shared validated contracts rather than separate planners. Compatibility Reviews are value-free, bound to single-use expiring tokens, re-planned against fresh inventory, and backed by real `wslc` capability probes; stale or blocked reviews cannot be applied.
+- **Image Build everywhere** — build Dockerfiles from the Images page, REST (`POST /api/images/build`), MCP/AI `build_image`, or Compose `build:`. Build Arguments stay protected and redacted, output is bounded to a 256 KiB tail with a 30-minute timeout, and registry-policy denials are classified as `policy_blocked`.
+- **Deep log and access tooling** — SSE log streaming with polling fallback, detached always-on-top Log Windows (per-source geometry, wrap, pause/resume, level filter, copy, clear, Output pop-out), and a confirmation-gated LAN access toggle for published ports.
+- **Explicit Template Catalog** — installable templates must declare a versioned, validated definition (digest-pinned image, typed parameters, named secrets, fixed readiness check). Raw Compose text is never executed, and every install records non-secret provenance.
+- **Protected values by default** — DPAPI-protected configuration, staged read-only Compose secrets/configs, redaction in API/MCP/AI/UI outcomes, and an explicit warning when `wslc` requires secret values on the process command line.
+
+## Desktop workspace
+
+Everything below is available in the WinUI app alongside the REST, MCP, and AI surfaces:
+
+| Area | What you can do |
+|---|---|
+| **Containers** | Group containers by Compose Project or group, expand/collapse groups, start/stop/remove/rename a whole group, and act on individual containers. Shows a WSLC runtime-wide stats summary (CPU, working set, private bytes, measured `wslc` processes). |
+| **Create Container** | Search Docker Hub images, set a container name, add port mappings and named or bind-mount volumes, and define environment variables. |
+| **Container detail** | Manage lifecycle actions (including desktop restart/rename), inspect details, open a terminal, view live logs, pop out Log Windows, and manage per-container access endpoints and LAN access with confirmation. |
+| **Images** | Pull images, build from a Dockerfile with masked Build Arguments, inspect, remove, load `.tar` images from a path or base64, and upload large images in chunks. |
+| **Template Catalog** | Browse/search first-party templates, configure typed parameters, preview installs, supply required secrets only at approval, run readiness checks, and inspect provenance. |
+| **Stacks (Compose Projects)** | Import from pasted YAML or a file path, edit profiles, inspect the value-free Compatibility Review, and apply **Up / Restart / Stop / Down / Remove** with ownership-safe cleanup. |
+| **Volumes and Networks** | List, create, inspect, and remove resources through the same typed runtime path. |
+| **Terminal** | Open interactive command execution in a running container and use command templates. |
+| **Settings** | Configure API port and bearer token, remote API access, MCP server/logging/confirmation toggles, AI provider, and template sources (HTTP(S) URLs or local folders); view **WSLC Storage** usage/free-space warnings; manage app and WSLC update channels. |
+| **Tray and windows** | The tray icon provides **Open WinContainers** and **Exit**. Detached Log Windows have their own taskbar entry; while any Log Window is open, closing the main window hides it instead of exiting. |
+
+## Security and trust model
+
+- **One runtime, typed commands** — all container and Compose operations go through `IWslcDriver`/`WslcCommands`; there is no raw-argument pass-through or alternate runtime.
+- **Non-elevated by default** — the app, service, MCP, and AI use `wslc-cli-<user>`. Elevation is limited to prerequisite installation and confirmed WSLC updates; the old administrator session is never enumerated, merged, or migrated.
+- **Fail-closed reviews** — Compose and image-build reviews are value-free, capability-backed, single-use, expiring, and re-planned on apply. Blocked or stale reviews refuse mutation; partial outcomes list retained resources honestly with no automatic rollback.
+- **Protected values** — stored configuration and secrets use DPAPI; Compose secrets/configs are staged as read-only files; environment values, secrets, and Build Arguments are redacted from reviews, outcomes, REST/MCP/AI responses, and logs. Build Arguments are never returned or logged.
+- **Honest process-argument caveat** — `wslc` has no `--env-file`, so template secrets passed as `--env NAME=value` are briefly visible to local process listings. The app emits `secret_visible_in_process_arguments`, never returns or logs the command line, and never records secret values in provenance.
+- **MCP and API boundaries** — loopback-only by default. Remote API access requires explicit enablement, a bearer token, and an HTTPS certificate; plaintext remote HTTP is refused. Destructive MCP tools require in-request Allow/Deny elicitation and fail closed if the client cannot elicit or returns a malformed response; disabling confirmation is an explicit automation bypass.
+- **Registry policy** — the engine enforces `WSLContainerRegistryAllowlist`; image builds classify policy denials as `policy_blocked` with guidance. WinContainers does not pre-read Intune/GPO policies.
+
+## Current boundaries
+
+WinContainers is intentionally narrower than a full Docker Desktop or Kubernetes suite:
+
+- **Single session** — operates in the non-elevated `wslc-cli-<user>` session only; there is no combined multi-session view.
+- **No Kubernetes/k3s, Swarm scheduling, scaling, or auto-heal**.
+- **Image limits** — no tag/push, registry login/auth, image save/export, prune/disk-usage center, or update-available badges. Image builds do not expose `--secret`, `--output`, `--verbose`, `--iidfile`, multi-platform builds, or stdin contexts/Dockerfiles.
+- **Container limits** — no GPU, `--cap-add`/`--cap-drop`, registry selector, `--rm`, live attach/export, events timeline, filesystem diff, notifications, or full live dashboard table. The tray is Open/Exit only; endpoints are per-container rather than a global endpoints page.
+- **Compose limits** — `include:` and `extends:` are rejected; only documented keys are applied and unsupported keys become blocked rows. There is no Compose daemon/CLI compatibility, Swarm scheduling, or guaranteed auto-heal; Compose `restart` uses the typed `wslc container restart` command where supported.
+- **Template limits** — installable definitions are currently explicit single-service definitions (the bundled PostgreSQL template is the only installable seed); multi-service Compose-driven templates are future work. Raw catalog Compose text is never treated as executable.
+- **MCP and AI limits** — MCP intentionally omits container `rename` and `restart`; container rename/restart remain desktop features. The AI Assistant is alpha.
+- **Platform and policy** — Windows 11; WSL 2.9.3+ with virtualization and `wslc`. Intune/GPO policy is not pre-read; engine registry-policy denials are surfaced as `policy_blocked`.
 
 ## Requirements
 
