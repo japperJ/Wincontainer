@@ -39,12 +39,6 @@ Get-Process -Name "WinContainers.App" -ErrorAction SilentlyContinue | ForEach-Ob
     $_.Kill()
 }
 
-# Default PFX path if not specified
-$defaultPfxPath = Join-Path $PSScriptRoot "WinContainers-dev.pfx"
-if (-not $PfxPath) {
-    $PfxPath = $defaultPfxPath
-}
-
 Write-Host "=== Building WinContainers v$Version ===" -ForegroundColor Cyan
 Write-Host "  Configuration: $Configuration"
 Write-Host "  Solution dir:  $solutionDir"
@@ -131,7 +125,12 @@ if ($Force) {
     } | Remove-Item -Force
 }
 
-$signingRequested = Test-Path -LiteralPath $PfxPath
+# Signing is opt-in: only an explicitly supplied PFX is used. Never pick up a
+# local development certificate automatically.
+$signingRequested = -not [string]::IsNullOrWhiteSpace($PfxPath)
+if ($signingRequested -and -not (Test-Path -LiteralPath $PfxPath)) {
+    throw "PFX not found at $PfxPath."
+}
 $effectivePfxPassword = $PfxPassword
 if (-not $effectivePfxPassword) {
     $effectivePfxPassword = $env:WINCONTAINERS_PFX_PASSWORD
@@ -140,13 +139,10 @@ if (-not $effectivePfxPassword) {
     $effectivePfxPassword = $env:WINCONTAINERS_SIGNING_PFX_PASSWORD
 }
 if ($signingRequested -and -not $effectivePfxPassword) {
-    if ($PfxPath -eq $defaultPfxPath) {
-        $effectivePfxPassword = "WinContainers-dev"
-    } else {
-        throw "PfxPassword or WINCONTAINERS_PFX_PASSWORD is required when signing with $PfxPath."
-    }
+    throw "PfxPassword or WINCONTAINERS_PFX_PASSWORD is required when signing with $PfxPath."
 }
 
+$iconPath = Join-Path $solutionDir "src\WinContainers.App\Assets\AppIcon.ico"
 $timestampUrl = "http://timestamp.digicert.com"
 $signArgs = @()
 if ($signingRequested) {
@@ -154,14 +150,16 @@ if ($signingRequested) {
     $signParams = "sign /fd SHA256 /td SHA256 /tr $timestampUrl /f `"$PfxPath`" /p `"$effectivePfxPassword`""
     $signArgs = @("--signParams", $signParams)
 } else {
-    Write-Host "  No PFX found at $PfxPath - building unsigned" -ForegroundColor Yellow
-    Write-Host "  Run: pwsh tools/generate-cert.ps1" -ForegroundColor Yellow
+    Write-Host "  Building unsigned (no -PfxPath supplied)." -ForegroundColor Yellow
 }
 
 & $vpk pack `
-    --packVersion $Version `
     --packId WinContainers `
+    --packTitle WinContainers `
+    --packAuthors japperJ `
+    --packVersion $Version `
     --mainExe WinContainers.App.exe `
+    --icon $iconPath `
     --packDir $publishDir `
     --outputDir $releaseDir `
     --channel $channelName `
@@ -187,6 +185,8 @@ dotnet publish $bootstrapperProject `
     -r win-x64 `
     --self-contained `
     -p:BootstrapPayloadPath=$payloadPath `
+    -p:Version=$Version `
+    -p:InformationalVersion=$Version `
     -p:UseSharedCompilation=false `
     -o $bootstrapperDir `
     --nologo -v q

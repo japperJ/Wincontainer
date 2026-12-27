@@ -5,6 +5,14 @@ repository workflows and workflows distributed to external agents.
 
 ## Language
 
+**WinContainers**:
+The product-facing name of the application, installer, and WinGet package.
+_Avoid_: Wincontainer for the installed product
+
+**Wincontainer**:
+The repository and project name used in source paths, contributor documentation, and agent guidance.
+_Avoid_: WinContainers for the repository or project
+
 **Operational Skill**:
 An Agent Skill that teaches an agent how to deploy, diagnose, or operate Wincontainer.
 Only **Operational Skills** are eligible for the **MCP Skill Catalog**.

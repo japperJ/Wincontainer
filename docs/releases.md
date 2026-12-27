@@ -37,13 +37,37 @@ Beta tags create GitHub prereleases and use the Beta update channel.
 `tools/build-release.ps1` derives the channel from the version when `-Channel`
 is omitted and rejects a channel that disagrees with the version.
 
-Unsigned releases are supported. A local PFX may be supplied to
-`tools/build-release.ps1` or `scripts/publish-release.ps1` with `-PfxPath` and
-`-PfxPassword` (or `WINCONTAINERS_PFX_PASSWORD`); signing credentials must never
-be committed. Tag builds sign automatically when the optional
+Unsigned releases are supported. Signing is opt-in: pass a local PFX explicitly
+to `tools/build-release.ps1` or `scripts/publish-release.ps1` with `-PfxPath`
+and `-PfxPassword` (or `WINCONTAINERS_PFX_PASSWORD`); signing credentials must
+never be committed. A local `tools/WinContainers-dev.pfx` is never picked up
+automatically. Tag builds sign automatically when the optional
 `WINCONTAINERS_SIGNING_PFX_BASE64` and `WINCONTAINERS_SIGNING_PFX_PASSWORD`
 repository secrets are configured. See [RELEASE.md](RELEASE.md) for the full
 checklist, signing details, and release-notes template.
+
+## WinGet
+
+Stable releases are published to the Windows Package Manager community
+repository as `japperJ.WinContainers`. The package installs
+`WinContainers-stable-Setup.exe` as an `exe` installer with `--silent`, x64,
+per-user scope, a Windows 11 minimum, and `RequireExplicitUpgrade: true`. Beta
+prereleases are not submitted to WinGet.
+
+The in-app Velopack updater remains the primary update path. Because the
+manifest sets `RequireExplicitUpgrade: true`, `winget upgrade --all` skips
+WinContainers while an explicit `winget upgrade japperJ.WinContainers` still
+works. Each published Stable release must keep `WinContainers-stable-Setup.exe`
+immutable so the manifest's `InstallerSha256` keeps matching.
+
+The first package version is submitted manually with `wingetcreate new` and
+must complete the Microsoft CLA process. After that package is merged,
+`.github/workflows/winget.yml` submits update pull requests for published Stable
+releases using the official `wingetcreate` tool and the `WINGET_TOKEN`
+repository secret (a classic PAT with `public_repo` scope). The workflow skips
+prereleases and can also be run with `workflow_dispatch` for a specific stable
+tag. The `winget install --id japperJ.WinContainers --exact` command belongs in
+the README only after the package is live.
 
 ## CI
 
