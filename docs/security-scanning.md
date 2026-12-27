@@ -6,13 +6,33 @@ WinContainers runs CodeQL on pushes, pull requests, and a weekly schedule, and r
 
 | Rule | Issue | Decision | Rationale |
 | --- | --- | --- | --- |
+| `cs/command-line-injection` | #307 | Fixed | `WslcDriver` launches `wslc.exe` with structured `ProcessStartInfo.ArgumentList` argv tokens plus identifier validation; no request value is concatenated into a command line. |
+| `PinnedDependenciesID` | #308 | Fixed | All GitHub Actions references are pinned to full commit SHAs with version comments; Dependabot keeps them updated. |
 | `BinaryArtifactsID` | #309 | Fixed | Removed generated XAML compiler satellite assemblies from HEAD and ignored `en-DK/` build output. |
+| `CodeReviewID` | #310 | Accepted with solo-maintainer bypass | Branch protection requires one approving review and dismisses stale reviews; admin bypass remains for single-maintainer merges. |
+| `SASTID` | #311 | Accepted (historical gap) | CodeQL runs on all new pushes and pull requests; the alert counts older changesets that predate the CodeQL workflow and clears as the rolling window advances. |
 | `FuzzingID` | #312 | Not pursued now | Parsers are local, bounded, fail-closed, and covered by focused tests; a fuzz harness is not justified for the current desktop POC scope. |
 | `CIIBestPracticesID` | #312 | Not pursued now | External badge registration and ongoing criteria maintenance are disproportionate to the project's current pre-1.0, single-maintainer scope. |
+
+## Command-line construction (`cs/command-line-injection`, issue #307)
+
+`WslcCommands` builds every `wslc.exe` invocation as a structured argv token list, and `WslcDriver` passes those tokens through `ProcessStartInfo.ArgumentList` with `UseShellExecute = false`. Request-derived values (container references, image references, resource names, hostnames, options) are validated before use; paths, labels, environment entries, build arguments, and shell scripts are passed as literal tokens with NUL rejection. Process launches never route through `cmd.exe` or a host shell. The intentionally raw `container exec` pass-through still accepts caller-supplied container command syntax, but it is tokenized using Windows `CommandLineToArgvW` rules and passed as separate argv entries, so arbitrary command syntax is confined to the container workload and cannot alter the host process invocation. `WslcCommands.FormatCommandLine` is used only for display previews and command-line-length checks.
+
+## Pinned GitHub Actions (`PinnedDependenciesID`, issue #308)
+
+Every `uses:` reference in `.github/workflows/` is pinned to a 40-character commit SHA with a version comment (for example `uses: actions/checkout@<sha> # v7.0.1`). Dependabot's `github-actions` ecosystem configuration updates pinned SHAs through grouped pull requests, so the pins remain current without dropping back to mutable tags.
 
 ## Binary artifacts (`BinaryArtifactsID`, issue #309)
 
 The four `en-DK/*.resources.dll` files were generated XAML compiler satellite assemblies, not runtime dependencies. They are identical copies of the `en` resource assembly produced by the `FixCulture` MSBuild task in [`src/BuildTasks/FixCulture.cs`](../src/BuildTasks/FixCulture.cs) during XAML compilation. They were removed from HEAD with `git rm`, and `en-DK/` is ignored so local build output stays untracked. Git history was not rewritten; removing them from HEAD is sufficient for the alert. A clean solution build still generates the satellite assemblies in the NuGet package tool directory, not in the repository.
+
+## Code review and branch protection (`CodeReviewID`, issue #310)
+
+`master` is protected with a required `build-and-test` status check and a required approving review (`required_approving_review_count: 1`, stale reviews dismissed on new pushes). Because WinContainers is currently a single-maintainer project, administrators retain bypass so the maintainer can merge their own pull requests when no second reviewer is available. The Scorecard `Code-Review` finding also counts historical changesets merged before the policy existed and cannot be satisfied by self-approval; it is accepted as a solo-maintainer limitation rather than bypassed by weakening the review requirement.
+
+## Static analysis (`SASTID`, issue #311)
+
+CodeQL analyzes C# on every push to `master`, every pull request, and a weekly schedule, using a manual `dotnet build` of `WinContainers.slnx`. Scorecard's `SAST` check looks at the last ~30 merged pull requests and requires a successful SAST result on each head SHA. The workflow was added on 2026-12-26, so the current warning reflects pre-CodeQL history in that rolling window, not a gap in current coverage. All commits merged since the workflow landed have CodeQL analysis; the finding clears naturally as older pull requests age out of the window.
 
 ## Fuzzing (`FuzzingID`, issue #312)
 
