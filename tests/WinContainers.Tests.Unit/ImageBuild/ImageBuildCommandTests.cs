@@ -15,7 +15,8 @@ public sealed class ImageBuildCommandTests
             ContextPath = @"C:\src\myapp"
         });
 
-        command.Should().Be(@"image build --progress plain --tag myapp:latest ""C:\src\myapp""");
+        command.Should().Equal(
+            "image", "build", "--progress", "plain", "--tag", "myapp:latest", @"C:\src\myapp");
     }
 
     [Fact]
@@ -41,13 +42,17 @@ public sealed class ImageBuildCommandTests
             Pull = true
         });
 
-        command.Should().Be(
-            @"image build --progress plain --tag registry.local/app:1.2 " +
-            @"--file ""C:\src\context with spaces\docker\Dockerfile.dev"" " +
-            @"--build-arg A_KEY=a=value --build-arg ""Z_KEY=z value"" " +
-            @"--target runtime " +
-            @"--label ""org.example.a=first value"" --label org.example.z=last " +
-            @"--no-cache --pull ""C:\src\context with spaces""");
+        command.Should().Equal(
+            "image", "build", "--progress", "plain",
+            "--tag", "registry.local/app:1.2",
+            "--file", @"C:\src\context with spaces\docker\Dockerfile.dev",
+            "--build-arg", "A_KEY=a=value",
+            "--build-arg", "Z_KEY=z value",
+            "--target", "runtime",
+            "--label", "org.example.a=first value",
+            "--label", "org.example.z=last",
+            "--no-cache", "--pull",
+            @"C:\src\context with spaces");
     }
 
     [Fact]
@@ -64,7 +69,7 @@ public sealed class ImageBuildCommandTests
         command.Should().NotContain("--output");
         command.Should().NotContain("--verbose");
         command.Should().NotContain("--iidfile");
-        command.Should().Contain("--progress plain");
+        WslcCommands.FormatCommandLine(command).Should().Contain("--progress plain");
     }
 
     [Fact]

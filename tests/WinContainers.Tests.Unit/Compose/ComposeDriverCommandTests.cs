@@ -19,8 +19,11 @@ public sealed class ComposeDriverCommandTests
 
         var command = WslcCommands.NetworkCreate("demo_default", labels);
 
-        command.Should().Be(
-            "network create --label wincontainer.compose.managed=true --label wincontainer.compose.project=demo demo_default");
+        command.Should().Equal(
+            "network", "create",
+            "--label", "wincontainer.compose.managed=true",
+            "--label", "wincontainer.compose.project=demo",
+            "demo_default");
     }
 
     [Fact]
@@ -34,8 +37,11 @@ public sealed class ComposeDriverCommandTests
 
         var command = WslcCommands.VolumeCreate("demo_data", labels);
 
-        command.Should().Be(
-            "volume create --label wincontainer.compose.managed=true --label wincontainer.compose.project=demo demo_data");
+        command.Should().Equal(
+            "volume", "create",
+            "--label", "wincontainer.compose.managed=true",
+            "--label", "wincontainer.compose.project=demo",
+            "demo_data");
     }
 
     [Fact]
@@ -59,15 +65,21 @@ public sealed class ComposeDriverCommandTests
 
         var command = WslcCommands.Run(spec);
 
-        command.Should().Be(
-            "run --detach --name demo-web --publish 8080:80 --volume demo_data:/usr/share/nginx/html " +
-            "--env API_TOKEN=secret --network demo_default " +
-            "--label wincontainer.compose.managed=true --label wincontainer.compose.project=demo --label wincontainer.compose.service=web " +
+        command.Should().Equal(
+            "run", "--detach",
+            "--name", "demo-web",
+            "--publish", "8080:80",
+            "--volume", "demo_data:/usr/share/nginx/html",
+            "--env", "API_TOKEN=secret",
+            "--network", "demo_default",
+            "--label", "wincontainer.compose.managed=true",
+            "--label", "wincontainer.compose.project=demo",
+            "--label", "wincontainer.compose.service=web",
             "nginx:alpine");
     }
 
     [Fact]
-    public void WslcCommands_Run_ContainerRunSpec_ShouldQuoteAwkwardLabelValues()
+    public void WslcCommands_Run_ContainerRunSpec_ShouldKeepAwkwardLabelValuesAsSingleTokens()
     {
         var spec = new ContainerRunSpec
         {
@@ -80,7 +92,8 @@ public sealed class ComposeDriverCommandTests
 
         var command = WslcCommands.Run(spec);
 
-        command.Should().Be("run --detach --label \"wincontainer.compose.project=my project\" nginx:alpine");
+        command.Should().Equal(
+            "run", "--detach", "--label", "wincontainer.compose.project=my project", "nginx:alpine");
     }
 
     [Fact]
@@ -111,21 +124,40 @@ public sealed class ComposeDriverCommandTests
             }
         };
 
-        WslcCommands.Run(spec).Should().Be(
-            "run --detach --tmpfs /run:size=64m --dns 1.1.1.1 --dns-search example.test " +
-            "--dns-option ndots:1 --network demo_default --network-alias api --network-alias backend " +
-            "--restart unless-stopped --stop-signal SIGTERM --stop-timeout 12 --cpus 0.5 --memory 256m " +
-            "--pids-limit 64 --health-cmd \"curl -f http://localhost/health\" --health-interval 10s " +
-            "--health-timeout 3s --health-retries 3 --health-start-period 5s api:latest");
+        WslcCommands.Run(spec).Should().Equal(
+            "run", "--detach",
+            "--tmpfs", "/run:size=64m",
+            "--dns", "1.1.1.1",
+            "--dns-search", "example.test",
+            "--dns-option", "ndots:1",
+            "--network", "demo_default",
+            "--network-alias", "api",
+            "--network-alias", "backend",
+            "--restart", "unless-stopped",
+            "--stop-signal", "SIGTERM",
+            "--stop-timeout", "12",
+            "--cpus", "0.5",
+            "--memory", "256m",
+            "--pids-limit", "64",
+            "--health-cmd", "curl -f http://localhost/health",
+            "--health-interval", "10s",
+            "--health-timeout", "3s",
+            "--health-retries", "3",
+            "--health-start-period", "5s",
+            "api:latest");
     }
 
     [Fact]
     public void WslcCommands_ShouldBuildTypedNetworkConnectAndStopCommands()
     {
         WslcCommands.NetworkConnect("demo_backend", "api-1", ["api", "backend"])
-            .Should().Be("network connect --network-alias api --network-alias backend demo_backend api-1");
+            .Should().Equal(
+                "network", "connect",
+                "--network-alias", "api",
+                "--network-alias", "backend",
+                "demo_backend", "api-1");
         WslcCommands.ContainerStop("api-1", "SIGINT", 7)
-            .Should().Be("container stop --signal SIGINT --time 7 api-1");
+            .Should().Equal("container", "stop", "--signal", "SIGINT", "--time", "7", "api-1");
     }
 
     [Fact]
@@ -133,17 +165,20 @@ public sealed class ComposeDriverCommandTests
     {
         var command = WslcCommands.ContainerAddHostEntry("api-1", "gateway.local", "172.18.0.1");
 
-        command.Should().Contain("container exec api-1");
-        command.Should().Contain("/etc/hosts");
-        command.Should().Contain("gateway.local");
-        command.Should().Contain("172.18.0.1");
+        command.Take(5).Should().Equal("container", "exec", "api-1", "sh", "-c");
+        command.Should().HaveCount(6);
+        command[5].Should().Contain("/etc/hosts");
+        command[5].Should().Contain("gateway.local");
+        command[5].Should().Contain("172.18.0.1");
     }
 
     [Fact]
-    public void WslcCommands_ContainerRestart_ShouldQuoteId()
+    public void WslcCommands_ContainerRestart_ShouldEmitStructuredTokensAndValidateId()
     {
-        WslcCommands.ContainerRestart("abc123").Should().Be("container restart abc123");
-        WslcCommands.ContainerRestart("id with space").Should().Be("container restart \"id with space\"");
+        WslcCommands.ContainerRestart("abc123").Should().Equal("container", "restart", "abc123");
+
+        var act = () => WslcCommands.ContainerRestart("id with space");
+        act.Should().Throw<ArgumentException>();
     }
 
     [Fact]

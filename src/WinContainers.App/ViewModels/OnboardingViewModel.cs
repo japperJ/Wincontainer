@@ -233,7 +233,7 @@ public partial class OnboardingViewModel : ViewModelBase
                 return;
             }
 
-            var result = await RunCommandAsync($"\"{wslcPath}\" --version");
+            var result = await RunWslcCommandAsync(wslcPath, WslcCommands.Version());
             var output = NormalizeCommandOutput(result.Output);
             if (result.ExitCode != 0)
             {
@@ -243,7 +243,7 @@ public partial class OnboardingViewModel : ViewModelBase
                 return;
             }
 
-            var runtimeResult = await RunCommandAsync($"\"{wslcPath}\" {WslcCommands.ContainerPs()}");
+            var runtimeResult = await RunWslcCommandAsync(wslcPath, WslcCommands.ContainerPs());
             var runtimeOutput = NormalizeCommandOutput(runtimeResult.Output);
             WslcAvailable = runtimeResult.ExitCode == 0;
             if (WslcAvailable)
@@ -575,19 +575,26 @@ public partial class OnboardingViewModel : ViewModelBase
         return (process.ExitCode, output.Trim());
     }
 
-    private static async Task<(int ExitCode, string Output)> RunCommandAsync(string command, int timeoutSeconds = 15)
+    private static async Task<(int ExitCode, string Output)> RunWslcCommandAsync(
+        string wslcPath,
+        IReadOnlyList<string> arguments,
+        int timeoutSeconds = 15)
     {
+        var startInfo = new ProcessStartInfo(wslcPath)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
         using var process = new Process
         {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c {command}",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            }
+            StartInfo = startInfo
         };
 
         process.Start();

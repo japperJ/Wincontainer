@@ -1142,18 +1142,22 @@ public class RuntimeContractTests
     }
 
     [Fact]
-    public void WslcCommands_ShouldGenerateExpectedCommandStrings()
+    public void WslcCommands_ShouldGenerateExpectedArgvTokens()
     {
-        WslcCommands.Version().Should().Be("--version");
-        WslcCommands.ContainerPs().Should().Be("container ps --all --format json");
-        WslcCommands.ContainerStart("abc").Should().Be("container start abc");
-        WslcCommands.ContainerStop("abc").Should().Be("container stop abc");
-        WslcCommands.ImageLs().Should().Be("image ls --format json");
-        WslcCommands.ImagePull("nginx").Should().Be("image pull nginx");
-        WslcCommands.ImageLoad(@"C:\images\app.tar").Should().Be(@"image load --input ""C:\images\app.tar""");
-        WslcCommands.ImageLoad(@"C:\Users\me\my image.tar").Should().Be(@"image load --input ""C:\Users\me\my image.tar""");
-        WslcCommands.VolumeLs().Should().Be("volume ls --format json");
-        WslcCommands.NetworkLs().Should().Be("network ls --format json");
+        WslcCommands.Version().Should().Equal("--version");
+        WslcCommands.ContainerPs().Should().Equal("container", "ps", "--all", "--format", "json");
+        WslcCommands.ContainerStart("abc").Should().Equal("container", "start", "abc");
+        WslcCommands.ContainerStop("abc").Should().Equal("container", "stop", "abc");
+        WslcCommands.ContainerLogs("abc", 25).Should().Equal("logs", "--tail", "25", "abc");
+        WslcCommands.ContainerLogsFollow("abc").Should().Equal("logs", "--follow", "abc");
+        WslcCommands.ContainerLogsFollow("abc", DateTimeOffset.Parse("2026-12-20T18:08:27Z"))
+            .Should().Equal("logs", "--follow", "--since", "2026-12-20T18:08:27Z", "abc");
+        WslcCommands.ImageLs().Should().Equal("image", "ls", "--format", "json");
+        WslcCommands.ImagePull("nginx").Should().Equal("image", "pull", "nginx");
+        WslcCommands.ImageLoad(@"C:\images\app.tar").Should().Equal("image", "load", "--input", @"C:\images\app.tar");
+        WslcCommands.ImageLoad(@"C:\Users\me\my image.tar").Should().Equal("image", "load", "--input", @"C:\Users\me\my image.tar");
+        WslcCommands.VolumeLs().Should().Equal("volume", "ls", "--format", "json");
+        WslcCommands.NetworkLs().Should().Equal("network", "ls", "--format", "json");
     }
 
     [Fact]
@@ -1266,22 +1270,53 @@ public class RuntimeContractTests
     [Fact]
     public void WslcRuntimeProbe_ShouldUseAContainerCommandInsteadOfVersionOnly()
     {
-        WslcCommands.ContainerPs().Should().NotBe(WslcCommands.Version());
-        WslcCommands.ContainerPs().Should().Contain("container ps");
+        WslcCommands.ContainerPs().Should().NotEqual(WslcCommands.Version());
+        WslcCommands.ContainerPs().Should().Contain("container");
+        WslcCommands.ContainerPs().Should().Contain("ps");
     }
 
     [Fact]
-    public void WslcCommands_ShouldQuoteSpacesInArgs()
+    public void WslcCommands_ShouldRejectInvalidIdentifiersAndKeepLegitimateValues()
     {
-        WslcCommands.ContainerStart("my container").Should().Contain("\"my container\"");
-        WslcCommands.ImagePull("my image:v2").Should().Be("image pull \"my image:v2\"");
+        WslcCommands.ContainerStart("demo-web_1.2").Should().Equal("container", "start", "demo-web_1.2");
+        WslcCommands.ImagePull("registry.local:5000/ns/app:tag@sha256:abc123")
+            .Should().Equal("image", "pull", "registry.local:5000/ns/app:tag@sha256:abc123");
+        WslcCommands.ImageLoad(@"C:\Users\me\my image.tar")
+            .Should().Equal("image", "load", "--input", @"C:\Users\me\my image.tar");
+
+        var invalidContainer = () => WslcCommands.ContainerStart("my container");
+        invalidContainer.Should().Throw<ArgumentException>();
+
+        var optionLikeContainer = () => WslcCommands.ContainerStop("--help");
+        optionLikeContainer.Should().Throw<ArgumentException>();
+
+        var invalidImage = () => WslcCommands.ImagePull("my image:v2");
+        invalidImage.Should().Throw<ArgumentException>();
+
+        var invalidNetwork = () => WslcCommands.NetworkCreate("bad/name");
+        invalidNetwork.Should().Throw<ArgumentException>();
+
+        var tooLongContainer = () => WslcCommands.ContainerInspect(new string('a', 256));
+        tooLongContainer.Should().Throw<ArgumentException>();
+
+        var controlCommand = () => WslcCommands.ContainerExecShell("abc", "echo\0x");
+        controlCommand.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void WslcCommands_ShouldRenderQuotedCommandLineForDisplay()
+    {
+        WslcCommands.FormatCommandLine(["image", "pull", "my image:v2"])
+            .Should().Be("image pull \"my image:v2\"");
+        WslcCommands.FormatCommandLine(["container", "start", "my container"])
+            .Should().Be("container start \"my container\"");
     }
 
     [Fact]
     public void WslcCommands_ShouldRoundTripAwkwardArgumentsThroughWindowsCommandLineParsing()
     {
-        // Every value a caller passes is one argv token: whatever CommandLineToArgvW recovers
-        // from the rendered command line has to be exactly the value that went in.
+        // Every value a caller passes is one argv token. The display renderer must quote every
+        // token so CommandLineToArgvW recovers exactly the value that went in.
         string[] awkwardArguments =
         [
             "plain",
@@ -1299,7 +1334,7 @@ public class RuntimeContractTests
 
         foreach (var argument in awkwardArguments)
         {
-            var commandLine = WslcCommands.ImagePull(argument);
+            var commandLine = WslcCommands.FormatCommandLine(["image", "pull", argument]);
 
             ParseWindowsCommandLine(commandLine).Should().Equal(
                 ["image", "pull", argument],
@@ -1394,7 +1429,7 @@ public class RuntimeContractTests
     {
         var command = WslcCommands.Run("linuxserver/heimdall:latest", "heimdall97");
 
-        command.Should().Be("run --detach --name heimdall97 linuxserver/heimdall:latest");
+        command.Should().Equal("run", "--detach", "--name", "heimdall97", "linuxserver/heimdall:latest");
         command.Should().NotContain("--restart");
     }
 
@@ -1403,7 +1438,7 @@ public class RuntimeContractTests
     {
         var command = WslcCommands.Run("api:latest", "api", network: "famnet");
 
-        command.Should().Be("run --detach --name api --network famnet api:latest");
+        command.Should().Equal("run", "--detach", "--name", "api", "--network", "famnet", "api:latest");
     }
 
     [Fact]
@@ -1411,7 +1446,7 @@ public class RuntimeContractTests
     {
         var command = WslcCommands.Run("api:latest", network: " ");
 
-        command.Should().Be("run --detach api:latest");
+        command.Should().Equal("run", "--detach", "api:latest");
     }
 
     [Fact]
@@ -1419,7 +1454,7 @@ public class RuntimeContractTests
     {
         var command = WslcCommands.Run("alpine:latest", "probe", command: "sleep 300");
 
-        command.Should().Be("run --detach --name probe alpine:latest sleep 300");
+        command.Should().Equal("run", "--detach", "--name", "probe", "alpine:latest", "sleep", "300");
     }
 
     [Fact]
@@ -1427,14 +1462,14 @@ public class RuntimeContractTests
     {
         var command = WslcCommands.Run("alpine:latest", command: "sh -c \"echo hi\"");
 
-        command.Should().Be("run --detach alpine:latest sh -c \"\\\"echo\" \"hi\\\"\"");
+        command.Should().Equal("run", "--detach", "alpine:latest", "sh", "-c", "\"echo", "hi\"");
     }
 
     [Fact]
     public void WslcCommands_ContainerRemove_ShouldAppendForceFlag()
     {
-        WslcCommands.ContainerRemove("c1", force: true).Should().Be("container rm --force c1");
-        WslcCommands.ContainerRemove("c1").Should().Be("container rm c1");
+        WslcCommands.ContainerRemove("c1", force: true).Should().Equal("container", "rm", "--force", "c1");
+        WslcCommands.ContainerRemove("c1").Should().Equal("container", "rm", "c1");
     }
 
     [Fact]
@@ -2458,22 +2493,33 @@ public class RuntimeContractTests
     public void WslcCommands_ShouldGenerateContainerExecCommands()
     {
         WslcCommands.ContainerExecCommand("abc", "ls -lap /")
-            .Should().Be("container exec abc ls -lap /");
+            .Should().Equal("container", "exec", "abc", "ls", "-lap", "/");
         WslcCommands.ContainerExecShell("abc", "printf 'hello'")
-            .Should().Be("container exec abc sh -c \"printf 'hello'\"");
+            .Should().Equal("container", "exec", "abc", "sh", "-c", "printf 'hello'");
         WslcCommands.ContainerExecShell("abc", "echo ok", "bash")
-            .Should().Be("container exec abc bash -c \"echo ok\"");
+            .Should().Equal("container", "exec", "abc", "bash", "-c", "echo ok");
     }
 
     [Fact]
-    public void ContainerExecShell_ShouldQuoteAShellCommandThatEndsInABackslashOrHoldsAQuote()
+    public void WslcCommands_ContainerExecCommand_ShouldTokenizeRawCommandWithWindowsRules()
     {
-        // A hand-rolled "\"{command}\"" leaves the closing quote escaped when the command ends in
-        // a backslash, so the shell receives a truncated command. The argv quoter must render it.
+        WslcCommands.ContainerExecCommand("abc", "sh -c \"echo hi\"")
+            .Should().Equal("container", "exec", "abc", "sh", "-c", "echo hi");
+        WslcCommands.ContainerExecCommand("abc", "printf \\\"x\\\"")
+            .Should().Equal("container", "exec", "abc", "printf", "\"x\"");
+        WslcCommands.ContainerExecCommand("abc", "echo C:\\\\dir\\\\")
+            .Should().Equal("container", "exec", "abc", "echo", @"C:\\dir\\");
+    }
+
+    [Fact]
+    public void ContainerExecShell_ShouldPreserveShellCommandEndingInABackslashOrHoldingAQuoteAsOneToken()
+    {
+        // With ArgumentList the shell command is one literal argv token; no quote escaping can
+        // truncate a command that ends in a backslash or contains a literal quote.
         WslcCommands.ContainerExecShell("abc", @"echo C:\")
-            .Should().Be(@"container exec abc sh -c ""echo C:\\""");
+            .Should().Equal("container", "exec", "abc", "sh", "-c", @"echo C:\");
         WslcCommands.ContainerExecShell("abc", "printf \"x\"")
-            .Should().Be(@"container exec abc sh -c ""printf \""x\""""");
+            .Should().Equal("container", "exec", "abc", "sh", "-c", "printf \"x\"");
     }
 
     [Fact]

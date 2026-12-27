@@ -125,7 +125,7 @@ public partial class TerminalViewModel : ViewModelBase
         string Description,
         string ApiTemplate,
         CommandParameterMetadata[] Parameters,
-        Func<IReadOnlyDictionary<string, string>, string?> BuildWslcArgs,
+        Func<IReadOnlyDictionary<string, string>, IReadOnlyList<string>?> BuildWslcArgs,
         Func<IReadOnlyDictionary<string, string>, Task<string>> ExecuteAsync);
 
     private readonly TerminalCommandMetadata[] CommandDefinitions;
@@ -338,7 +338,7 @@ public partial class TerminalViewModel : ViewModelBase
     {
         var args = commandDef.BuildWslcArgs(parameters);
 
-        return args is null ? null : $"wslc {args}";
+        return args is null ? null : $"wslc {WslcCommands.FormatCommandLine(args)}";
     }
 
     public async Task InitializeAsync()
