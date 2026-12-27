@@ -2700,8 +2700,7 @@ public sealed class ComposeProjectService(
         if (string.IsNullOrWhiteSpace(result))
             return false;
         var trimmed = result.TrimStart();
-        return trimmed.StartsWith("wslc error (", StringComparison.Ordinal)
-            || trimmed.StartsWith("Validation error:", StringComparison.Ordinal)
+        return WslcErrors.IsError(trimmed)
             || trimmed.StartsWith("Error:", StringComparison.Ordinal)
             || trimmed.StartsWith("Error response", StringComparison.Ordinal);
     }

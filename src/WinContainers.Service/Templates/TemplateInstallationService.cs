@@ -1,4 +1,5 @@
 using System.Text.Json;
+using WinContainers.Core;
 using WinContainers.Core.Templates;
 using WinContainers.Runtime;
 
@@ -651,11 +652,10 @@ public sealed class TemplateInstallationService(
         && preview.Readiness == draft.Readiness;
 
     private static bool IsRuntimeError(string? response) =>
-        response is not null
-        && (response.StartsWith("wslc error (", StringComparison.OrdinalIgnoreCase)
-            || response.StartsWith("Validation error:", StringComparison.OrdinalIgnoreCase)
-            || response.StartsWith("Error:", StringComparison.OrdinalIgnoreCase)
-            || response.StartsWith("Error response", StringComparison.OrdinalIgnoreCase));
+        WslcErrors.IsError(response)
+        || (response is not null
+            && (response.StartsWith("Error:", StringComparison.OrdinalIgnoreCase)
+                || response.StartsWith("Error response", StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>
     /// Reports a failure that happened after the runtime was touched. Nothing is deleted: the

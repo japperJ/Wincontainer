@@ -293,7 +293,7 @@ public sealed class ToolImplementations
         var envList = env?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() ?? [];
         var result = await _driver.RunContainerAsync(image, name, convertedPorts, volumeList, envList, ct, network, entrypoint: null, command: command);
         if (!string.IsNullOrWhiteSpace(name)
-            && !result.TrimStart().StartsWith("wslc error (", StringComparison.OrdinalIgnoreCase)
+            && !WslcErrors.IsError(result)
             && !result.TrimStart().StartsWith("Error:", StringComparison.OrdinalIgnoreCase))
         {
             ContainerConfigStore.SaveConfig(name!, new ContainerRunConfig

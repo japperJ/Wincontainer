@@ -248,7 +248,7 @@ public class FakeDriver : IWslcDriver
         Task.FromResult(string.Empty);
 
 
-    public Task<string> RunContainerAsync(
+    public virtual Task<string> RunContainerAsync(
         string image,
         string? name = null,
         IEnumerable<string>? ports = null,

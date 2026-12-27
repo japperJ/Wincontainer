@@ -43,6 +43,8 @@
              Link="Services\DownloadIndicatorLayout.cs" />
     <Compile Include="..\..\src\WinContainers.App\Services\UpdateSettingsDisplay.cs"
              Link="Services\UpdateSettingsDisplay.cs" />
+    <Compile Include="..\..\src\WinContainers.App\Services\TerminalCommandPreview.cs"
+             Link="Services\TerminalCommandPreview.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,5 +1,6 @@
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
+using WinContainers.Core;
 using WinContainers.Core.Models;
 using WinContainers.Runtime;
 using WinContainers_App.Models;
@@ -117,8 +118,7 @@ public partial class ContainersViewModel : ViewModelBase
         try
         {
             var output = await _serviceClient.GetContainersAsync();
-            if (!string.IsNullOrWhiteSpace(output) &&
-                output.StartsWith("wslc error (", StringComparison.OrdinalIgnoreCase))
+            if (WslcErrors.IsError(output))
             {
                 _output.Write($"Container refresh failed: {output}", ServiceLogLevel.Warning);
                 return;

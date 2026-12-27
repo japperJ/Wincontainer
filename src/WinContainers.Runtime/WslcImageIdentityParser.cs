@@ -15,8 +15,7 @@ public static class WslcImageIdentityParser
             return new ImageIdentityEvidence(reference, Error: "Image identity could not be resolved.");
 
         var trimmed = rawOutput.Trim();
-        if (trimmed.StartsWith("wslc error (", StringComparison.Ordinal)
-            || trimmed.StartsWith("Validation error:", StringComparison.Ordinal)
+        if (WslcErrors.IsError(trimmed)
             || trimmed.StartsWith("Error:", StringComparison.Ordinal)
             || trimmed.StartsWith("Error response", StringComparison.Ordinal))
         {

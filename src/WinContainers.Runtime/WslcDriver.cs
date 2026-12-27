@@ -70,14 +70,14 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         RunAndCaptureAsync(WslcCommands.ContainerPs(), SlowTimeoutMs, ct);
 
     public Task<string> StartContainerAsync(string id, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ContainerStart(id), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ContainerStart(id), DefaultTimeoutMs, ct);
 
     public Task<string> StopContainerAsync(string id, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ContainerStop(id), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ContainerStop(id), DefaultTimeoutMs, ct);
 
     public Task<string> StopContainerAsync(string id, string? signal, int? timeoutSeconds, CancellationToken ct) =>
-        RunAndCaptureAsync(
-            WslcCommands.ContainerStop(id, signal, timeoutSeconds),
+        RunAndCaptureCommandAsync(
+            () => WslcCommands.ContainerStop(id, signal, timeoutSeconds),
             ComputeStopProcessTimeoutMs(timeoutSeconds),
             ct);
 
@@ -92,25 +92,25 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     }
 
     public Task<string> RestartContainerAsync(string id, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ContainerRestart(id), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ContainerRestart(id), DefaultTimeoutMs, ct);
 
     public Task<string> RenameContainerAsync(string id, string name, CancellationToken ct) =>
         Task.FromResult("Container rename is not supported by WSLC.");
 
     public Task<string> RemoveContainerAsync(string id, bool force = false, CancellationToken ct = default) =>
-        RunAndCaptureAsync(WslcCommands.ContainerRemove(id, force), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ContainerRemove(id, force), DefaultTimeoutMs, ct);
 
     public Task<string> InspectContainerAsync(string id, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ContainerInspect(id), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ContainerInspect(id), DefaultTimeoutMs, ct);
 
     public Task<string> GetContainerLogsAsync(string id, int tail, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ContainerLogs(id, tail), SlowTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ContainerLogs(id, tail), SlowTimeoutMs, ct);
 
     public Task<string> GetImagesAsync(CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.ImageLs(), SlowTimeoutMs, ct);
 
     public Task<string> PullImageAsync(string image, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ImagePull(image), 1800000, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ImagePull(image), 1800000, ct);
 
     public async Task<string> LoadImageAsync(string? tarPath, string? tarData, CancellationToken ct)
     {
@@ -129,7 +129,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
                 return "Validation error: tarPath must point to an existing .tar file.";
             }
 
-            return await RunAndCaptureAsync(WslcCommands.ImageLoad(tarPath!), 1800000, ct);
+            return await RunAndCaptureCommandAsync(() => WslcCommands.ImageLoad(tarPath!), 1800000, ct);
         }
 
         var base64 = tarData!;
@@ -157,7 +157,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         try
         {
             await File.WriteAllBytesAsync(tempPath, decodedBytes, ct);
-            return await RunAndCaptureAsync(WslcCommands.ImageLoad(tempPath), 1800000, ct);
+            return await RunAndCaptureCommandAsync(() => WslcCommands.ImageLoad(tempPath), 1800000, ct);
         }
         finally
         {
@@ -166,21 +166,29 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     }
 
     public Task<string> RemoveImageAsync(string id, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ImageRemove(id), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ImageRemove(id), DefaultTimeoutMs, ct);
 
     public Task<string> InspectImageAsync(string id, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ImageInspect(id), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ImageInspect(id), DefaultTimeoutMs, ct);
 
     public async Task<ImageIdentityEvidence> GetImageIdentityAsync(string image, CancellationToken ct)
     {
-        var result = await RunAndCaptureAsync(WslcCommands.ImageInspect(image), DefaultTimeoutMs, ct);
+        var result = await RunAndCaptureCommandAsync(() => WslcCommands.ImageInspect(image), DefaultTimeoutMs, ct);
         return WslcImageIdentityParser.Parse(image, result);
     }
 
     public Task<ImageBuildExecutionResult> BuildImageAsync(ImageBuildRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var command = WslcCommands.ImageBuild(request);
+        IReadOnlyList<string> command;
+        try
+        {
+            command = WslcCommands.ImageBuild(request);
+        }
+        catch (ArgumentException ex)
+        {
+            return Task.FromResult(new ImageBuildExecutionResult(-1, string.Empty, $"Validation error: {ex.Message}", TimedOut: false));
+        }
         return RunRawAsync(command, ImageBuildTimeoutMs, ct);
     }
 
@@ -188,60 +196,60 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         RunAndCaptureAsync(WslcCommands.VolumeLs(), DefaultTimeoutMs, ct);
 
     public Task<string> CreateVolumeAsync(string name, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.VolumeCreate(name), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.VolumeCreate(name), DefaultTimeoutMs, ct);
 
     public Task<string> CreateVolumeAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.VolumeCreate(name, labels), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.VolumeCreate(name, labels), DefaultTimeoutMs, ct);
 
     public Task<string> RemoveVolumeAsync(string name, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.VolumeRemove(name), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.VolumeRemove(name), DefaultTimeoutMs, ct);
 
     public Task<string> InspectVolumeAsync(string name, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.VolumeInspect(name), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.VolumeInspect(name), DefaultTimeoutMs, ct);
 
     public Task<string> GetNetworksAsync(CancellationToken ct) =>
         RunAndCaptureAsync(WslcCommands.NetworkLs(), DefaultTimeoutMs, ct);
 
     public Task<string> InspectNetworkAsync(string name, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.NetworkInspect(name), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.NetworkInspect(name), DefaultTimeoutMs, ct);
 
     public Task<string> CreateNetworkAsync(string name, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.NetworkCreate(name), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.NetworkCreate(name), DefaultTimeoutMs, ct);
 
     public Task<string> CreateNetworkAsync(string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.NetworkCreate(name, labels), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.NetworkCreate(name, labels), DefaultTimeoutMs, ct);
 
     public Task<string> ConnectNetworkAsync(string network, string container, IReadOnlyList<string>? aliases, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.NetworkConnect(network, container, aliases), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.NetworkConnect(network, container, aliases), DefaultTimeoutMs, ct);
 
     public Task<string> RemoveNetworkAsync(string name, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.NetworkRemove(name), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.NetworkRemove(name), DefaultTimeoutMs, ct);
 
     public Task<string> RunContainerAsync(string image, string? name = null, IEnumerable<string>? ports = null, IEnumerable<string>? volumes = null, IEnumerable<string>? env = null, CancellationToken ct = default, string? network = null, string? entrypoint = null, string? command = null) =>
-        RunAndCaptureAsync(WslcCommands.Run(image, name, PortBindingConverter.NormalizeDefaultLocalBindings(ports), volumes, env, network, entrypoint, command), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.Run(image, name, PortBindingConverter.NormalizeDefaultLocalBindings(ports), volumes, env, network, entrypoint, command), DefaultTimeoutMs, ct);
 
     public Task<string> RunContainerAsync(ContainerRunSpec spec, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(spec);
         var normalized = spec with { Ports = PortBindingConverter.NormalizeDefaultLocalBindings(spec.Ports) };
-        return RunAndCaptureAsync(WslcCommands.Run(normalized), DefaultTimeoutMs, ct);
+        return RunAndCaptureCommandAsync(() => WslcCommands.Run(normalized), DefaultTimeoutMs, ct);
     }
 
     public Task<string> AddHostEntryAsync(string container, string hostname, string ip, CancellationToken ct) =>
-        RunAndCaptureAsync(WslcCommands.ContainerAddHostEntry(container, hostname, ip), DefaultTimeoutMs, ct);
+        RunAndCaptureCommandAsync(() => WslcCommands.ContainerAddHostEntry(container, hostname, ip), DefaultTimeoutMs, ct);
 
     public Task<string> ExecCommandAsync(string id, string command, CancellationToken ct = default)
     {
-        return RunAndCaptureAsync(WslcCommands.ContainerExecCommand(id, command), DefaultTimeoutMs, ct);
+        return RunAndCaptureCommandAsync(() => WslcCommands.ContainerExecCommand(id, command), DefaultTimeoutMs, ct);
     }
 
     public Task<string> ExecShellAsync(string id, string shellCommand, string? shell = null, CancellationToken ct = default)
     {
         shell ??= "sh";
-        return RunAndCaptureAsync(WslcCommands.ContainerExecShell(id, shellCommand, shell), DefaultTimeoutMs, ct);
+        return RunAndCaptureCommandAsync(() => WslcCommands.ContainerExecShell(id, shellCommand, shell), DefaultTimeoutMs, ct);
     }
 
-    public Process StartStreamingProcess(string arguments)
+    internal Process StartStreamingProcess(IReadOnlyList<string> arguments)
     {
         var process = new Process
         {
@@ -257,11 +265,27 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         // Yield so a start failure is reported through the returned task instead of being
         // thrown synchronously by the caller's invocation.
         await Task.Yield();
-        var process = StartStreamingProcess(WslcCommands.ContainerLogsFollow(id, since));
+        var arguments = WslcCommands.ContainerLogsFollow(id, since);
+        var process = StartStreamingProcess(arguments);
         return new WslcContainerLogStream(process, ct);
     }
 
-    private static async Task<string> RunAndCaptureAsync(string arguments, int timeoutMs, CancellationToken ct)
+    private static Task<string> RunAndCaptureCommandAsync(Func<IReadOnlyList<string>> commandFactory, int timeoutMs, CancellationToken ct)
+    {
+        IReadOnlyList<string> arguments;
+        try
+        {
+            arguments = commandFactory();
+        }
+        catch (ArgumentException ex)
+        {
+            return Task.FromResult($"Validation error: {ex.Message}");
+        }
+
+        return RunAndCaptureAsync(arguments, timeoutMs, ct);
+    }
+
+    private static async Task<string> RunAndCaptureAsync(IReadOnlyList<string> arguments, int timeoutMs, CancellationToken ct)
     {
         RunResult result;
         try
@@ -302,10 +326,10 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         return message;
     }
 
-    private static async Task<RunResult> RunAsync(string arguments, int timeoutMs, CancellationToken ct)
+    private static async Task<RunResult> RunAsync(IReadOnlyList<string> arguments, int timeoutMs, CancellationToken ct)
         => await ExecuteProcessAsync(arguments, timeoutMs, ct, preserveOutputOnTimeout: false);
 
-    private static async Task<ImageBuildExecutionResult> RunRawAsync(string arguments, int timeoutMs, CancellationToken ct)
+    private static async Task<ImageBuildExecutionResult> RunRawAsync(IReadOnlyList<string> arguments, int timeoutMs, CancellationToken ct)
     {
         try
         {
@@ -319,7 +343,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
     }
 
     private static async Task<RunResult> ExecuteProcessAsync(
-        string arguments,
+        IReadOnlyList<string> arguments,
         int timeoutMs,
         CancellationToken ct,
         bool preserveOutputOnTimeout)
@@ -461,7 +485,7 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
         }
     }
 
-    private static ProcessStartInfo BuildStartInfo(string arguments)
+    private static ProcessStartInfo BuildStartInfo(IReadOnlyList<string> arguments)
     {
         var wslcPath = RuntimeTools.ResolveExecutablePath("wslc");
         if (string.IsNullOrEmpty(wslcPath))
@@ -471,7 +495,17 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
                 "wslc.exe");
         }
 
-        return new ProcessStartInfo(wslcPath, arguments)
+        return BuildStartInfo(wslcPath, arguments);
+    }
+
+    internal static ProcessStartInfo BuildStartInfo(string executablePath, IReadOnlyList<string> arguments)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        // UseArgumentList: each argv token is passed separately to wslc.exe. UseShellExecute
+        // stays false so Windows never routes the command through cmd.exe or the shell.
+        var startInfo = new ProcessStartInfo(executablePath)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -479,6 +513,16 @@ public sealed class WslcDriver : IWslcDriver, IContainerLogStreamer
             CreateNoWindow = true,
             WorkingDirectory = Path.GetTempPath()
         };
+
+        foreach (var argument in arguments)
+        {
+            ArgumentNullException.ThrowIfNull(argument, nameof(arguments));
+            if (argument.IndexOf('\0') >= 0)
+                throw new ArgumentException("Process arguments cannot contain NUL characters.", nameof(arguments));
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        return startInfo;
     }
 
     internal readonly record struct RunResult(int ExitCode, string Stdout, string Stderr, bool TimedOut = false);

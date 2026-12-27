@@ -922,8 +922,8 @@ public sealed partial class MainWindow : Window
 
     private static async Task<List<string>> GetWslStatusAsync()
     {
-        var statusResult = await RunCommandAsync("wsl.exe", "--status", timeoutSeconds: 15);
-        var versionResult = await RunCommandAsync("wsl.exe", "--version", timeoutSeconds: 15);
+        var statusResult = await RunCommandAsync("wsl.exe", new[] { "--status" }, timeoutSeconds: 15);
+        var versionResult = await RunCommandAsync("wsl.exe", new[] { "--version" }, timeoutSeconds: 15);
 
         var allLines = new List<string>();
 
@@ -973,19 +973,26 @@ public sealed partial class MainWindow : Window
             .ToList();
     }
 
-    private static async Task<(int ExitCode, string Output)> RunCommandAsync(string fileName, string arguments, int timeoutSeconds)
+    private static async Task<(int ExitCode, string Output)> RunCommandAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        int timeoutSeconds)
     {
+        var startInfo = new ProcessStartInfo(fileName)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
         using var process = new Process
         {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = fileName,
-                Arguments = arguments,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            }
+            StartInfo = startInfo
         };
 
         process.Start();

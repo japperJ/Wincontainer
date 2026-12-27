@@ -9,6 +9,8 @@ WinContainer*.iso
 release/
 dist/
 publish/
+# Generated XAML compiler satellite assemblies (see src/BuildTasks/FixCulture.cs)
+en-DK/
 tools/WinContainers-dev.pfx
 .planning/
 docs/plans/

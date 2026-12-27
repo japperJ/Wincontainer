@@ -111,7 +111,7 @@ public partial class ImagesViewModel : ViewModelBase
         try
         {
             var output = await _serviceClient.PullImageAsync(image.FullTag);
-            if (!string.IsNullOrWhiteSpace(output) && output.StartsWith("wslc error", StringComparison.OrdinalIgnoreCase))
+            if (WslcErrors.IsError(output))
                 throw new InvalidOperationException(output);
 
             _output.Write($"Updated image {image.FullTag}");

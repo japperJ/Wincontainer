@@ -148,8 +148,7 @@ public static class WslcCapabilityProbe
     private static bool LooksLikeError(string output)
     {
         var trimmed = output.TrimStart();
-        return trimmed.StartsWith("wslc error (", StringComparison.Ordinal)
-            || trimmed.StartsWith("Validation error:", StringComparison.Ordinal)
+        return WslcErrors.IsError(trimmed)
             || trimmed.StartsWith("Error:", StringComparison.Ordinal)
             || trimmed.StartsWith("Error response", StringComparison.Ordinal);
     }
