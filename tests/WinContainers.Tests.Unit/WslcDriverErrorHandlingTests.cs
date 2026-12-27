@@ -7,6 +7,50 @@ namespace WinContainers.Tests.Unit;
 public class WslcDriverErrorHandlingTests
 {
     [Fact]
+    public void BuildStartInfo_ShouldUseArgumentListForEveryToken()
+    {
+        var executable = Path.Combine(Environment.SystemDirectory, "ping.exe");
+        IReadOnlyList<string> arguments = ["container", "start", "id with spaces", "quote\"and\\backslash"];
+
+        var startInfo = WslcDriver.BuildStartInfo(executable, arguments);
+
+        startInfo.FileName.Should().Be(executable);
+        startInfo.UseShellExecute.Should().BeFalse();
+        startInfo.CreateNoWindow.Should().BeTrue();
+        startInfo.RedirectStandardOutput.Should().BeTrue();
+        startInfo.RedirectStandardError.Should().BeTrue();
+        startInfo.Arguments.Should().BeEmpty();
+        startInfo.ArgumentList.Should().Equal(arguments);
+    }
+
+    [Fact]
+    public void BuildStartInfo_ShouldNeverBuildARawArgumentsString()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "../../../../../src/WinContainers.Runtime/WslcDriver.cs"));
+        var source = File.ReadAllText(path);
+
+        source.Should().Contain("new ProcessStartInfo(executablePath)");
+        source.Should().Contain("startInfo.ArgumentList.Add(argument);");
+        source.Should().Contain("UseShellExecute = false");
+        source.Should().NotContain("new ProcessStartInfo(wslcPath, arguments)");
+        source.Should().NotContain("Arguments =");
+        source.Should().NotContain("\"cmd.exe\"");
+        source.Should().NotContain("/c ");
+    }
+
+    [Fact]
+    public async Task StartContainerAsync_ShouldReturnValidationErrorForInvalidId()
+    {
+        var driver = new WslcDriver();
+
+        var result = await driver.StartContainerAsync("bad id; cmd.exe", CancellationToken.None);
+
+        result.Should().StartWith("Validation error:");
+    }
+
+    [Fact]
     public async Task LoadImageAsync_ShouldRejectInvalidBase64()
     {
         var driver = new WslcDriver();

@@ -377,9 +377,11 @@ public static class ServiceHost
                 var logStreamer = context.RequestServices.GetRequiredService<IContainerLogStreamer>();
                 stream = await logStreamer.StartLogStreamAsync(id, since, ct);
             }
-            catch (Exception ex) when (ex is FileNotFoundException or Win32Exception or InvalidOperationException)
+            catch (Exception ex) when (ex is ArgumentException or FileNotFoundException or Win32Exception or InvalidOperationException)
             {
-                response.StatusCode = StatusCodes.Status500InternalServerError;
+                response.StatusCode = ex is ArgumentException
+                    ? StatusCodes.Status400BadRequest
+                    : StatusCodes.Status500InternalServerError;
                 response.ContentType = "application/json";
                 await response.WriteAsJsonAsync(new { error = ex.Message }, ct);
                 return;

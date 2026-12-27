@@ -1026,7 +1026,7 @@ public class WincontainerTools
     private static int ResolveContainerFileChunkChars(string containerId, string temporaryPath)
     {
         var emptyChunkScript = BuildContainerFileChunkScript(temporaryPath, string.Empty);
-        var overhead = WslcCommands.ContainerExecShell(containerId, emptyChunkScript, "/bin/sh").Length;
+        var overhead = WslcCommands.FormatCommandLine(WslcCommands.ContainerExecShell(containerId, emptyChunkScript, "/bin/sh")).Length;
         var available = MaxExecCommandLineChars - overhead;
         return available < 4 ? 0 : Math.Min(ContainerFileWriteChunkChars, available / 4 * 4);
     }
@@ -1177,7 +1177,7 @@ public class WincontainerTools
 
         foreach (var script in scripts)
         {
-            if (WslcCommands.ContainerExecShell(target.Id, script, "/bin/sh").Length > MaxExecCommandLineChars)
+            if (WslcCommands.FormatCommandLine(WslcCommands.ContainerExecShell(target.Id, script, "/bin/sh")).Length > MaxExecCommandLineChars)
             {
                 return Wrap(
                     "write_container_file",
