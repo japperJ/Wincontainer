@@ -1,0 +1,50 @@
+# Security Scanning Decisions
+
+WinContainers runs CodeQL on pushes, pull requests, and a weekly schedule, and runs OpenSSF Scorecard on `master` and weekly. Scan alerts and follow-up work are tracked in GitHub Issues. This page records project decisions for Scorecard findings so the rationale is kept with the source tree. It is a maintainer decision log, not a live view of GitHub alert status.
+
+## Summary
+
+| Rule | Issue | Decision | Rationale |
+| --- | --- | --- | --- |
+| `BinaryArtifactsID` | #309 | Fixed | Removed generated XAML compiler satellite assemblies from HEAD and ignored `en-DK/` build output. |
+| `FuzzingID` | #312 | Not pursued now | Parsers are local, bounded, fail-closed, and covered by focused tests; a fuzz harness is not justified for the current desktop POC scope. |
+| `CIIBestPracticesID` | #312 | Not pursued now | External badge registration and ongoing criteria maintenance are disproportionate to the project's current pre-1.0, single-maintainer scope. |
+
+## Binary artifacts (`BinaryArtifactsID`, issue #309)
+
+The four `en-DK/*.resources.dll` files were generated XAML compiler satellite assemblies, not runtime dependencies. They are identical copies of the `en` resource assembly produced by the `FixCulture` MSBuild task in [`src/BuildTasks/FixCulture.cs`](../src/BuildTasks/FixCulture.cs) during XAML compilation. They were removed from HEAD with `git rm`, and `en-DK/` is ignored so local build output stays untracked. Git history was not rewritten; removing them from HEAD is sufficient for the alert. A clean solution build still generates the satellite assemblies in the NuGet package tool directory, not in the repository.
+
+## Fuzzing (`FuzzingID`, issue #312)
+
+**Decision:** do not add a continuous fuzzing harness or dedicated fuzz target at this stage.
+
+WinContainers is a local, pre-1.0 Windows desktop app and single-maintainer POC. Its inputs are primarily local user-supplied Compose files, the local Template Catalog, local `wslc.exe` output, and an optional user-configured AI provider. There is no network-facing parser service. The current .NET and Windows CI setup has no fuzz-target infrastructure, so adding one would mean introducing a fuzzing toolchain, corpus storage, and a new CI job to maintain without a concrete crash, denial-of-service, or exploit report motivating it.
+
+### Candidate surface assessment
+
+| Candidate | Input and controls | Current coverage | Assessment |
+| --- | --- | --- | --- |
+| Compose YAML, interpolation, and merge (`ComposeYamlLoader`, `ComposeFileParser`, `ComposeInterpolation`) | User-pasted or local Compose files. Loaded through YamlDotNet's node representation model with no object deserialization; local and unknown tags are rejected, nesting is capped at 100, cyclic anchors are rejected, duplicate keys are rejected, and parse errors are value-free and fail closed. | `ComposeYamlSafetyTests`, `ComposeInterpolationTests`, `ComposeFixturesTests`, and the wider Compose test suite. | Best future fuzz target if a harness is added, but currently bounded and well covered by deterministic tests. |
+| Template Catalog YAML/JSON (`TemplateCatalog`) | First-party or configured catalog files. Remote content is SHA-256 checked before parsing; parse failures fall back to cache or bundled seeds. JSON is parsed with `JsonDocument`/typed serializers and malformed content is handled as a parse failure. | `TemplateCatalogTests`, `TemplateInstallValidatorTests`, `TemplateInstallationServiceTests`. | Curated content with integrity checks and fail-closed fallback; low marginal value from fuzzing now. |
+| WSLC output and stream parsers (`WslcContainerParser`, `WslcResourceParser`, `WslcLabelParser`, `WslcImageIdentityParser`, `WslcFileParser`, `LogEventStreamParser`) | Output from local `wslc.exe` and the local service SSE stream. Uses defensive `System.Text.Json` reads with malformed input handled as missing/ignored fields or stream errors rather than crashes. | `WslcResourceParserTests`, `LogEventStreamParserTests`, `WslcDriverErrorHandlingTests`, `SseLogEventTests`. | Local-runtime boundary; malformed output handling is already tested per parser. |
+| AI text and tool-call cleanup (`AgentTextCleaner`) | Optional assistant model output. Invalid JSON/tool calls are caught and dropped; the assistant is off by default and the provider endpoint is user-configured. | `AgentTextCleanerTests`, `ContainerAgentTests`. | Not a default or privileged input path; fuzzing is low priority. |
+| Command builders (`WslcCommands`, `IWslcDriver` implementations) | Typed command construction with validation; no raw-argument pass-through or alternate runtime. | `RuntimeContractTests`, `ComposeDriverCommandTests`, `ImageBuildCommandTests`. | Arguments are structured, not parsed from a complex grammar; deterministic contract tests are the better fit. |
+
+### Revisit triggers
+
+Revisit fuzzing if any of the following happens:
+
+- a parser is replaced with a custom parser or with object deserialization/type activation, or Compose/template content is accepted from an unpinned remote source;
+- the app starts exposing a network-facing service beyond the documented loopback/explicit-token boundaries or processes untrusted binary formats;
+- a security report, release blocker, or external security audit identifies parser crashes, algorithmic complexity, or denial-of-service risk;
+- the project moves past the single-maintainer POC stage or an ecosystem requirement (for example, adopting the OpenSSF Best Practices badge) makes fuzzing maintenance worthwhile.
+
+If revisited, start with `ComposeFileParser.Parse` (YAML/interpolation/merge) and `LogEventStreamParser.TryAccept` as the first harness targets, with corpus fixtures from the existing Compose and logging tests.
+
+## OpenSSF Best Practices badge (`CIIBestPracticesID`, issue #312)
+
+**Decision:** do not register for the OpenSSF Best Practices badge at this time.
+
+The badge requires creating and maintaining a project entry on the external OpenSSF Best Practices service, mapping project practices to its criteria, and keeping that entry current as the project changes. That registration and process overhead is not justified for this pre-1.0, single-maintainer desktop POC. The security practices that matter for the current scope are already documented and enforced in the repository: private vulnerability reporting and response expectations in [`SECURITY.md`](../SECURITY.md), the security model and architecture decisions in [`docs/adr/`](adr/), build and test gates in CI, CodeQL and OpenSSF Scorecard scanning, Dependabot dependency updates, and SBOM/checksum/provenance steps in the release workflow.
+
+Revisit badge registration when the project approaches a supported 1.0 release, gains additional maintainers, or is asked to demonstrate best-practices compliance by downstream users or an ecosystem such as WinGet. At that point the existing security docs and release artifacts are a starting point for the badge self-assessment.
