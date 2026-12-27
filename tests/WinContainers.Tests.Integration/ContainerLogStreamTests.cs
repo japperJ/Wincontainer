@@ -214,6 +214,39 @@ public sealed class ContainerLogStreamTests : ServiceHostTestBase
         }
     }
 
+    [Fact]
+    public async Task StreamEndpoint_ShouldReturn400WhenLogStreamerRejectsIdentifier()
+    {
+        var originalPort = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT");
+        var originalToken = Environment.GetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", "0");
+        Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", string.Empty);
+
+        var streamer = new FakeContainerLogStreamer
+        {
+            StartException = new ArgumentException("A container id or name is required.")
+        };
+        var app = ServiceHost.Build(Array.Empty<string>(), logStreamerOverride: streamer);
+
+        try
+        {
+            await app.StartAsync();
+            using var client = new HttpClient { BaseAddress = CreateLoopbackUri(app.Urls.First()) };
+
+            using var response = await client.GetAsync("/api/containers/bad%20id/logs/stream");
+
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            document.RootElement.GetProperty("error").GetString().Should().Contain("container id or name");
+        }
+        finally
+        {
+            await app.StopAsync();
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_PORT", originalPort);
+            Environment.SetEnvironmentVariable("WINCONTAINERS_SERVICE_TOKEN", originalToken);
+        }
+    }
+
     private static async Task<(string? Event, string? Data)> ReadSseEventAsync(
         StreamReader reader,
         List<string> observed,
@@ -252,9 +285,14 @@ internal sealed class FakeContainerLogStreamer : IContainerLogStreamer
 
     public DateTimeOffset? LastSince { get; private set; }
 
+    public Exception? StartException { get; init; }
+
     public Task<IContainerLogStream> StartLogStreamAsync(string id, DateTimeOffset? since, CancellationToken ct)
     {
         LastSince = since;
+        if (StartException is not null)
+            return Task.FromException<IContainerLogStream>(StartException);
+
         var stream = new FakeContainerLogStream(_lines.Reader, ct);
         Started.TrySetResult(stream);
         return Task.FromResult<IContainerLogStream>(stream);

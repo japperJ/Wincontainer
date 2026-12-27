@@ -2509,6 +2509,33 @@ public class RuntimeContractTests
             .Should().Equal("container", "exec", "abc", "printf", "\"x\"");
         WslcCommands.ContainerExecCommand("abc", "echo C:\\\\dir\\\\")
             .Should().Equal("container", "exec", "abc", "echo", @"C:\\dir\\");
+        WslcCommands.ContainerExecCommand("abc", "echo \"a b\" c")
+            .Should().Equal("container", "exec", "abc", "echo", "a b", "c");
+        WslcCommands.ContainerExecCommand("abc", "echo \"\"")
+            .Should().Equal("container", "exec", "abc", "echo", "");
+        WslcCommands.ContainerExecCommand("abc", "  echo\t\thi  ")
+            .Should().Equal("container", "exec", "abc", "echo", "hi");
+        WslcCommands.ContainerExecCommand("abc", "echo \"unclosed")
+            .Should().Equal("container", "exec", "abc", "echo", "unclosed");
+    }
+
+    [Fact]
+    public void WslcCommands_ShouldRejectNullLabelAndBuildArgumentValues()
+    {
+        var labels = new Dictionary<string, string> { ["org.example"] = null! };
+        FluentActions.Invoking(() => WslcCommands.VolumeCreate("data", labels))
+            .Should().Throw<ArgumentException>()
+            .WithMessage("*Label values cannot be null*");
+
+        var buildArgs = new Dictionary<string, string> { ["TOKEN"] = null! };
+        FluentActions.Invoking(() => WslcCommands.ImageBuild(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = @"C:\temp",
+            BuildArgs = buildArgs
+        }))
+            .Should().Throw<ArgumentException>()
+            .WithMessage("*Build Argument values cannot be null*");
     }
 
     [Fact]

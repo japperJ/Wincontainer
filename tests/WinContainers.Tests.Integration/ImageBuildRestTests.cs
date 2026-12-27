@@ -207,6 +207,66 @@ public sealed class ImageBuildRestTests : ServiceHostTestBase
     }
 
     [Fact]
+    public async Task PostBuild_ShouldReturn400ForInvalidTagTargetAndNullValues()
+    {
+        using var workspace = new TempWorkspace();
+        var context = workspace.CreateDirectory("identity-validation-context");
+        var driver = new ImageBuildRestDriver();
+        await WithHostAsync(driver, null, async client =>
+        {
+            using var invalidTag = await client.PostAsJsonAsync("/api/images/build", new
+            {
+                tag = "bad tag",
+                contextPath = context
+            });
+            invalidTag.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using (var doc = JsonDocument.Parse(await invalidTag.Content.ReadAsStringAsync()))
+            {
+                doc.RootElement.GetProperty("error").GetString().Should().Contain("Image name or id");
+            }
+
+            using var invalidTarget = await client.PostAsJsonAsync("/api/images/build", new
+            {
+                tag = "app:latest",
+                contextPath = context,
+                target = "bad target"
+            });
+            invalidTarget.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using (var doc = JsonDocument.Parse(await invalidTarget.Content.ReadAsStringAsync()))
+            {
+                doc.RootElement.GetProperty("error").GetString().Should().Contain("Image build target");
+            }
+
+            using var nullBuildArg = await client.PostAsJsonAsync("/api/images/build", new
+            {
+                tag = "app:latest",
+                contextPath = context,
+                buildArgs = new Dictionary<string, string?> { ["TOKEN"] = null }
+            });
+            nullBuildArg.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using (var doc = JsonDocument.Parse(await nullBuildArg.Content.ReadAsStringAsync()))
+            {
+                doc.RootElement.GetProperty("error").GetString().Should().Contain("Build Argument values cannot be null");
+            }
+
+            using var nullLabel = await client.PostAsJsonAsync("/api/images/build", new
+            {
+                tag = "app:latest",
+                contextPath = context,
+                labels = new Dictionary<string, string?> { ["org.example.secret"] = null }
+            });
+            nullLabel.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var nullLabelBody = await nullLabel.Content.ReadAsStringAsync();
+            using (var doc = JsonDocument.Parse(nullLabelBody))
+            {
+                doc.RootElement.GetProperty("error").GetString().Should().Contain("Label values cannot be null");
+            }
+            nullLabelBody.Should().NotContain("org.example.secret");
+        });
+        driver.BuildRequests.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task PostBuild_ShouldReturn400ForInvalidRequestBody()
     {
         var driver = new ImageBuildRestDriver();

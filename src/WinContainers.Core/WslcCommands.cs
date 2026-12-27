@@ -168,13 +168,42 @@ public static class WslcCommands
     public static IReadOnlyList<string> ImageInspect(string id) =>
         ["image", "inspect", ValidateImageReference(id, nameof(id))];
 
-    public static IReadOnlyList<string> ImageBuild(ImageBuildRequest request)
+    /// <summary>
+    /// Validates an image build request without touching the filesystem so the shared
+    /// ImageBuildService can surface validation failures through its typed error path.
+    /// </summary>
+    public static void ValidateImageBuildRequest(ImageBuildRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrWhiteSpace(request.Tag))
             throw new ArgumentException("An image build tag is required.", nameof(request));
         if (string.IsNullOrWhiteSpace(request.ContextPath))
             throw new ArgumentException("An image build requires a Build Context path.", nameof(request));
+
+        ValidateImageReference(request.Tag, nameof(request));
+        if (!string.IsNullOrWhiteSpace(request.Dockerfile))
+            EnsureNoNul(request.Dockerfile, nameof(request));
+        if (request.BuildArgs is not null)
+        {
+            foreach (var pair in request.BuildArgs)
+            {
+                if (string.IsNullOrWhiteSpace(pair.Key))
+                    continue;
+                if (pair.Value is null)
+                    throw new ArgumentException("Build Argument values cannot be null.");
+                EnsureNoNul(pair.Key, nameof(request));
+                EnsureNoNul(pair.Value, nameof(request));
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(request.Target))
+            ValidateResourceName(request.Target, nameof(request), "Image build target");
+        ValidateLabels(request.Labels, nameof(request));
+        EnsureNoNul(request.ContextPath, nameof(request));
+    }
+
+    public static IReadOnlyList<string> ImageBuild(ImageBuildRequest request)
+    {
+        ValidateImageBuildRequest(request);
 
         var args = new List<string>
         {
@@ -183,34 +212,26 @@ public static class WslcCommands
             "--progress",
             "plain",
             "--tag",
-            ValidateImageReference(request.Tag, nameof(request))
+            request.Tag
         };
         if (!string.IsNullOrWhiteSpace(request.Dockerfile))
-        {
-            EnsureNoNul(request.Dockerfile, nameof(request));
-            args.Add("--file");
-            args.Add(request.Dockerfile);
-        }
+            args.AddRange(["--file", request.Dockerfile]);
         if (request.BuildArgs is not null)
         {
             foreach (var pair in request.BuildArgs.OrderBy(entry => entry.Key, StringComparer.Ordinal))
             {
                 if (string.IsNullOrWhiteSpace(pair.Key))
                     continue;
-                EnsureNoNul(pair.Key, nameof(request));
-                EnsureNoNul(pair.Value, nameof(request));
-                args.Add("--build-arg");
-                args.Add($"{pair.Key}={pair.Value}");
+                args.AddRange(["--build-arg", $"{pair.Key}={pair.Value}"]);
             }
         }
         if (!string.IsNullOrWhiteSpace(request.Target))
-            args.AddRange(["--target", ValidateResourceName(request.Target, nameof(request), "Image build target")]);
+            args.AddRange(["--target", request.Target]);
         AppendLabels(args, request.Labels);
         if (request.NoCache)
             args.Add("--no-cache");
         if (request.Pull)
             args.Add("--pull");
-        EnsureNoNul(request.ContextPath, nameof(request));
         args.Add(request.ContextPath);
         return args;
     }
@@ -390,6 +411,7 @@ public static class WslcCommands
 
     private static void AppendLabels(List<string> args, IReadOnlyDictionary<string, string>? labels)
     {
+        ValidateLabels(labels, nameof(labels));
         if (labels is null || labels.Count == 0)
             return;
 
@@ -397,9 +419,23 @@ public static class WslcCommands
         {
             if (string.IsNullOrWhiteSpace(pair.Key))
                 continue;
-            EnsureNoNul(pair.Key, nameof(labels));
-            EnsureNoNul(pair.Value, nameof(labels));
             args.AddRange(["--label", $"{pair.Key}={pair.Value}"]);
+        }
+    }
+
+    private static void ValidateLabels(IReadOnlyDictionary<string, string>? labels, string paramName)
+    {
+        if (labels is null)
+            return;
+
+        foreach (var pair in labels)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key))
+                continue;
+            if (pair.Value is null)
+                throw new ArgumentException("Label values cannot be null.");
+            EnsureNoNul(pair.Key, paramName);
+            EnsureNoNul(pair.Value, paramName);
         }
     }
 
@@ -640,6 +676,7 @@ public static class WslcCommands
 
     private static void EnsureNoNul(string value, string paramName)
     {
+        ArgumentNullException.ThrowIfNull(value, paramName);
         if (value.IndexOf('\0') >= 0)
             throw new ArgumentException("Arguments cannot contain NUL characters.", paramName);
     }

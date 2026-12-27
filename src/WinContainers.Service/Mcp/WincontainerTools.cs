@@ -72,9 +72,7 @@ public class WincontainerTools
         return JsonSerializer.Serialize(payload, JsonOptions);
     }
 
-    private static bool IsWslcError(string response) =>
-        response.StartsWith("wslc error (", StringComparison.OrdinalIgnoreCase) ||
-        response.StartsWith("Validation error:", StringComparison.OrdinalIgnoreCase);
+    private static bool IsWslcError(string response) => WslcErrors.IsError(response);
 
     private static string SafeDisplayValue(string value)
     {

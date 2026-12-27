@@ -117,11 +117,22 @@ public sealed class ImageBuildService
             }
         }
 
-        return request with
+        var normalized = request with
         {
             ContextPath = paths.ContextPath,
             Dockerfile = paths.Dockerfile
         };
+
+        try
+        {
+            WslcCommands.ValidateImageBuildRequest(normalized);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ImageBuildValidationException(ex.Message);
+        }
+
+        return normalized;
     }
 
     /// <summary>

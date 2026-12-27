@@ -11,7 +11,7 @@ public static class LogSourceAvailability
     /// <c>wslc error (1): ...</c>, rather than container log content.
     /// </summary>
     public static bool IsRuntimeFailureMessage(string? message) =>
-        message is not null && message.StartsWith("wslc error (", StringComparison.Ordinal);
+        WslcErrors.IsError(message);
 
     /// <summary>
     /// True when <paramref name="message"/> is the runtime's report that the container is gone,

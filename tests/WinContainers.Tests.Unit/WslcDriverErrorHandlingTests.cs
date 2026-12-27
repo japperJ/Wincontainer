@@ -51,6 +51,37 @@ public class WslcDriverErrorHandlingTests
     }
 
     [Fact]
+    public async Task BuildImageAsync_ShouldReturnValidationErrorForInvalidRequest()
+    {
+        var driver = new WslcDriver();
+
+        var result = await driver.BuildImageAsync(new WinContainers.Core.ImageBuildRequest
+        {
+            Tag = "bad tag",
+            ContextPath = @"C:\temp"
+        }, CancellationToken.None);
+
+        result.ExitCode.Should().Be(-1);
+        result.Stderr.Should().StartWith("Validation error:");
+    }
+
+    [Fact]
+    public async Task BuildImageAsync_ShouldReturnValidationErrorForNullBuildArgumentValue()
+    {
+        var driver = new WslcDriver();
+
+        var result = await driver.BuildImageAsync(new WinContainers.Core.ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = @"C:\temp",
+            BuildArgs = new Dictionary<string, string> { ["TOKEN"] = null! }
+        }, CancellationToken.None);
+
+        result.ExitCode.Should().Be(-1);
+        result.Stderr.Should().Contain("Build Argument values cannot be null");
+    }
+
+    [Fact]
     public async Task LoadImageAsync_ShouldRejectInvalidBase64()
     {
         var driver = new WslcDriver();

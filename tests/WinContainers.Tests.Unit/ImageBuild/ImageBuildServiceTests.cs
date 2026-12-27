@@ -49,6 +49,74 @@ public sealed class ImageBuildServiceTests : IDisposable
     }
 
     [Theory]
+    [InlineData("bad tag")]
+    [InlineData("-bad")]
+    [InlineData("bad\ttag")]
+    public async Task BuildAsync_ShouldRejectInvalidTagBeforeCallingDriver(string tag)
+    {
+        var driver = new FakeDriver();
+        var service = new ImageBuildService(driver);
+
+        var act = () => service.BuildAsync(new ImageBuildRequest
+        {
+            Tag = tag,
+            ContextPath = _workspace.Root
+        });
+
+        await act.Should().ThrowAsync<ImageBuildValidationException>()
+            .WithMessage("*Image name or id*");
+        driver.ImageBuildRequests.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("bad target")]
+    [InlineData("-target")]
+    public async Task BuildAsync_ShouldRejectInvalidTargetBeforeCallingDriver(string target)
+    {
+        var driver = new FakeDriver();
+        var service = new ImageBuildService(driver);
+
+        var act = () => service.BuildAsync(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = _workspace.Root,
+            Target = target
+        });
+
+        await act.Should().ThrowAsync<ImageBuildValidationException>()
+            .WithMessage("*Image build target*");
+        driver.ImageBuildRequests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task BuildAsync_ShouldRejectNullBuildArgumentAndLabelValuesWithoutLeaking()
+    {
+        var driver = new FakeDriver();
+        var service = new ImageBuildService(driver);
+
+        var buildArgAct = () => service.BuildAsync(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = _workspace.Root,
+            BuildArgs = new Dictionary<string, string> { ["TOKEN"] = null! }
+        });
+        var buildArgException = await buildArgAct.Should().ThrowAsync<ImageBuildValidationException>();
+        buildArgException.Which.Message.Should().Be("Build Argument values cannot be null.");
+
+        var labelAct = () => service.BuildAsync(new ImageBuildRequest
+        {
+            Tag = "app:latest",
+            ContextPath = _workspace.Root,
+            Labels = new Dictionary<string, string> { ["org.example.secret"] = null! }
+        });
+        var labelException = await labelAct.Should().ThrowAsync<ImageBuildValidationException>();
+        labelException.Which.Message.Should().Be("Label values cannot be null.");
+        labelException.Which.Message.Should().NotContain("org.example.secret");
+
+        driver.ImageBuildRequests.Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("-")]

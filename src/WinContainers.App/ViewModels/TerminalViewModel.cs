@@ -334,12 +334,8 @@ public partial class TerminalViewModel : ViewModelBase
         WslcCommandPreview = BuildWslcCommandPreview(commandDef, parameters);
     }
 
-    private static string? BuildWslcCommandPreview(TerminalCommandMetadata commandDef, IReadOnlyDictionary<string, string> parameters)
-    {
-        var args = commandDef.BuildWslcArgs(parameters);
-
-        return args is null ? null : $"wslc {WslcCommands.FormatCommandLine(args)}";
-    }
+    private static string? BuildWslcCommandPreview(TerminalCommandMetadata commandDef, IReadOnlyDictionary<string, string> parameters) =>
+        TerminalCommandPreview.BuildWslc(commandDef.BuildWslcArgs, parameters);
 
     public async Task InitializeAsync()
     {

@@ -1,3 +1,5 @@
+using WinContainers.Core;
+
 namespace WinContainers.Runtime;
 
 public sealed record ContainerAccessResult(
@@ -105,8 +107,7 @@ public sealed class ContainerAccessService
             return false;
 
         var value = output.Trim();
-        return value.StartsWith("wslc error (", StringComparison.OrdinalIgnoreCase)
-            || value.StartsWith("Validation error:", StringComparison.OrdinalIgnoreCase)
+        return WslcErrors.IsError(value)
             || value.StartsWith("Error:", StringComparison.OrdinalIgnoreCase)
             || value.StartsWith("Error response", StringComparison.OrdinalIgnoreCase);
     }
