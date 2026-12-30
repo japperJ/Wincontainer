@@ -32,7 +32,8 @@ public static class ServiceHost
         ComposeProjectStore? composeProjectStore = null,
         TimeProvider? timeProvider = null,
         IComposeReviewStore? composeReviewStore = null,
-        IComposeProjectService? composeProjectService = null)
+        IComposeProjectService? composeProjectService = null,
+        IOutputLog? outputLog = null)
     {
         var builder = WebApplication.CreateBuilder(args);
         var skillsDirectory = WinContainers.Service.Mcp.WincontainerSkillCatalog.ValidateAndResolve(
@@ -184,6 +185,7 @@ public static class ServiceHost
         var app = builder.Build();
 
         var driver = app.Services.GetRequiredService<IWslcDriver>();
+        var effectiveOutputLog = outputLog ?? requestLogger as IOutputLog;
 
         // Validate the request authority before logging, remote-access, or bearer gates.
         app.Use(async (context, next) =>
@@ -211,7 +213,10 @@ public static class ServiceHost
             var remoteIpText = remoteIp?.ToString() ?? "unknown";
             var isRemote = remoteIp is null || (!IPAddress.IsLoopback(remoteIp) && !IsLocalHostAddress(remoteIpText));
 
-            requestLogger?.LogRequest(context.Request.Method, context.Request.Path.ToString(), remoteIpText, isRemote);
+            if (!context.Request.Path.Equals("/api/output", StringComparison.OrdinalIgnoreCase))
+            {
+                requestLogger?.LogRequest(context.Request.Method, context.Request.Path.ToString(), remoteIpText, isRemote);
+            }
 
             await next();
         });
@@ -279,6 +284,22 @@ public static class ServiceHost
                 mcpEnabled = requestLogger?.McpEnabled ?? true,
                 apiRemoteAccessEnabled = requestLogger?.AllowRemoteApiAccess ?? true
             });
+        });
+
+        app.MapGet("/api/output", () =>
+            Results.Ok(new
+            {
+                entries = effectiveOutputLog?.Entries.Select(entry => new
+                {
+                    level = entry.Level.ToString(),
+                    entry.Message
+                }) ?? []
+            }));
+
+        app.MapDelete("/api/output", () =>
+        {
+            effectiveOutputLog?.Clear();
+            return Results.Ok(new { ok = true });
         });
 
         app.MapGet("/api/info", (HttpContext context) =>
