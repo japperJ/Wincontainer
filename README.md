@@ -447,6 +447,8 @@ The app Settings page provides live toggles (persisted across restarts):
 | **Destructive confirmation** | When on, destructive MCP tools request an in-request human Allow/Deny elicitation. Default is `true`. |
 | **Allow remote API access** | When off, non-loopback `/api` requests return `403`. Localhost requests always work. |
 
+The Console reads the in-memory Output window history through `GET /api/output` and can clear it with `DELETE /api/output`. These endpoints follow the same remote-access and bearer-token protections as the rest of the `/api` surface.
+
 The environment variables above apply only at startup and are useful for tests or automation; the Settings toggles are the live source of truth. `/api/health` reports the current state in the `mcpEnabled` and `apiRemoteAccessEnabled` fields.
 
 ### Destructive tool confirmation
