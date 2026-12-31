@@ -368,6 +368,25 @@ public class TemplateInstallPreviewToolTests
     }
 
     [Fact]
+    public async Task PreviewTemplateInstall_TreatsAnEmptyVolumeListingAsNoVolumes()
+    {
+        var harness = new Harness();
+        harness.Driver.Volumes = string.Empty;
+
+        var response = await harness.Preview("postgres");
+
+        using var envelope = JsonDocument.Parse(response);
+        envelope.RootElement.GetProperty("success").GetBoolean()
+            .Should().BeTrue(envelope.RootElement.GetRawText());
+        envelope.RootElement.GetProperty("tool").GetString().Should().Be("preview_template_install");
+
+        using var result = JsonDocument.Parse(envelope.RootElement.GetProperty("result").GetString()!);
+        result.RootElement.GetProperty("service").GetProperty("volumes").EnumerateArray()
+            .Select(volume => volume.GetProperty("name").GetString())
+            .Should().Equal("postgres-data");
+    }
+
+    [Fact]
     public async Task PreviewTemplateInstall_FailsClosedWhenTheRuntimeQueryThrows()
     {
         var harness = new Harness();
