@@ -4,17 +4,20 @@ namespace WinContainers.Service.Templates;
 
 /// <summary>
 /// One strict reading of a runtime listing, shared by every probe that has to decide whether the
-/// driver returned real resource output or error text. A listing only counts as known when it is
-/// JSON the driver actually returned; anything else is unknown, never "empty".
+/// driver returned real resource output or error text. JSON and successful empty output are known
+/// listings; malformed output and error text are unknown.
 /// </summary>
 internal static class TemplateRuntimeListing
 {
     public static bool IsParseable(string? output)
     {
-        if (string.IsNullOrWhiteSpace(output))
+        if (output is null)
             return false;
 
         var trimmed = output.Trim();
+        if (trimmed.Length == 0)
+            return true;
+
         if (trimmed[0] == '[')
         {
             try
