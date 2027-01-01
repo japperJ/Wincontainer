@@ -822,6 +822,7 @@ Turning the assistant off closes the panel, removes the sidebar button, and keep
 - Conversations are stored only on your machine under `%LOCALAPPDATA%\WinContainers\chats`.
 - Your API key never leaves the machine except when sent to the provider endpoint you configured.
 - With Local Ollama, nothing leaves your machine.
+- See [PRIVACY.md](PRIVACY.md) for the full policy covering local data, network connections, and the optional AI assistant.
 
 ### Demo Script
 
@@ -835,7 +836,7 @@ Image builds share one runtime path (`ImageBuildService`) across the Images page
 
 ## Open Source
 
-WinContainers is free and open source under the [MIT License](LICENSE). It is a focused local desktop utility, not a hosted service or paid SaaS product. See [CONTRIBUTING.md](CONTRIBUTING.md) for build/test commands, architecture rules, and pull request expectations, [CHANGELOG.md](CHANGELOG.md) for the release-notes convention, and [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
+WinContainers is free and open source under the [MIT License](LICENSE). It is a focused local desktop utility, not a hosted service or paid SaaS product. See [PRIVACY.md](PRIVACY.md) for the privacy policy, [CONTRIBUTING.md](CONTRIBUTING.md) for build/test commands, architecture rules, and pull request expectations, [CHANGELOG.md](CHANGELOG.md) for the release-notes convention, and [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
 
 ## Author
 
