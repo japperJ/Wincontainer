@@ -31,6 +31,15 @@ public sealed class StacksViewModel : ViewModelBase
     public string ImportProjectName { get => _importProjectName; set => SetProperty(ref _importProjectName, value); }
     public string? Message { get => _message; set => SetProperty(ref _message, value); }
 
+    public void BeginImport(string yaml, string projectName)
+    {
+        _editingProjectName = null;
+        ImportFilePath = string.Empty;
+        ImportProjectName = projectName;
+        ImportYaml = yaml;
+        Message = "Template loaded. Import YAML to save the project, then review and explicitly apply it.";
+    }
+
     public async Task RefreshAsync()
     {
         await RunAsync(async () =>

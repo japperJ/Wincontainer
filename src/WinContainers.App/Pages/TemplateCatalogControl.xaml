@@ -12,7 +12,7 @@
         <StackPanel Spacing="16" Padding="24,16,24,24">
             <StackPanel Spacing="4">
                 <TextBlock Text="Template Catalog" Style="{StaticResource TitleTextBlockStyle}" />
-                <TextBlock Text="Find a single-container template, review its defaults, and load it into Create Container." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock Text="Review template defaults. Single-container templates open Create Container; multi-service templates open Stacks for import and Compatibility Review." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
 
             <Border Padding="20" CornerRadius="16" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">

@@ -331,8 +331,8 @@ public sealed class TemplateCatalogTests : IDisposable
     [Fact]
     public void Defaults_ArePinnedToAnImmutableCommitAndExpectedDigests()
     {
-        TemplateCatalogOptions.DefaultTemplatesUrl.Should().Contain("67107bded020aa03c71b0cd97c68dfd965b456cd");
-        TemplateCatalogOptions.DefaultMetadataUrl.Should().Contain("67107bded020aa03c71b0cd97c68dfd965b456cd");
+        TemplateCatalogOptions.DefaultTemplatesUrl.Should().Contain("920c3a60610d9e7998bd37d81e3f60d7720604fd");
+        TemplateCatalogOptions.DefaultMetadataUrl.Should().Contain("920c3a60610d9e7998bd37d81e3f60d7720604fd");
         TemplateCatalogOptions.DefaultTemplatesUrl.Should().NotContain("/main/");
         TemplateCatalogOptions.DefaultMetadataUrl.Should().NotContain("/main/");
         TemplateCatalogOptions.DefaultTemplatesSha256.Should().NotBeNullOrWhiteSpace();
