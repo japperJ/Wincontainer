@@ -28,6 +28,25 @@ public sealed class ComposeStacksReviewContractTests
         beginImport.Should().Contain("ImportFilePath = string.Empty");
         beginImport.Should().Contain("ImportYaml = yaml");
         beginImport.Should().NotContain("_serviceClient");
+        beginImport.Should().Contain("_editorGeneration++");
+    }
+
+    [Fact]
+    public void ImportCompletion_ShouldOnlyClearItsOwnEditorGeneration()
+    {
+        var stacks = AppSource.Read("ViewModels/StacksViewModel.cs");
+        var import = stacks[stacks.IndexOf("public async Task ImportAsync()", StringComparison.Ordinal)..];
+        import.Split('\n', StringSplitOptions.TrimEntries).Should().ContainInOrder(
+            "var generation = _editorGeneration;",
+            "project.SetReview(result.Review);",
+            "if (generation == _editorGeneration)",
+            "{",
+            "ImportYaml = string.Empty;",
+            "ImportFilePath = string.Empty;",
+            "ImportProjectName = string.Empty;",
+            "_editingProjectName = null;",
+            "Message = $\"Imported {result.Project.ProjectName}. Review the plan before applying it.\";",
+            "}");
     }
 
     [Fact]

@@ -13,6 +13,22 @@ namespace WinContainers.Tests.Integration;
 /// </summary>
 public sealed class TemplateCatalogHostTests
 {
+    [Theory]
+    [InlineData("<<: *group", true)]
+    [InlineData("<<: *single, web: {image: replacement}", false)]
+    public void Routing_ResolvesServiceMergesWithoutInterpolation(string services, bool useStacks)
+    {
+        var yaml = """
+            x-single: &single
+              web: {image: '${IMAGE:?required at import}'}
+            x-group: &group
+              <<: *single
+              db: {image: postgres}
+            """ + "\nservices: { " + services + " }";
+
+        TemplateCatalogService.RequiresComposeProject(yaml).Should().Be(useStacks);
+    }
+
     private sealed class LiveCatalogFactAttribute : FactAttribute
     {
         public LiveCatalogFactAttribute()

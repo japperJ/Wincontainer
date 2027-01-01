@@ -14,6 +14,17 @@ namespace WinContainers.Runtime.Compose;
 /// </summary>
 public static class ComposeFileParser
 {
+    /// <summary>Counts declared services after YAML merges, before interpolation or profile filtering.</summary>
+    public static int CountDeclaredServices(string yaml)
+    {
+        var root = ComposeYamlLoader.LoadDictionary(yaml, lookup: null);
+        if (!root.TryGetValue("services", out var node)
+            || node is not Dictionary<string, object?> services || services.Count == 0)
+            throw new ComposeParseException("The template must contain a non-empty services mapping.");
+
+        return services.Count;
+    }
+
     private const string DefaultProjectName = "compose-project";
 
     private static readonly Regex ValidProjectName = new(
