@@ -14,6 +14,7 @@ public sealed partial class TemplateCatalogControl : UserControl
     private readonly QuickActionsViewModel _viewModel;
 
     public event EventHandler? UseTemplateRequested;
+    public event EventHandler? UseComposeTemplateRequested;
 
     public TemplateCatalogControl()
     {
@@ -34,6 +35,7 @@ public sealed partial class TemplateCatalogControl : UserControl
         WebsiteButton.NavigateUri = new Uri(template.Website);
         TemplateDetailsPanel.Visibility = Visibility.Visible;
         TemplateDetailsPanel.StartBringIntoView();
+        MetadataInfoBar.Severity = InfoBarSeverity.Informational;
 
         if (_viewModel.MetadataLoadStatus is { } status)
         {
@@ -48,12 +50,30 @@ public sealed partial class TemplateCatalogControl : UserControl
 
     private async void UseTemplateButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewModel.SelectedTemplate is null)
+        if (_viewModel.SelectedTemplate is not { } template)
             return;
 
-        await _viewModel.ApplyTemplateAsync(_viewModel.SelectedTemplate);
-        OutputService.Instance.Write($"Template '{_viewModel.SelectedTemplate.Name}' loaded into Create Container.");
-        UseTemplateRequested?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            if (TemplateCatalogService.RequiresComposeProject(template.Compose))
+            {
+                ViewModelLocator.StacksViewModel.BeginImport(template.Compose, TemplateIds.FromName(template.Name));
+                OutputService.Instance.Write($"Template '{template.Name}' loaded into Stacks. Import and review it before applying.");
+                UseComposeTemplateRequested?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
+            await _viewModel.ApplyTemplateAsync(template);
+            OutputService.Instance.Write($"Template '{template.Name}' loaded into Create Container.");
+            UseTemplateRequested?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            OutputService.Instance.Write($"Template could not be loaded: {ex.Message}", ServiceLogLevel.Error);
+            MetadataInfoBar.Message = $"Template could not be loaded: {ex.Message}";
+            MetadataInfoBar.Severity = InfoBarSeverity.Error;
+            MetadataInfoBar.IsOpen = true;
+        }
     }
 
     private async void RefreshCatalogButton_Click(object sender, RoutedEventArgs e)

@@ -1,4 +1,5 @@
-using WinContainers.Core.Templates;
+using WinContainers.Core.Templates;
+using WinContainers.Runtime.Compose;
 
 namespace WinContainers_App.Services;
 
@@ -17,6 +18,9 @@ public sealed class TemplateCatalogService
     }
 
     public TemplateCatalogSnapshot? CurrentSnapshot => _catalog.CurrentSnapshot;
+
+    public static bool RequiresComposeProject(string yaml)
+        => !string.IsNullOrWhiteSpace(yaml) && ComposeFileParser.CountDeclaredServices(yaml) > 1;
 
     public async Task<List<TemplateCatalogEntry>> GetTemplatesAsync()
         => [.. (await _catalog.GetCatalogAsync()).Entries];

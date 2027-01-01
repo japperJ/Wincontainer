@@ -25,7 +25,7 @@ internal static class ComposeYamlLoader
         "tag:yaml.org,2002:merge"
     };
 
-    public static Dictionary<string, object?> LoadDictionary(string yaml, Func<string, string?> lookup)
+    public static Dictionary<string, object?> LoadDictionary(string yaml, Func<string, string?>? lookup)
     {
         if (string.IsNullOrWhiteSpace(yaml))
             throw new ComposeParseException("The Compose YAML is empty.");
@@ -66,7 +66,7 @@ internal static class ComposeYamlLoader
 
     private static object? ConvertNode(
         YamlNode node,
-        Func<string, string?> lookup,
+        Func<string, string?>? lookup,
         HashSet<YamlNode> stack,
         int depth)
     {
@@ -85,7 +85,8 @@ internal static class ComposeYamlLoader
                 case YamlScalarNode scalar:
                     if (IsNullScalar(scalar))
                         return null;
-                    return ComposeInterpolation.Interpolate(scalar.Value ?? string.Empty, lookup);
+                    var value = scalar.Value ?? string.Empty;
+                    return lookup is null ? value : ComposeInterpolation.Interpolate(value, lookup);
 
                 case YamlSequenceNode sequence:
                 {
@@ -135,7 +136,7 @@ internal static class ComposeYamlLoader
     private static void ApplyMerge(
         Dictionary<string, object?> target,
         YamlNode mergeNode,
-        Func<string, string?> lookup,
+        Func<string, string?>? lookup,
         HashSet<YamlNode> stack,
         int depth)
     {

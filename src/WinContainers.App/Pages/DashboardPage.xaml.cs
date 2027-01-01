@@ -18,6 +18,7 @@ public sealed partial class DashboardPage : Page
             main.DashboardPageInstance = this;
 
         TemplateCatalogContent.UseTemplateRequested += (_, _) => ShowSection("CreateContainer");
+        TemplateCatalogContent.UseComposeTemplateRequested += (_, _) => ShowSection("Stacks");
     }
 
     public string SelectedSection => _selectedSection;

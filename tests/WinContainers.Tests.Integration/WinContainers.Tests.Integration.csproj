@@ -23,4 +23,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\..\src\WinContainers.App\Services\TemplateCatalogService.cs"
+             Link="App\TemplateCatalogService.cs" />
+  </ItemGroup>
+
 </Project>

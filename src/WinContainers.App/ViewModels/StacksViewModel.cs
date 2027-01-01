@@ -15,6 +15,7 @@ public sealed class StacksViewModel : ViewModelBase
     private string _importFilePath = string.Empty;
     private string _importProjectName = string.Empty;
     private string? _editingProjectName;
+    private long _editorGeneration;
     private string? _message;
 
     public StacksViewModel(IWslcServiceClient serviceClient, IOutputService output)
@@ -26,10 +27,20 @@ public sealed class StacksViewModel : ViewModelBase
 
     public ObservableCollection<StackProjectViewModel> Projects { get; }
     public bool IsLoading { get => _isLoading; private set => SetProperty(ref _isLoading, value); }
-    public string ImportYaml { get => _importYaml; set => SetProperty(ref _importYaml, value); }
-    public string ImportFilePath { get => _importFilePath; set => SetProperty(ref _importFilePath, value); }
-    public string ImportProjectName { get => _importProjectName; set => SetProperty(ref _importProjectName, value); }
+    public string ImportYaml { get => _importYaml; set { if (SetProperty(ref _importYaml, value)) _editorGeneration++; } }
+    public string ImportFilePath { get => _importFilePath; set { if (SetProperty(ref _importFilePath, value)) _editorGeneration++; } }
+    public string ImportProjectName { get => _importProjectName; set { if (SetProperty(ref _importProjectName, value)) _editorGeneration++; } }
     public string? Message { get => _message; set => SetProperty(ref _message, value); }
+
+    public void BeginImport(string yaml, string projectName)
+    {
+        _editorGeneration++;
+        _editingProjectName = null;
+        ImportFilePath = string.Empty;
+        ImportProjectName = projectName;
+        ImportYaml = yaml;
+        Message = "Template loaded. Import YAML to save the project, then review and explicitly apply it.";
+    }
 
     public async Task RefreshAsync()
     {
@@ -42,6 +53,7 @@ public sealed class StacksViewModel : ViewModelBase
 
     public async Task ImportAsync()
     {
+        var generation = _editorGeneration;
         var yaml = ImportYaml;
         var sourcePath = string.IsNullOrWhiteSpace(ImportFilePath) ? null : ImportFilePath.Trim();
         if (string.IsNullOrWhiteSpace(yaml) && sourcePath is null)
@@ -75,11 +87,14 @@ public sealed class StacksViewModel : ViewModelBase
             }
 
             project.SetReview(result.Review);
-            ImportYaml = string.Empty;
-            ImportFilePath = string.Empty;
-            ImportProjectName = string.Empty;
-            _editingProjectName = null;
-            Message = $"Imported {result.Project.ProjectName}. Review the plan before applying it.";
+            if (generation == _editorGeneration)
+            {
+                ImportYaml = string.Empty;
+                ImportFilePath = string.Empty;
+                ImportProjectName = string.Empty;
+                _editingProjectName = null;
+                Message = $"Imported {result.Project.ProjectName}. Review the plan before applying it.";
+            }
             Log(
                 $"[Compose] Imported Compose Project '{result.Project.ProjectName}' " +
                 $"({result.Project.Services.Count} service(s), {result.Review.Rows.Count} review row(s)).",
@@ -189,6 +204,7 @@ public sealed class StacksViewModel : ViewModelBase
 
     public void BeginEdit(StackProjectViewModel project)
     {
+        _editorGeneration++;
         _editingProjectName = project.ProjectName;
         ImportProjectName = project.ProjectName;
         ImportFilePath = project.SourcePath ?? string.Empty;

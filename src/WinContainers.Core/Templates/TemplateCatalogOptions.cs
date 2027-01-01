@@ -13,10 +13,10 @@ public enum TemplateCatalogLogLevel
 /// </summary>
 public sealed class TemplateCatalogOptions
 {
-    public const string DefaultTemplatesUrl = "https://raw.githubusercontent.com/japperj/wincontainer-templates/67107bded020aa03c71b0cd97c68dfd965b456cd/templates.yaml";
-    public const string DefaultMetadataUrl = "https://raw.githubusercontent.com/japperj/wincontainer-templates/67107bded020aa03c71b0cd97c68dfd965b456cd/templates.metadata.yaml";
-    public const string DefaultTemplatesSha256 = "f321273be0817d752c1a5eb502440d2e6ab08eed7963ed4541f0c97cd3be9b81";
-    public const string DefaultMetadataSha256 = "7e30c122d7d0daf8b25ff588c547e73ebcb32f039ba9c9b6a313b3bef522f14a";
+    public const string DefaultTemplatesUrl = "https://raw.githubusercontent.com/japperj/wincontainer-templates/920c3a60610d9e7998bd37d81e3f60d7720604fd/templates.yaml";
+    public const string DefaultMetadataUrl = "https://raw.githubusercontent.com/japperj/wincontainer-templates/920c3a60610d9e7998bd37d81e3f60d7720604fd/templates.metadata.yaml";
+    public const string DefaultTemplatesSha256 = "55b3b17c5bcaaf187ce329868d29b5feb04ba10d80f59f31c81693f6c3d0d8ab";
+    public const string DefaultMetadataSha256 = "5edd909dc8bd9787cc17c73dddf0da8aa3a61fc2812b52415c5a518616d9f6b8";
 
     public string TemplatesUrl { get; init; } = DefaultTemplatesUrl;
     public string MetadataUrl { get; init; } = DefaultMetadataUrl;

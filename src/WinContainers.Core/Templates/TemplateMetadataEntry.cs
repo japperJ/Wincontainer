@@ -66,5 +66,5 @@ public sealed class VerificationInfo
 {
     [JsonPropertyName("status")] public string Status { get; set; } = "unknown";
     [JsonPropertyName("source")] public string Source { get; set; } = "";
-    [JsonPropertyName("runtime_test")] public string RuntimeTest { get; set; } = "";
+    [JsonPropertyName("runtime_test")] public System.Text.Json.JsonElement? RuntimeTest { get; set; }
 }
